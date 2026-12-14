@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MIGNEWSGP</string>
+    <string name="notif_channel_name">MIGNEWSGP Latar Belakang</string>
+    <string name="notif_channel_desc">Menjaga koneksi server VPS, WebSocket, dan sesi MIGNEWSGP tetap aktif saat layar mati atau aplikasi di latar belakang.</string>
+    <string name="notif_title">MIGNEWSGP aktif di latar belakang</string>
+    <string name="notif_body">Koneksi server VPS &amp; WebSocket tetap terjaga.</string>
+    <string name="notif_action_stop">Hentikan</string>
+</resources>

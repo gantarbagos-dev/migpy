@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Landmark,
@@ -23,7 +23,7 @@ interface FlatViewProps {
   onNotify: (type: 'success' | 'error', message: string) => void;
 }
 
-export const FlatView: React.FC<FlatViewProps> = ({
+export const FlatView: React.FC<FlatViewProps> = memo(({
   theme,
   bank,
   flatRun,
@@ -37,21 +37,46 @@ export const FlatView: React.FC<FlatViewProps> = ({
   const [jumlahFlat, setJumlahFlat] = useState('3');
   const [troopPin, setTroopPin] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
+  const [clearedOnLogout, setClearedOnLogout] = useState(false);
+  const bankUserFocusedRef = useRef(false);
+  const lastSyncedBankUserRef = useRef(bank.username || '');
 
   useEffect(() => {
-    if (bank.username) {
+    if (
+      bank.loggedIn &&
+      bank.username &&
+      !bankUserFocusedRef.current &&
+      bank.username !== lastSyncedBankUserRef.current
+    ) {
+      lastSyncedBankUserRef.current = bank.username;
       setBankUsername(bank.username);
     }
-  }, [bank.username]);
+  }, [bank.loggedIn, bank.username]);
+
+  useEffect(() => {
+    if (bank.loggedIn || flatRun.rows.length > 0) {
+      setClearedOnLogout(false);
+    }
+  }, [bank.loggedIn, flatRun.rows.length]);
 
   const parsedTargetAmount = Math.max(1, Number.parseInt(jumlahFlat, 10) || 3);
+
+  const { accountByUsername, accountBySlot } = useMemo(() => {
+    const byName = new Map<string, MigPyAccountState>();
+    const bySlot = new Map<number, MigPyAccountState>();
+    for (const acc of accounts) {
+      byName.set(acc.username.toLowerCase(), acc);
+      if (acc.slotIndex !== null && !bySlot.has(acc.slotIndex)) {
+        bySlot.set(acc.slotIndex, acc);
+      }
+    }
+    return { accountByUsername: byName, accountBySlot: bySlot };
+  }, [accounts]);
 
   const displayRows = useMemo(() => {
     if (flatRun.rows.length > 0) {
       return flatRun.rows.map((r) => {
-        const acc = accounts.find(
-          (a) => a.username.toLowerCase() === r.username.toLowerCase()
-        );
+        const acc = accountByUsername.get(r.username.toLowerCase());
         return {
           slotIndex: r.slotIndex,
           username: r.username,
@@ -64,13 +89,17 @@ export const FlatView: React.FC<FlatViewProps> = ({
       });
     }
 
+    if (clearedOnLogout) {
+      return [];
+    }
+
     const activeSlots = slots.filter((s) => s.username.trim().length > 0);
     const source = activeSlots.length > 0 ? activeSlots : slots;
     return source.map((slot) => {
       const cleanName = slot.username.trim();
       const acc = cleanName
-        ? accounts.find((a) => a.username.toLowerCase() === cleanName.toLowerCase())
-        : accounts.find((a) => a.slotIndex === slot.slotIndex);
+        ? accountByUsername.get(cleanName.toLowerCase())
+        : accountBySlot.get(slot.slotIndex);
       return {
         slotIndex: slot.slotIndex,
         username: cleanName || acc?.username || `migsock${slot.slotIndex}`,
@@ -81,12 +110,12 @@ export const FlatView: React.FC<FlatViewProps> = ({
         message: undefined,
       };
     });
-  }, [flatRun.rows, slots, accounts, parsedTargetAmount]);
+  }, [flatRun.rows, clearedOnLogout, slots, accountByUsername, accountBySlot, parsedTargetAmount]);
 
   const progressPct =
     flatRun.totalCount > 0
       ? Math.min(100, Math.round((flatRun.processedCount / flatRun.totalCount) * 100))
-      : 100;
+      : 0;
 
   const handleLoginBank = async () => {
     if (!bankUsername.trim() || !bankPassword) {
@@ -99,6 +128,7 @@ export const FlatView: React.FC<FlatViewProps> = ({
         username: bankUsername.trim(),
         password: bankPassword,
       });
+      setClearedOnLogout(false);
       onNotify(
         'success',
         `Bank "${res.bank.username}" berhasil login (Saldo: ${res.bank.balance}).`
@@ -114,7 +144,8 @@ export const FlatView: React.FC<FlatViewProps> = ({
     setBusy('logout_bank');
     try {
       await apiRequest('/api/bank/logout', 'POST');
-      onNotify('success', 'Bank telah logout.');
+      setClearedOnLogout(true);
+      onNotify('success', 'Bank logout: daftar username dan progres flat dihapus.');
     } catch (err) {
       onNotify('error', (err as Error).message);
     } finally {
@@ -139,12 +170,15 @@ export const FlatView: React.FC<FlatViewProps> = ({
       return;
     }
 
+    setClearedOnLogout(false);
     setBusy('flat');
     try {
       const res = await apiRequest<{ flatRun: FlatRunState }>('/api/bank/flat', 'POST', {
         pin: bankPin,
         targetAmount: parsedTargetAmount,
         slotUsernames: fallbackAccounts,
+        bankUsername: bankUsername.trim() || undefined,
+        bankPassword: bankPassword || undefined,
       });
       if (res.flatRun.failCount > 0 && res.flatRun.successCount === 0) {
         onNotify('error', res.flatRun.statusText);
@@ -159,6 +193,7 @@ export const FlatView: React.FC<FlatViewProps> = ({
   };
 
   const handleEvenOut = async () => {
+    setClearedOnLogout(false);
     setBusy('even_out');
     try {
       const res = await apiRequest<{ flatRun: FlatRunState }>('/api/bank/even-out', 'POST', {
@@ -189,6 +224,12 @@ export const FlatView: React.FC<FlatViewProps> = ({
               <input
                 type="text"
                 value={bankUsername}
+                onFocus={() => {
+                  bankUserFocusedRef.current = true;
+                }}
+                onBlur={() => {
+                  bankUserFocusedRef.current = false;
+                }}
                 onChange={(e) => setBankUsername(e.target.value)}
                 placeholder="Username bank"
                 className={`min-h-[46px] w-full rounded-xl border px-3.5 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
@@ -357,52 +398,60 @@ export const FlatView: React.FC<FlatViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5 font-mono tabular-nums">
-                {displayRows.map((row) => {
-                  const dotCls =
-                    row.status === 'success'
-                      ? 'bg-emerald-400'
-                      : row.status === 'error'
-                        ? 'bg-rose-500'
-                        : row.status === 'pending'
-                          ? 'bg-amber-400 animate-pulse'
-                          : row.phase === 'ready'
-                            ? 'bg-emerald-400'
-                            : row.phase === 'error'
-                              ? 'bg-rose-500'
-                              : 'bg-slate-600';
-                  return (
-                    <tr key={`${row.slotIndex}-${row.username}`} className="hover:bg-white/[0.02]">
-                      <td className="px-3.5 py-3">
-                        <div className="flex items-center gap-2">
-                          <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${dotCls}`} />
-                          <span>{row.slotIndex}</span>
-                        </div>
-                      </td>
-                      <td className="px-3.5 py-3 text-slate-200">
-                        <div>{row.username}</div>
-                        {row.message && (
-                          <div
-                            className={`text-[10px] font-sans ${
-                              row.status === 'error'
-                                ? 'text-rose-400'
-                                : row.status === 'success'
-                                  ? 'text-emerald-400'
-                                  : 'text-slate-400'
-                            }`}
-                          >
-                            {row.message}
+                {displayRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-3.5 py-6 text-center font-sans text-xs text-slate-500">
+                      Daftar username kosong. Login bank atau jalankan FLAT.
+                    </td>
+                  </tr>
+                ) : (
+                  displayRows.map((row) => {
+                      const dotCls =
+                      row.status === 'success'
+                        ? 'bg-emerald-400'
+                        : row.status === 'error'
+                          ? 'bg-rose-500'
+                          : row.status === 'pending'
+                            ? 'bg-amber-400'
+                            : row.phase === 'ready'
+                              ? 'bg-emerald-400'
+                              : row.phase === 'error'
+                                ? 'bg-rose-500'
+                                : 'bg-slate-600';
+                    return (
+                      <tr key={`${row.slotIndex}-${row.username}`} className="hover:bg-white/[0.02]">
+                        <td className="px-3.5 py-3">
+                          <div className="flex items-center gap-2">
+                            <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${dotCls}`} />
+                            <span>{row.slotIndex}</span>
                           </div>
-                        )}
-                      </td>
-                      <td className="px-3.5 py-3 text-right font-semibold text-slate-200">
-                        {row.startBalance}
-                      </td>
-                      <td className="px-3.5 py-3 text-right font-bold text-emerald-400">
-                        {row.targetBalance}
-                      </td>
-                    </tr>
-                  );
-                })}
+                        </td>
+                        <td className="px-3.5 py-3 text-slate-200">
+                          <div>{row.username}</div>
+                          {row.message && (
+                            <div
+                              className={`text-[10px] font-sans ${
+                                row.status === 'error'
+                                  ? 'text-rose-400'
+                                  : row.status === 'success'
+                                    ? 'text-emerald-400'
+                                    : 'text-slate-400'
+                              }`}
+                            >
+                              {row.message}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3.5 py-3 text-right font-semibold text-slate-200">
+                          {row.startBalance}
+                        </td>
+                        <td className="px-3.5 py-3 text-right font-bold text-emerald-400">
+                          {row.targetBalance}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
@@ -410,4 +459,5 @@ export const FlatView: React.FC<FlatViewProps> = ({
       </div>
     </div>
   );
-};
+});
+

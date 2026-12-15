@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import express from 'express';
 import http from 'node:http';
 import path from 'node:path';
@@ -6,6 +7,43 @@ import fs from 'node:fs';
 import WebSocket, { WebSocketServer } from 'ws';
 import { MigPyEngine } from './src/engine/migPyEngine.ts';
 import type { MigPyEndpointConfig, VoteKickConfig } from './src/types.ts';
+
+interface ClientSession {
+  id: string;
+  engine: MigPyEngine;
+  clients: Set<WebSocket>;
+  unsubscribe: () => void;
+  createdAt: number;
+  lastActivityAt: number;
+  disconnectedAt: number | null;
+  destroyed: boolean;
+}
+
+interface AuthenticatedRequest extends express.Request {
+  migSession?: ClientSession;
+}
+
+const SESSION_TOKEN_RE = /^[a-f0-9]{64}$/;
+const MAX_SESSIONS = 150;
+const DISCONNECTED_SESSION_TTL_MS = 2 * 60 * 1000;
+const IDLE_SESSION_TTL_MS = 6 * 60 * 60 * 1000;
+const WS_AUTH_TIMEOUT_MS = 10_000;
+const REAPER_INTERVAL_MS = 30_000;
+
+function extractBearerToken(req: express.Request): string | null {
+  const auth = req.headers.authorization;
+  if (!auth || typeof auth !== 'string') return null;
+  if (!auth.startsWith('Bearer ')) return null;
+  const token = auth.slice(7).trim();
+  return SESSION_TOKEN_RE.test(token) ? token : null;
+}
+
+function getReqEngine(req: AuthenticatedRequest): MigPyEngine {
+  if (!req.migSession) {
+    throw new Error('Sesi isolasi tidak valid.');
+  }
+  return req.migSession.engine;
+}
 
 async function startServer(): Promise<void> {
   const app = express();
@@ -27,24 +65,145 @@ async function startServer(): Promise<void> {
     next(err);
   });
 
-  const engine = new MigPyEngine();
-
-  app.get('/api/health', (_req, res) => {
-    const snap = engine.getSnapshot();
-    res.json({
-      ok: true,
+  const sessions = new Map<string, ClientSession>();
+  const defaultEnginePreview = new MigPyEngine();
+  const defaultEndpointInfo = (() => {
+    const snap = defaultEnginePreview.getSnapshot();
+    void defaultEnginePreview.destroy();
+    return {
       restBaseUrl: snap.config.restBaseUrl,
       udpHost: snap.config.udpHost,
       udpPort: snap.config.udpPort,
+    };
+  })();
+
+  const destroySession = async (sessionId: string): Promise<void> => {
+    const session = sessions.get(sessionId);
+    if (!session || session.destroyed) return;
+    session.destroyed = true;
+    sessions.delete(sessionId);
+    session.unsubscribe();
+    for (const client of session.clients) {
+      try {
+        client.close(4001, 'Session closed');
+      } catch {
+        // ignore
+      }
+    }
+    session.clients.clear();
+    await session.engine.destroy();
+  };
+
+  const evictOldestDisconnectedIfNeeded = async (): Promise<boolean> => {
+    if (sessions.size < MAX_SESSIONS) return true;
+    const disconnected = Array.from(sessions.values())
+      .filter((s) => s.clients.size === 0 && !s.destroyed)
+      .sort((a, b) => (a.disconnectedAt ?? a.lastActivityAt) - (b.disconnectedAt ?? b.lastActivityAt));
+    for (const candidate of disconnected) {
+      await destroySession(candidate.id);
+      if (sessions.size < MAX_SESSIONS) return true;
+    }
+    return sessions.size < MAX_SESSIONS;
+  };
+
+  const createSession = async (): Promise<ClientSession> => {
+    const hasCapacity = await evictOldestDisconnectedIfNeeded();
+    if (!hasCapacity) {
+      throw new Error('Server sibuk: batas sesi isolasi aktif tercapai.');
+    }
+    const id = crypto.randomBytes(32).toString('hex');
+    const engine = new MigPyEngine();
+    const now = Date.now();
+    const session: ClientSession = {
+      id,
+      engine,
+      clients: new Set<WebSocket>(),
+      unsubscribe: () => {},
+      createdAt: now,
+      lastActivityAt: now,
+      disconnectedAt: now,
+      destroyed: false,
+    };
+    session.unsubscribe = engine.subscribe((snapshot) => {
+      if (session.destroyed || session.clients.size === 0) return;
+      const msg = JSON.stringify({ type: 'snapshot', data: snapshot });
+      for (const client of session.clients) {
+        if (client.readyState === WebSocket.OPEN) {
+          try {
+            client.send(msg);
+          } catch {
+            // ignore send errors
+          }
+        }
+      }
+    });
+    sessions.set(id, session);
+    return session;
+  };
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      restBaseUrl: defaultEndpointInfo.restBaseUrl,
+      udpHost: defaultEndpointInfo.udpHost,
+      udpPort: defaultEndpointInfo.udpPort,
     });
   });
 
-  app.get('/api/state', (_req, res) => {
+  app.post('/api/session', async (req, res) => {
+    try {
+      const existingToken = extractBearerToken(req);
+      const existing = existingToken ? sessions.get(existingToken) : undefined;
+      if (existing && !existing.destroyed) {
+        existing.lastActivityAt = Date.now();
+        res.json({
+          ok: true,
+          sessionToken: existing.id,
+          snapshot: existing.engine.getSnapshot(),
+        });
+        return;
+      }
+      const session = await createSession();
+      res.json({
+        ok: true,
+        sessionToken: session.id,
+        snapshot: session.engine.getSnapshot(),
+      });
+    } catch (err) {
+      res.status(503).json({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  const requireSession: express.RequestHandler = (
+    req: AuthenticatedRequest,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    const token = extractBearerToken(req);
+    const session = token ? sessions.get(token) : undefined;
+    if (!session || session.destroyed) {
+      res.status(401).json({
+        ok: false,
+        code: 'SESSION_EXPIRED',
+        error: 'Sesi isolasi tidak valid atau telah berakhir.',
+      });
+      return;
+    }
+    session.lastActivityAt = Date.now();
+    req.migSession = session;
+    next();
+  };
+
+  app.use('/api', requireSession);
+
+  app.get('/api/state', (req: AuthenticatedRequest, res) => {
+    const engine = getReqEngine(req);
     res.json({ ok: true, snapshot: engine.getSnapshot() });
   });
 
-  app.post('/api/config', (req, res) => {
+  app.post('/api/config', (req: AuthenticatedRequest, res) => {
     try {
+      const engine = getReqEngine(req);
       const config = engine.updateConfig((req.body ?? {}) as Partial<MigPyEndpointConfig>);
       res.json({ ok: true, config, snapshot: engine.getSnapshot() });
     } catch (err) {
@@ -52,8 +211,9 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/accounts/login', async (req, res) => {
+  app.post('/api/accounts/login', async (req: AuthenticatedRequest, res) => {
     try {
+      const engine = getReqEngine(req);
       const { username, password, invisible, slotIndex, connectUdp } = (req.body ?? {}) as {
         username?: string;
         password?: string;
@@ -74,8 +234,9 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/accounts/login-batch', async (req, res) => {
+  app.post('/api/accounts/login-batch', async (req: AuthenticatedRequest, res) => {
     try {
+      const engine = getReqEngine(req);
       const { slots } = (req.body ?? {}) as {
         slots?: Array<{ slotIndex: number; username: string; password: string; invisible?: boolean }>;
       };
@@ -86,36 +247,41 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/accounts/:id/refresh', async (req, res) => {
+  app.post('/api/accounts/:id/refresh', async (req: AuthenticatedRequest, res) => {
     try {
-      await engine.refreshAccountToken(req.params.id);
+      const engine = getReqEngine(req);
+      await engine.refreshAccountToken(String(req.params.id ?? ''));
       res.json({ ok: true, snapshot: engine.getSnapshot() });
     } catch (err) {
       res.status(400).json({ ok: false, error: (err as Error).message });
     }
   });
 
-  app.post('/api/accounts/:id/reconnect', (req, res) => {
+  app.post('/api/accounts/:id/reconnect', (req: AuthenticatedRequest, res) => {
     try {
-      engine.reconnectAccountUdp(req.params.id);
+      const engine = getReqEngine(req);
+      engine.reconnectAccountUdp(String(req.params.id ?? ''));
       res.json({ ok: true, snapshot: engine.getSnapshot() });
     } catch (err) {
       res.status(400).json({ ok: false, error: (err as Error).message });
     }
   });
 
-  app.post('/api/accounts/:id/logout', (req, res) => {
-    engine.logoutAccount(req.params.id);
+  app.post('/api/accounts/:id/logout', (req: AuthenticatedRequest, res) => {
+    const engine = getReqEngine(req);
+    engine.logoutAccount(String(req.params.id ?? ''));
     res.json({ ok: true, snapshot: engine.getSnapshot() });
   });
 
-  app.delete('/api/accounts/:id', (req, res) => {
-    engine.removeAccount(req.params.id);
+  app.delete('/api/accounts/:id', (req: AuthenticatedRequest, res) => {
+    const engine = getReqEngine(req);
+    engine.removeAccount(String(req.params.id ?? ''));
     res.json({ ok: true, snapshot: engine.getSnapshot() });
   });
 
-  app.post('/api/accounts/ping', (req, res) => {
+  app.post('/api/accounts/ping', (req: AuthenticatedRequest, res) => {
     try {
+      const engine = getReqEngine(req);
       const { accountId } = (req.body ?? {}) as { accountId?: string };
       const count = engine.sendManualPing(accountId);
       res.json({ ok: true, count, snapshot: engine.getSnapshot() });
@@ -124,13 +290,16 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/accounts/disconnect-all', (_req, res) => {
-    engine.disconnectAll();
+  app.post('/api/accounts/disconnect-all', async (req: AuthenticatedRequest, res) => {
+    const engine = getReqEngine(req);
+    const { roomId } = (req.body ?? {}) as { roomId?: string };
+    await engine.disconnectAll(roomId);
     res.json({ ok: true, snapshot: engine.getSnapshot() });
   });
 
-  app.post('/api/rooms/users', async (req, res) => {
+  app.post('/api/rooms/users', async (req: AuthenticatedRequest, res) => {
     try {
+      const engine = getReqEngine(req);
       const { roomId } = (req.body ?? {}) as { roomId?: string };
       const room = await engine.fetchRoomUsers(roomId ?? '');
       res.json({ ok: true, room, snapshot: engine.getSnapshot() });
@@ -139,8 +308,9 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/rooms/join', (req, res) => {
+  app.post('/api/rooms/join', (req: AuthenticatedRequest, res) => {
     try {
+      const engine = getReqEngine(req);
       const { roomId, accountId } = (req.body ?? {}) as { roomId?: string; accountId?: string };
       engine.joinRoom(roomId ?? '', accountId);
       res.json({ ok: true, snapshot: engine.getSnapshot() });
@@ -149,8 +319,9 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/rooms/leave', (req, res) => {
+  app.post('/api/rooms/leave', (req: AuthenticatedRequest, res) => {
     try {
+      const engine = getReqEngine(req);
       const { roomId, accountId } = (req.body ?? {}) as {
         roomId?: string;
         accountId?: string;
@@ -162,8 +333,9 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/rooms/message', (req, res) => {
+  app.post('/api/rooms/message', (req: AuthenticatedRequest, res) => {
     try {
+      const engine = getReqEngine(req);
       const { accountId, roomId, content } = (req.body ?? {}) as {
         accountId?: string;
         roomId?: string;
@@ -181,8 +353,9 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/rooms/slash', (req, res) => {
+  app.post('/api/rooms/slash', (req: AuthenticatedRequest, res) => {
     try {
+      const engine = getReqEngine(req);
       const { accountId, roomId, command, args, target } = (req.body ?? {}) as {
         accountId?: string;
         roomId?: string;
@@ -204,13 +377,15 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/rooms/events/clear', (_req, res) => {
+  app.post('/api/rooms/events/clear', (req: AuthenticatedRequest, res) => {
+    const engine = getReqEngine(req);
     engine.clearRoomEvents();
     res.json({ ok: true, snapshot: engine.getSnapshot() });
   });
 
-  app.post('/api/votekick/config', (req, res) => {
+  app.post('/api/votekick/config', (req: AuthenticatedRequest, res) => {
     try {
+      const engine = getReqEngine(req);
       const voteKickConfig = engine.updateVoteKickConfig((req.body ?? {}) as Partial<VoteKickConfig>);
       res.json({ ok: true, voteKickConfig, snapshot: engine.getSnapshot() });
     } catch (err) {
@@ -218,8 +393,9 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/votekick/run', async (req, res) => {
+  app.post('/api/votekick/run', async (req: AuthenticatedRequest, res) => {
     try {
+      const engine = getReqEngine(req);
       const result = await engine.runVoteKick((req.body ?? {}) as Partial<VoteKickConfig>);
       res.json({ ok: true, ...result, snapshot: engine.getSnapshot() });
     } catch (err) {
@@ -227,13 +403,33 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/votekick/stop', (_req, res) => {
+  app.post('/api/votekick/stop', (req: AuthenticatedRequest, res) => {
+    const engine = getReqEngine(req);
     engine.stopVoteKick();
     res.json({ ok: true, snapshot: engine.getSnapshot() });
   });
 
-  app.post('/api/bank/login', async (req, res) => {
+  app.post('/api/votekick/kicked/clear', (req: AuthenticatedRequest, res) => {
+    const engine = getReqEngine(req);
+    const { username } = (req.body ?? {}) as { username?: string };
+    const kickedTargets = engine.clearKickedTargets(username);
+    res.json({ ok: true, kickedTargets, snapshot: engine.getSnapshot() });
+  });
+
+  app.post('/api/votekick/kicked/mark', (req: AuthenticatedRequest, res) => {
+    const engine = getReqEngine(req);
+    const { username, roomId } = (req.body ?? {}) as { username?: string; roomId?: string };
+    if (!username || !username.trim()) {
+      res.status(400).json({ ok: false, error: 'Username target wajib diisi.' });
+      return;
+    }
+    engine.markTargetKicked(username, roomId);
+    res.json({ ok: true, snapshot: engine.getSnapshot() });
+  });
+
+  app.post('/api/bank/login', async (req: AuthenticatedRequest, res) => {
     try {
+      const engine = getReqEngine(req);
       const { username, password } = (req.body ?? {}) as { username?: string; password?: string };
       const bank = await engine.loginBank(username ?? '', password ?? '');
       res.json({ ok: true, bank, snapshot: engine.getSnapshot() });
@@ -242,13 +438,15 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/bank/logout', (_req, res) => {
+  app.post('/api/bank/logout', (req: AuthenticatedRequest, res) => {
+    const engine = getReqEngine(req);
     const bank = engine.logoutBank();
     res.json({ ok: true, bank, snapshot: engine.getSnapshot() });
   });
 
-  app.post('/api/bank/pin', async (req, res) => {
+  app.post('/api/bank/pin', async (req: AuthenticatedRequest, res) => {
     try {
+      const engine = getReqEngine(req);
       const { target, password, newPin } = (req.body ?? {}) as {
         target?: string;
         password?: string;
@@ -265,17 +463,22 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/bank/flat', async (req, res) => {
+  app.post('/api/bank/flat', async (req: AuthenticatedRequest, res) => {
     try {
-      const { pin, targetAmount, slotUsernames } = (req.body ?? {}) as {
+      const engine = getReqEngine(req);
+      const { pin, targetAmount, slotUsernames, bankUsername, bankPassword } = (req.body ?? {}) as {
         pin?: string;
         targetAmount?: number;
         slotUsernames?: Array<{ slotIndex: number; username: string }>;
+        bankUsername?: string;
+        bankPassword?: string;
       };
       const flatRun = await engine.runFlatTransfer({
         pin: pin ?? '',
         targetAmount: Number(targetAmount ?? 3),
         slotUsernames: Array.isArray(slotUsernames) ? slotUsernames : [],
+        bankUsername,
+        bankPassword,
       });
       res.json({ ok: true, flatRun, snapshot: engine.getSnapshot() });
     } catch (err) {
@@ -283,8 +486,9 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/bank/even-out', async (req, res) => {
+  app.post('/api/bank/even-out', async (req: AuthenticatedRequest, res) => {
     try {
+      const engine = getReqEngine(req);
       const { pin } = (req.body ?? {}) as { pin?: string };
       const flatRun = await engine.runEvenOutBalanceTroop({ pin: pin ?? '' });
       res.json({ ok: true, flatRun, snapshot: engine.getSnapshot() });
@@ -293,8 +497,9 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/raw', (req, res) => {
+  app.post('/api/raw', (req: AuthenticatedRequest, res) => {
     try {
+      const engine = getReqEngine(req);
       const { accountId, payload } = (req.body ?? {}) as {
         accountId?: string;
         payload?: Record<string, unknown>;
@@ -308,7 +513,8 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/logs/clear', (_req, res) => {
+  app.post('/api/logs/clear', (req: AuthenticatedRequest, res) => {
+    const engine = getReqEngine(req);
     engine.clearLogs();
     res.json({ ok: true, snapshot: engine.getSnapshot() });
   });
@@ -318,43 +524,144 @@ async function startServer(): Promise<void> {
   });
 
   const server = http.createServer(app);
-  const uiWss = new WebSocketServer({ server, path: '/api/ws', perMessageDeflate: false });
-
-  const uiClients = new Set<WebSocket>();
-  engine.subscribe((snapshot) => {
-    const msg = JSON.stringify({ type: 'snapshot', data: snapshot });
-    for (const client of uiClients) {
-      if (client.readyState === WebSocket.OPEN) {
-        try {
-          client.send(msg);
-        } catch {
-          // ignore send errors
-        }
-      }
-    }
+  const uiWss = new WebSocketServer({
+    server,
+    path: '/api/ws',
+    perMessageDeflate: false,
+    maxPayload: 256 * 1024,
   });
 
+  const aliveMap = new WeakMap<WebSocket, boolean>();
+
   uiWss.on('connection', (ws) => {
-    uiClients.add(ws);
-    try {
-      ws.send(JSON.stringify({ type: 'snapshot', data: engine.getSnapshot() }));
-    } catch {
-      // ignore
-    }
+    let boundSession: ClientSession | null = null;
+    aliveMap.set(ws, true);
+
+    const authTimeout = setTimeout(() => {
+      if (!boundSession) {
+        try {
+          ws.send(
+            JSON.stringify({
+              type: 'auth_error',
+              code: 'AUTH_TIMEOUT',
+              error: 'Autentikasi WebSocket timeout.',
+            })
+          );
+        } catch {
+          // ignore
+        }
+        ws.close(4001, 'Auth timeout');
+      }
+    }, WS_AUTH_TIMEOUT_MS);
+
+    ws.on('pong', () => {
+      aliveMap.set(ws, true);
+      if (boundSession && !boundSession.destroyed) {
+        boundSession.lastActivityAt = Date.now();
+      }
+    });
+
     ws.on('message', (raw) => {
       try {
-        const parsed = JSON.parse(raw.toString()) as { type?: string };
-        if (parsed.type === 'ping' && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+        const parsed = JSON.parse(raw.toString()) as { type?: string; token?: string };
+
+        if (parsed.type === 'auth') {
+          const token = typeof parsed.token === 'string' ? parsed.token.trim() : '';
+          const session = SESSION_TOKEN_RE.test(token) ? sessions.get(token) : undefined;
+          if (!session || session.destroyed) {
+            clearTimeout(authTimeout);
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(
+                JSON.stringify({
+                  type: 'auth_error',
+                  code: 'SESSION_EXPIRED',
+                  error: 'Sesi isolasi tidak valid atau telah berakhir.',
+                })
+              );
+              ws.close(4001, 'Session expired');
+            }
+            return;
+          }
+
+          clearTimeout(authTimeout);
+          if (boundSession && boundSession !== session) {
+            boundSession.clients.delete(ws);
+            if (boundSession.clients.size === 0 && !boundSession.destroyed) {
+              boundSession.disconnectedAt = Date.now();
+            }
+          }
+          boundSession = session;
+          session.clients.add(ws);
+          session.disconnectedAt = null;
+          session.lastActivityAt = Date.now();
+
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'snapshot', data: session.engine.getSnapshot() }));
+          }
+          return;
         }
+
+        if (parsed.type === 'ping') {
+          if (!boundSession || boundSession.destroyed) return;
+          boundSession.lastActivityAt = Date.now();
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+          }
+        }
+      } catch {
+        // ignore malformed client messages
+      }
+    });
+
+    const detach = () => {
+      clearTimeout(authTimeout);
+      if (boundSession) {
+        boundSession.clients.delete(ws);
+        if (boundSession.clients.size === 0 && !boundSession.destroyed) {
+          boundSession.disconnectedAt = Date.now();
+        }
+        boundSession = null;
+      }
+    };
+
+    ws.on('close', detach);
+    ws.on('error', detach);
+  });
+
+  const reaperTimer = setInterval(() => {
+    for (const client of uiWss.clients) {
+      if (aliveMap.get(client) === false) {
+        client.terminate();
+        continue;
+      }
+      aliveMap.set(client, false);
+      try {
+        client.ping();
       } catch {
         // ignore
       }
-    });
-    ws.on('close', () => {
-      uiClients.delete(ws);
-    });
-  });
+    }
+
+    const now = Date.now();
+    for (const session of sessions.values()) {
+      if (session.destroyed) continue;
+      if (
+        session.clients.size === 0 &&
+        session.disconnectedAt !== null &&
+        now - session.disconnectedAt >= DISCONNECTED_SESSION_TTL_MS
+      ) {
+        void destroySession(session.id);
+        continue;
+      }
+      if (now - session.lastActivityAt >= IDLE_SESSION_TTL_MS) {
+        const snap = session.engine.getSnapshot();
+        if (!snap.voteKickRun.running && !snap.flatRun.running) {
+          void destroySession(session.id);
+        }
+      }
+    }
+  }, REAPER_INTERVAL_MS);
+  reaperTimer.unref();
 
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
@@ -396,6 +703,18 @@ async function startServer(): Promise<void> {
       });
     }
   }
+
+  const shutdownAll = async () => {
+    clearInterval(reaperTimer);
+    await Promise.all(Array.from(sessions.keys()).map((id) => destroySession(id)));
+  };
+
+  process.once('SIGTERM', () => {
+    void shutdownAll().finally(() => process.exit(0));
+  });
+  process.once('SIGINT', () => {
+    void shutdownAll().finally(() => process.exit(0));
+  });
 
   const port = Number(process.env.PORT || 3000);
   server.listen(port, '0.0.0.0', () => {

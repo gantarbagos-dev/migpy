@@ -2,7 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import type { MigPyEngineSnapshot } from '../types';
 
 type SnapshotListener = (snapshot: MigPyEngineSnapshot) => void;
+type SessionTokenListener = (token: string) => void;
+
 const snapshotListeners = new Set<SnapshotListener>();
+const sessionTokenListeners = new Set<SessionTokenListener>();
+
+let sessionToken: string | null = null;
+let sessionInitPromise: Promise<string> | null = null;
 
 export function pushSnapshot(snapshot: MigPyEngineSnapshot): void {
   for (const listener of snapshotListeners) {
@@ -14,12 +20,64 @@ export function pushSnapshot(snapshot: MigPyEngineSnapshot): void {
   }
 }
 
+function notifySessionToken(token: string): void {
+  for (const listener of sessionTokenListeners) {
+    try {
+      listener(token);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export async function ensureSessionToken(forceRefresh = false): Promise<string> {
+  if (!forceRefresh && sessionToken) {
+    return sessionToken;
+  }
+  if (forceRefresh) {
+    sessionToken = null;
+  }
+  if (sessionInitPromise) {
+    return sessionInitPromise;
+  }
+
+  sessionInitPromise = (async () => {
+    const res = await fetch('/api/session', {
+      method: 'POST',
+      cache: 'no-store',
+    });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      sessionToken?: string;
+      snapshot?: MigPyEngineSnapshot;
+    };
+    if (!res.ok || data.ok === false || !data.sessionToken) {
+      throw new Error(data.error || `Gagal membuat sesi isolasi (${res.status})`);
+    }
+    sessionToken = data.sessionToken;
+    if (data.snapshot && Array.isArray(data.snapshot.accounts)) {
+      pushSnapshot(data.snapshot);
+    }
+    notifySessionToken(data.sessionToken);
+    return data.sessionToken;
+  })().finally(() => {
+    sessionInitPromise = null;
+  });
+
+  return sessionInitPromise;
+}
+
 export async function apiRequest<T = unknown>(
   url: string,
   method: 'GET' | 'POST' | 'DELETE' = 'POST',
-  body?: unknown
+  body?: unknown,
+  retryOnExpired = true
 ): Promise<T> {
-  const headers: Record<string, string> = {};
+  const token = await ensureSessionToken();
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+  };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
@@ -27,15 +85,21 @@ export async function apiRequest<T = unknown>(
   const res = await fetch(url, {
     method,
     cache: 'no-store',
-    headers: Object.keys(headers).length > 0 ? headers : undefined,
+    headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
 
   const data = (await res.json()) as T & {
     ok?: boolean;
+    code?: string;
     error?: string;
     snapshot?: MigPyEngineSnapshot;
   };
+
+  if (res.status === 401 && data?.code === 'SESSION_EXPIRED' && retryOnExpired) {
+    await ensureSessionToken(true);
+    return apiRequest<T>(url, method, body, false);
+  }
 
   if (!res.ok || (typeof data === 'object' && data && data.ok === false)) {
     throw new Error(data?.error || `Permintaan gagal (${res.status})`);
@@ -128,7 +192,7 @@ export function useMigPyEngine() {
       if (
         next.engineInstanceId &&
         next.engineInstanceId === lastInstanceIdRef.current &&
-        next.snapshotSeq < lastSeqRef.current
+        next.snapshotSeq <= lastSeqRef.current
       ) {
         return;
       }
@@ -139,24 +203,39 @@ export function useMigPyEngine() {
 
     snapshotListeners.add(applySnapshot);
 
-    const fetchInitial = () => {
-      apiRequest<{ snapshot: MigPyEngineSnapshot }>('/api/state', 'GET')
-        .then((res) => {
-          if (res?.snapshot) applySnapshot(res.snapshot);
-        })
-        .catch(() => {});
-    };
-
-    const connectWs = () => {
+    const onTokenRotated: SessionTokenListener = (nextToken) => {
       if (!active) return;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({ type: 'auth', token: nextToken }));
+        } catch {
+          // reconnect handler will handle it
+        }
+      }
+    };
+    sessionTokenListeners.add(onTokenRotated);
+
+    const connectWs = async () => {
+      if (!active) return;
+      let token: string;
+      try {
+        token = await ensureSessionToken();
+      } catch {
+        if (active) {
+          setBridgeConnected(false);
+          reconnectTimer = setTimeout(() => void connectWs(), 1500);
+        }
+        return;
+      }
+      if (!active) return;
+
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const socket = new WebSocket(`${proto}//${window.location.host}/api/ws`);
       ws = socket;
 
       socket.onopen = () => {
         if (!active || ws !== socket) return;
-        setBridgeConnected(true);
-        fetchInitial();
+        socket.send(JSON.stringify({ type: 'auth', token: sessionToken || token }));
         pingTimer = setInterval(() => {
           if (socket.readyState === WebSocket.OPEN) {
             socket.send(JSON.stringify({ type: 'ping' }));
@@ -169,9 +248,15 @@ export function useMigPyEngine() {
         try {
           const parsed = JSON.parse(ev.data as string) as {
             type?: string;
+            code?: string;
             data?: MigPyEngineSnapshot;
           };
+          if (parsed.type === 'auth_error') {
+            sessionToken = null;
+            return;
+          }
           if (parsed.type === 'snapshot' && parsed.data) {
+            setBridgeConnected(true);
             applySnapshot(parsed.data);
           }
         } catch {
@@ -179,14 +264,17 @@ export function useMigPyEngine() {
         }
       };
 
-      socket.onclose = () => {
+      socket.onclose = (ev) => {
         if (pingTimer) {
           clearInterval(pingTimer);
           pingTimer = null;
         }
+        if (ev.code === 4001) {
+          sessionToken = null;
+        }
         if (!active) return;
         setBridgeConnected(false);
-        reconnectTimer = setTimeout(connectWs, 1500);
+        reconnectTimer = setTimeout(() => void connectWs(), 1500);
       };
 
       socket.onerror = () => {
@@ -198,12 +286,12 @@ export function useMigPyEngine() {
       };
     };
 
-    fetchInitial();
-    connectWs();
+    void connectWs();
 
     return () => {
       active = false;
       snapshotListeners.delete(applySnapshot);
+      sessionTokenListeners.delete(onTokenRotated);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pingTimer) clearInterval(pingTimer);
       try {

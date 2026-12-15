@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { memo, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   FolderUp,
@@ -36,6 +36,7 @@ interface SettingViewProps {
   slots: AccountSlotDraft[];
   onChangeSlots: (next: AccountSlotDraft[]) => void;
   whitelist: string[];
+  activeRoomId: string;
   onNotify: (type: 'success' | 'error', message: string) => void;
 }
 
@@ -59,7 +60,7 @@ function readSavedPresets(): SavedPresetEntry[] {
   }
 }
 
-export const SettingView: React.FC<SettingViewProps> = ({
+export const SettingView: React.FC<SettingViewProps> = memo(({
   theme,
   themeId,
   onChangeTheme,
@@ -68,6 +69,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
   slots,
   onChangeSlots,
   whitelist,
+  activeRoomId,
   onNotify,
 }) => {
   const [prefix, setPrefix] = useState('');
@@ -239,8 +241,10 @@ export const SettingView: React.FC<SettingViewProps> = ({
   const handleLogoutAll = async () => {
     setBusyAction('logout_all');
     try {
-      await apiRequest('/api/accounts/disconnect-all', 'POST');
-      onNotify('success', 'Seluruh sesi akun telah logout.');
+      await apiRequest('/api/accounts/disconnect-all', 'POST', {
+        roomId: activeRoomId.trim() || undefined,
+      });
+      onNotify('success', 'Seluruh sesi akun telah leave room & logout.');
     } catch (err) {
       onNotify('error', (err as Error).message);
     } finally {
@@ -260,13 +264,41 @@ export const SettingView: React.FC<SettingViewProps> = ({
     }
   };
 
+  const { accountByUsername, activeAccountBySlot, accountBySlot, avgLatencyMs } = useMemo(() => {
+    const byName = new Map<string, MigPyAccountState>();
+    const activeBySlot = new Map<number, MigPyAccountState>();
+    const bySlot = new Map<number, MigPyAccountState>();
+    let latSum = 0;
+    let latCount = 0;
+
+    for (const acc of accounts) {
+      byName.set(acc.username.toLowerCase(), acc);
+      if (acc.slotIndex !== null) {
+        if (!bySlot.has(acc.slotIndex)) bySlot.set(acc.slotIndex, acc);
+        if (acc.phase !== 'disconnected' && !activeBySlot.has(acc.slotIndex)) {
+          activeBySlot.set(acc.slotIndex, acc);
+        }
+      }
+      if (acc.phase === 'ready' && acc.latencyMs !== null) {
+        latSum += acc.latencyMs;
+        latCount += 1;
+      }
+    }
+
+    return {
+      accountByUsername: byName,
+      activeAccountBySlot: activeBySlot,
+      accountBySlot: bySlot,
+      avgLatencyMs: latCount > 0 ? Math.round(latSum / latCount) : null,
+    };
+  }, [accounts]);
+
   const findAccountForSlot = (slot: AccountSlotDraft): MigPyAccountState | undefined => {
-    const bySlot = accounts.find((a) => a.slotIndex === slot.slotIndex);
-    if (bySlot) return bySlot;
-    if (!slot.username.trim()) return undefined;
-    return accounts.find(
-      (a) => a.username.toLowerCase() === slot.username.trim().toLowerCase()
-    );
+    const cleanName = slot.username.trim().toLowerCase();
+    if (cleanName) {
+      return accountByUsername.get(cleanName);
+    }
+    return activeAccountBySlot.get(slot.slotIndex) ?? accountBySlot.get(slot.slotIndex);
   };
 
   return (
@@ -389,7 +421,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
                 value={passwordAll}
                 onChange={(e) => setPasswordAll(e.target.value)}
                 placeholder="Password semua ID"
-                className={`min-h-[46px] flex-1 rounded-xl border px-3.5 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                className={`min-h-[46px] min-w-0 flex-1 rounded-xl border px-3.5 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
               <button
                 type="button"
@@ -512,21 +544,22 @@ export const SettingView: React.FC<SettingViewProps> = ({
       <div className="space-y-4 lg:col-span-7">
         <section className={`rounded-2xl border overflow-hidden ${theme.cardBg} ${theme.cardBorder}`}>
           {/* Table Header */}
-          <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3 sm:px-5">
-            <span className={`text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-              USERNAME
-            </span>
-            <span className={`text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-              PASS / SALDO
-            </span>
+          <div className="flex items-center justify-between gap-2.5 border-b border-white/10 px-3.5 py-3 sm:px-5">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className={`truncate text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+                TROOP · SALDO &amp; PING
+              </span>
+            </div>
             <button
               type="button"
               disabled={busyAction === 'ping'}
               onClick={() => void handlePingAll()}
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 text-[11px] font-bold uppercase tracking-wider text-emerald-400 hover:bg-emerald-500/20 disabled:opacity-50"
+              className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 text-[11px] font-bold uppercase tracking-wider text-emerald-400 hover:bg-emerald-500/20 disabled:opacity-50"
             >
               <Activity className="h-3.5 w-3.5" />
-              <span>PING</span>
+              <span className="tabular-nums">
+                {avgLatencyMs !== null ? `PING · ${avgLatencyMs}ms` : 'PING'}
+              </span>
             </button>
           </div>
 
@@ -536,53 +569,108 @@ export const SettingView: React.FC<SettingViewProps> = ({
               const liveAcc = findAccountForSlot(slot);
               const phase = liveAcc?.phase ?? 'disconnected';
               const balance = liveAcc?.balance ?? 0;
+              const latencyMs = liveAcc?.latencyMs ?? null;
               const statusTitle = liveAcc
-                ? `${liveAcc.username}: ${phase}${liveAcc.latencyMs !== null ? ` (${liveAcc.latencyMs}ms)` : ''}${liveAcc.lastError ? ` — ${liveAcc.lastError}` : ''}`
+                ? `${liveAcc.username}: ${phase}${latencyMs !== null ? ` (${latencyMs}ms)` : ''}${liveAcc.lastError ? ` — ${liveAcc.lastError}` : ''}`
                 : 'Belum terhubung';
 
               const dotColor =
                 phase === 'ready'
-                  ? 'bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.75)]'
+                  ? 'bg-emerald-400'
                   : phase === 'error'
                     ? 'bg-rose-500'
                     : phase === 'disconnected'
                       ? 'bg-slate-600'
-                      : 'bg-amber-400 animate-pulse';
+                      : 'bg-amber-400';
+
+              const pingText =
+                phase === 'ready'
+                  ? latencyMs !== null
+                    ? `${latencyMs}ms`
+                    : '...'
+                  : phase === 'error'
+                    ? 'ERR'
+                    : phase === 'disconnected'
+                      ? '--'
+                      : '...';
+
+              const pingColor =
+                phase === 'ready' && latencyMs !== null
+                  ? latencyMs <= 120
+                    ? 'text-emerald-400'
+                    : latencyMs <= 300
+                      ? 'text-amber-300'
+                      : 'text-rose-400'
+                  : phase === 'error'
+                    ? 'text-rose-400'
+                    : 'text-slate-400';
 
               return (
-                <div
-                  key={slot.slotIndex}
-                  className="grid grid-cols-[1.35fr_1fr_auto_auto] items-center gap-2.5 py-2.5"
-                >
-                  <input
-                    type="text"
-                    aria-label={`Username slot ${slot.slotIndex}`}
-                    value={slot.username}
-                    onChange={(e) => updateSlotField(slot.slotIndex, { username: e.target.value })}
-                    placeholder={`kicker_pahpoh${slot.slotIndex}`}
-                    className={`min-h-[44px] w-full min-w-0 rounded-xl border px-3 text-xs sm:text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
-                  />
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    aria-label={`Password slot ${slot.slotIndex}`}
-                    value={slot.password}
-                    onChange={(e) => updateSlotField(slot.slotIndex, { password: e.target.value })}
-                    placeholder={`Pass ${slot.slotIndex}`}
-                    className={`min-h-[44px] w-full min-w-0 rounded-xl border px-3 text-xs sm:text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
-                  />
-                  <span
-                    className="min-w-[28px] text-right font-mono text-xs sm:text-sm font-bold tabular-nums text-emerald-400"
-                    title={`Saldo ${balance}`}
-                  >
-                    {balance}
-                  </span>
-                  <div
-                    title={statusTitle}
-                    aria-label={statusTitle}
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.03]"
-                  >
-                    <span className={`h-2.5 w-2.5 rounded-full ${dotColor}`} />
+                <div key={slot.slotIndex} className="py-2.5">
+                  <div className="flex flex-col gap-2 sm:grid sm:grid-cols-[auto_1.35fr_1fr_auto_auto] sm:items-center sm:gap-2.5">
+                    {/* Mobile top strip: Slot + Saldo on left, Ping + Indicator on right */}
+                    <div className="flex items-center justify-between gap-2 sm:contents">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex h-6 min-w-[26px] items-center justify-center rounded-md border border-white/10 bg-white/[0.04] px-1.5 font-mono text-[10px] font-bold tabular-nums text-slate-400">
+                          {String(slot.slotIndex).padStart(2, '0')}
+                        </span>
+                        <span className="font-mono text-xs font-bold tabular-nums text-emerald-400 sm:hidden">
+                          Saldo {balance}
+                        </span>
+                      </div>
+
+                      <div
+                        title={statusTitle}
+                        aria-label={statusTitle}
+                        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.03] px-2.5 sm:hidden"
+                      >
+                        <span className={`font-mono text-[11px] font-bold tabular-nums ${pingColor}`}>
+                          {pingText}
+                        </span>
+                        <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${dotColor}`} />
+                      </div>
+                    </div>
+
+                    {/* Username & Password inputs */}
+                    <div className="grid grid-cols-[1.25fr_1fr] gap-2 sm:contents">
+                      <input
+                        type="text"
+                        aria-label={`Username slot ${slot.slotIndex}`}
+                        value={slot.username}
+                        onChange={(e) => updateSlotField(slot.slotIndex, { username: e.target.value })}
+                        placeholder={`kicker_pahpoh${slot.slotIndex}`}
+                        className={`min-h-[42px] sm:min-h-[44px] w-full min-w-0 rounded-xl border px-3 text-xs sm:text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                      />
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        aria-label={`Password slot ${slot.slotIndex}`}
+                        value={slot.password}
+                        onChange={(e) => updateSlotField(slot.slotIndex, { password: e.target.value })}
+                        placeholder={`Pass ${slot.slotIndex}`}
+                        className={`min-h-[42px] sm:min-h-[44px] w-full min-w-0 rounded-xl border px-3 text-xs sm:text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                      />
+                    </div>
+
+                    {/* Desktop Saldo */}
+                    <span
+                      className="hidden sm:inline-block min-w-[32px] text-right font-mono text-sm font-bold tabular-nums text-emerald-400"
+                      title={`Saldo ${balance}`}
+                    >
+                      {balance}
+                    </span>
+
+                    {/* Desktop Ping + Indicator */}
+                    <div
+                      title={statusTitle}
+                      aria-label={statusTitle}
+                      className="hidden sm:inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.03] px-2.5"
+                    >
+                      <span className={`font-mono text-[11px] font-bold tabular-nums ${pingColor}`}>
+                        {pingText}
+                      </span>
+                      <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${dotColor}`} />
+                    </div>
                   </div>
                 </div>
               );
@@ -631,4 +719,4 @@ export const SettingView: React.FC<SettingViewProps> = ({
       />
     </div>
   );
-};
+});

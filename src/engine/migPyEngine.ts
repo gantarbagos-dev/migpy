@@ -38,8 +38,8 @@ import {
   redactLogPayload,
 } from './migPyProtocol.ts';
 
-const MAX_LOGS = 150;
-const MAX_ROOM_EVENTS = 150;
+const MAX_LOGS = 40;
+const MAX_ROOM_EVENTS = 40;
 
 interface PendingJoinRequest {
   roomId: string;
@@ -55,8 +55,11 @@ interface InternalAccount {
   invisible: boolean;
   phase: MigPySessionPhase;
   token: string | null;
+  tokenType: string;
   refreshToken: string | null;
   tokenExpiresAtMs: number | null;
+  loginCookies: Record<string, string>;
+  loginHeaders: Record<string, string>;
   refreshTimer: ReturnType<typeof setTimeout> | null;
   udpSocket: dgram.Socket | null;
   udpSessionId: bigint | null;
@@ -89,6 +92,8 @@ interface InternalAccount {
   profile: MigPyAccountProfile | null;
   messagesSent: number;
   kicksSent: number;
+  lastKickTarget?: string;
+  lastKickTargetAtMs?: number;
   connectedAt: string | null;
 }
 
@@ -111,6 +116,159 @@ function normalizeRestBaseUrl(raw: string): string {
   if (!trimmed) return 'https://api.migpy.com';
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
   return `https://${trimmed}`;
+}
+
+const LOGIN_REQUEST_HEADERS: Record<string, string> = {
+  'Content-Type': 'application/json',
+  Accept: 'application/json',
+};
+
+function extractSetCookies(headers: Headers): Record<string, string> {
+  const cookies: Record<string, string> = {};
+  const headersWithGetSetCookie = headers as Headers & { getSetCookie?: () => string[] };
+  let rawCookies: string[] = [];
+  if (typeof headersWithGetSetCookie.getSetCookie === 'function') {
+    rawCookies = headersWithGetSetCookie.getSetCookie();
+  } else {
+    const combined = headers.get('set-cookie');
+    if (combined) {
+      rawCookies = combined.split(/,(?=[^;,\s]+=)/);
+    }
+  }
+  for (const entry of rawCookies) {
+    const firstPart = entry.split(';')[0]?.trim();
+    if (!firstPart) continue;
+    const eqIdx = firstPart.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const name = firstPart.slice(0, eqIdx).trim();
+    const val = firstPart.slice(eqIdx + 1).trim();
+    if (name) {
+      cookies[name] = val;
+    }
+  }
+  return cookies;
+}
+
+function formatCookieHeader(cookies: Record<string, string>): string {
+  return Object.entries(cookies)
+    .filter(([k, v]) => k.trim().length > 0 && v !== undefined)
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+}
+
+function isSessionHeaderName(lowerName: string): boolean {
+  if (
+    lowerName.startsWith('cf-') ||
+    lowerName.startsWith('x-amz-') ||
+    lowerName.startsWith('x-envoy-') ||
+    lowerName.startsWith('x-vercel-') ||
+    lowerName === 'x-content-type-options' ||
+    lowerName === 'x-frame-options' ||
+    lowerName === 'x-xss-protection' ||
+    lowerName === 'x-powered-by' ||
+    lowerName === 'x-request-id' ||
+    lowerName === 'x-correlation-id' ||
+    lowerName === 'x-cache' ||
+    lowerName === 'x-served-by'
+  ) {
+    return false;
+  }
+  return (
+    lowerName === 'authorization' ||
+    lowerName === 'x-token' ||
+    lowerName.startsWith('x-session') ||
+    lowerName.startsWith('x-auth') ||
+    lowerName.startsWith('x-access') ||
+    lowerName.startsWith('x-csrf') ||
+    lowerName.startsWith('x-xsrf') ||
+    lowerName.startsWith('x-user') ||
+    lowerName.startsWith('x-device') ||
+    lowerName.startsWith('x-client')
+  );
+}
+
+function extractSessionLoginHeaders(
+  headers: Headers,
+  dataObj?: Record<string, unknown>
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  headers.forEach((value, key) => {
+    const lower = key.toLowerCase();
+    if (isSessionHeaderName(lower) && value.trim()) {
+      out[key] = value.trim();
+    }
+  });
+  if (dataObj) {
+    if (typeof dataObj.sessionId === 'string' && dataObj.sessionId.trim() && !out['x-session-id'] && !out['X-Session-Id']) {
+      out['X-Session-Id'] = dataObj.sessionId.trim();
+    }
+    if (typeof dataObj.csrfToken === 'string' && dataObj.csrfToken.trim() && !out['x-csrf-token'] && !out['X-CSRF-Token']) {
+      out['X-CSRF-Token'] = dataObj.csrfToken.trim();
+    }
+  }
+  return out;
+}
+
+function buildRestAuthHeaders(params: {
+  token: string | null;
+  tokenType?: string;
+  cookies?: Record<string, string>;
+  loginHeaders?: Record<string, string>;
+  hasJsonBody?: boolean;
+}): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+  if (params.hasJsonBody) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (params.loginHeaders) {
+    for (const [k, v] of Object.entries(params.loginHeaders)) {
+      const lower = k.toLowerCase();
+      if (
+        lower === 'content-type' ||
+        lower === 'accept' ||
+        lower === 'host' ||
+        lower === 'content-length' ||
+        lower === 'authorization'
+      ) {
+        continue;
+      }
+      if (v) headers[k] = v;
+    }
+  }
+  if (params.token) {
+    const scheme = params.tokenType?.trim() || 'Bearer';
+    headers.Authorization = `${scheme} ${params.token}`;
+  } else if (params.loginHeaders) {
+    const fallbackAuth = Object.entries(params.loginHeaders).find(([k]) => k.toLowerCase() === 'authorization')?.[1];
+    if (fallbackAuth) headers.Authorization = fallbackAuth;
+  }
+  if (params.cookies) {
+    const cookieStr = formatCookieHeader(params.cookies);
+    if (cookieStr) {
+      headers.Cookie = cookieStr;
+    }
+  }
+  return headers;
+}
+
+function extractJwtSubject(jwt: string): string | null {
+  const parts = jwt.split('.');
+  if (parts.length !== 3 || !parts[1]) return null;
+  try {
+    const decoded = Buffer.from(parts[1], 'base64url').toString('utf8');
+    const parsed = JSON.parse(decoded) as Record<string, unknown>;
+    if (typeof parsed.sub === 'string' && parsed.sub.trim()) {
+      return parsed.sub.trim();
+    }
+    if (typeof parsed.username === 'string' && parsed.username.trim()) {
+      return parsed.username.trim();
+    }
+  } catch {
+    // ignore malformed JWT payload
+  }
+  return null;
 }
 
 function parseNumericBalance(obj: Record<string, unknown>): number {
@@ -161,6 +319,7 @@ function orderTargets(list: string[], order: TargetOrder): string[] {
 
 export class MigPyEngine {
   private readonly engineInstanceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  private destroyed = false;
   private snapshotSeq = 0;
   private listeners = new Set<(snapshot: MigPyEngineSnapshot) => void>();
   private broadcastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -209,10 +368,16 @@ export class MigPyEngine {
     lastResult: null,
   };
   private cancelVoteKick = false;
-  private kickedTargets = new Set<string>();
+  private voteKickRunId = 0;
+  private kickedTargets = new Map<string, string>();
+  private kickAttemptedByRoom = new Map<string, Set<string>>();
 
   private bankToken: string | null = null;
+  private bankTokenType = 'Bearer';
   private bankRefreshToken: string | null = null;
+  private bankCookies: Record<string, string> = {};
+  private bankHeaders: Record<string, string> = {};
+  private bankPassword: string | null = null;
   private bankRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private bankState: BankAccountState = {
     loggedIn: false,
@@ -241,9 +406,10 @@ export class MigPyEngine {
   }
 
   private scheduleEmit(): void {
-    if (this.broadcastTimer) return;
+    if (this.destroyed || this.broadcastTimer) return;
     this.broadcastTimer = setTimeout(() => {
       this.broadcastTimer = null;
+      if (this.destroyed) return;
       const snap = this.getSnapshot();
       for (const listener of this.listeners) {
         try {
@@ -252,7 +418,7 @@ export class MigPyEngine {
           // ignore
         }
       }
-    }, 35);
+    }, 350);
   }
 
   private emitNow(): void {
@@ -260,6 +426,7 @@ export class MigPyEngine {
       clearTimeout(this.broadcastTimer);
       this.broadcastTimer = null;
     }
+    if (this.destroyed) return;
     const snap = this.getSnapshot();
     for (const listener of this.listeners) {
       try {
@@ -371,7 +538,7 @@ export class MigPyEngine {
         whitelist: [...this.voteKickConfig.whitelist],
       },
       voteKickRun: { ...this.voteKickRun },
-      kickedTargets: Array.from(this.kickedTargets),
+      kickedTargets: Array.from(this.kickedTargets.values()),
       bank: { ...this.bankState },
       flatRun: {
         ...this.flatRun,
@@ -415,6 +582,20 @@ export class MigPyEngine {
   }): InternalAccount {
     const cleanUser = params.username.trim();
     if (!cleanUser) throw new Error('Username wajib diisi.');
+    if (params.slotIndex !== undefined && params.slotIndex !== null) {
+      for (const [otherId, other] of Array.from(this.accounts.entries())) {
+        if (
+          other.slotIndex === params.slotIndex &&
+          other.username.toLowerCase() !== cleanUser.toLowerCase()
+        ) {
+          if (other.phase === 'disconnected' || other.phase === 'error') {
+            this.accounts.delete(otherId);
+          } else {
+            other.slotIndex = null;
+          }
+        }
+      }
+    }
     const existing = Array.from(this.accounts.values()).find(
       (a) => a.username.toLowerCase() === cleanUser.toLowerCase()
     );
@@ -435,8 +616,11 @@ export class MigPyEngine {
       invisible: Boolean(params.invisible),
       phase: 'disconnected',
       token: null,
+      tokenType: 'Bearer',
       refreshToken: null,
       tokenExpiresAtMs: null,
+      loginCookies: {},
+      loginHeaders: {},
       refreshTimer: null,
       udpSocket: null,
       udpSessionId: null,
@@ -477,26 +661,33 @@ export class MigPyEngine {
 
   private async restLoginCall(username: string, password: string, invisible = false): Promise<{
     token: string;
+    tokenType: string;
     refreshToken: string | null;
     expiresIn: number;
     confirmedUser: string;
     balance: number;
     data: Record<string, unknown>;
+    cookies: Record<string, string>;
+    headers: Record<string, string>;
   }> {
     const loginUrl = `${this.config.restBaseUrl}/v1/login`;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15_000);
     let httpStatus = 0;
     let responseData: Record<string, unknown>;
+    let responseCookies: Record<string, string> = {};
+    let responseHeadersObj: Headers | null = null;
     try {
       const res = await fetch(loginUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: LOGIN_REQUEST_HEADERS,
         body: JSON.stringify({ username, password, invisible }),
         signal: controller.signal,
       });
       clearTimeout(timeout);
       httpStatus = res.status;
+      responseHeadersObj = res.headers;
+      responseCookies = extractSetCookies(res.headers);
       responseData = (await res.json()) as Record<string, unknown>;
     } catch (err) {
       clearTimeout(timeout);
@@ -526,6 +717,10 @@ export class MigPyEngine {
     if (!token) {
       throw new Error('Server REST tidak mengembalikan access token.');
     }
+    const tokenType =
+      typeof dataObj.tokenType === 'string' && dataObj.tokenType.trim()
+        ? dataObj.tokenType.trim()
+        : 'Bearer';
     const refreshToken = typeof dataObj.refreshToken === 'string' ? dataObj.refreshToken : null;
     const expiresIn =
       typeof dataObj.expiresIn === 'number' && Number.isFinite(dataObj.expiresIn)
@@ -536,7 +731,20 @@ export class MigPyEngine {
         ? dataObj.username.trim()
         : username;
     const balance = parseNumericBalance(dataObj);
-    return { token, refreshToken, expiresIn, confirmedUser, balance, data: dataObj };
+    const sessionHeaders = responseHeadersObj
+      ? extractSessionLoginHeaders(responseHeadersObj, dataObj)
+      : {};
+    return {
+      token,
+      tokenType,
+      refreshToken,
+      expiresIn,
+      confirmedUser,
+      balance,
+      data: dataObj,
+      cookies: responseCookies,
+      headers: sessionHeaders,
+    };
   }
 
   public async loginAccount(params: {
@@ -573,8 +781,11 @@ export class MigPyEngine {
       acc.username = res.confirmedUser;
       acc.userId = res.confirmedUser;
       acc.token = res.token;
+      acc.tokenType = res.tokenType;
       acc.refreshToken = res.refreshToken;
       acc.tokenExpiresAtMs = Date.now() + res.expiresIn * 1000;
+      acc.loginCookies = res.cookies;
+      acc.loginHeaders = res.headers;
       acc.balance = res.balance;
       acc.profile = {
         level: typeof res.data.userLevel === 'number' ? res.data.userLevel : typeof res.data.level === 'number' ? res.data.level : undefined,
@@ -587,7 +798,6 @@ export class MigPyEngine {
               : undefined,
         presence: typeof res.data.presence === 'string' ? res.data.presence : undefined,
         role: typeof res.data.role === 'string' ? res.data.role : undefined,
-        extra: res.data,
       };
 
       this.addLog({
@@ -601,6 +811,9 @@ export class MigPyEngine {
           username: acc.username,
           balance: acc.balance,
           expiresIn: res.expiresIn,
+          tokenType: acc.tokenType,
+          cookieCount: Object.keys(acc.loginCookies).length,
+          loginHeaderKeys: Object.keys(acc.loginHeaders),
           token: '[REDACTED]',
         },
       });
@@ -621,7 +834,10 @@ export class MigPyEngine {
       acc.lastError = typedErr.message;
       acc.lastErrorCode = typedErr.code || 'REST_LOGIN_FAILED';
       acc.token = null;
+      acc.tokenType = 'Bearer';
       acc.refreshToken = null;
+      acc.loginCookies = {};
+      acc.loginHeaders = {};
       this.addLog({
         direction: 'recv',
         accountId: acc.id,
@@ -669,10 +885,11 @@ export class MigPyEngine {
       clearTimeout(acc.refreshTimer);
       acc.refreshTimer = null;
     }
-    if (!acc.refreshToken) return;
+    if (this.destroyed || !acc.refreshToken) return;
     const refreshDelayMs = Math.max(15_000, Math.round(expiresInSec * 0.75 * 1000));
     acc.refreshTimer = setTimeout(() => {
       acc.refreshTimer = null;
+      if (this.destroyed) return;
       void this.refreshAccountToken(acc.id).catch(() => {});
     }, refreshDelayMs);
   }
@@ -689,16 +906,30 @@ export class MigPyEngine {
       try {
         const res = await fetch(url, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(acc.token ? { Authorization: `Bearer ${acc.token}` } : {}),
-          },
+          headers: buildRestAuthHeaders({
+            token: acc.token,
+            tokenType: acc.tokenType,
+            cookies: acc.loginCookies,
+            loginHeaders: acc.loginHeaders,
+            hasJsonBody: true,
+          }),
           body: JSON.stringify({ refreshToken: acc.refreshToken }),
         });
+        const newCookies = extractSetCookies(res.headers);
+        if (Object.keys(newCookies).length > 0) {
+          acc.loginCookies = { ...acc.loginCookies, ...newCookies };
+        }
         const body = (await res.json()) as Record<string, unknown>;
         const data = (body.data && typeof body.data === 'object' ? body.data : {}) as Record<string, unknown>;
+        const newSessionHeaders = extractSessionLoginHeaders(res.headers, data);
+        if (Object.keys(newSessionHeaders).length > 0) {
+          acc.loginHeaders = { ...acc.loginHeaders, ...newSessionHeaders };
+        }
         if (res.ok && body.status === 'success' && typeof data.token === 'string') {
           acc.token = data.token;
+          if (typeof data.tokenType === 'string' && data.tokenType.trim()) {
+            acc.tokenType = data.tokenType.trim();
+          }
           if (typeof data.refreshToken === 'string') acc.refreshToken = data.refreshToken;
           const expiresInSec =
             typeof data.expiresIn === 'number' && Number.isFinite(data.expiresIn) ? data.expiresIn : 300;
@@ -848,7 +1079,7 @@ export class MigPyEngine {
 
   private handleAuthOrConnectionFailure(acc: InternalAccount, reason: string): void {
     this.closeUdpSocketOnly(acc);
-    if (acc.manualDisconnect) {
+    if (this.destroyed || acc.manualDisconnect) {
       acc.phase = 'disconnected';
       this.emitNow();
       return;
@@ -861,7 +1092,7 @@ export class MigPyEngine {
       this.emitNow();
       acc.reconnectTimer = setTimeout(() => {
         acc.reconnectTimer = null;
-        if (!acc.manualDisconnect && acc.token) {
+        if (!this.destroyed && !acc.manualDisconnect && acc.token) {
           this.startUdpHandshake(acc, nextRetry);
         }
       }, backoffMs);
@@ -1087,6 +1318,16 @@ export class MigPyEngine {
         this.handleAuthOrConnectionFailure(acc, `Gateway error (132): ${msg}`);
       } else {
         acc.lastError = msg;
+        if (/KICK_TARGET_NOT_IN_ROOM|USER_NOT_IN_ROOM|not in room/i.test(msg)) {
+          const kickedUser =
+            this.extractKnownTargetFromText(msg, acc.activeRoom || this.voteKickConfig.roomId) ||
+            (acc.lastKickTarget && acc.lastKickTargetAtMs && Date.now() - acc.lastKickTargetAtMs < 15_000
+              ? acc.lastKickTarget
+              : null);
+          if (kickedUser) {
+            this.markTargetKicked(kickedUser, acc.activeRoom || this.voteKickConfig.roomId);
+          }
+        }
         if (acc.pendingJoin) {
           clearTimeout(acc.pendingJoin.timeoutTimer);
           acc.pendingJoin.resolve(false);
@@ -1106,11 +1347,18 @@ export class MigPyEngine {
       const roomId = roomIdFromState || acc.pendingJoin?.roomId || acc.activeRoom || 'unknown';
       const members = parseRoomStateMembers(stateBuf);
 
-      const participants: RoomParticipant[] = members.map((m) => ({
-        username: m.username,
-        role: m.role,
-        badge: m.badge || undefined,
-      }));
+      const participants: RoomParticipant[] = members
+        .map((m) => ({
+          username: m.username,
+          role: m.role,
+          badge: m.badge || undefined,
+        }))
+        .sort((a, b) =>
+          a.username.localeCompare(b.username, undefined, {
+            numeric: true,
+            sensitivity: 'base',
+          }) || a.username.localeCompare(b.username)
+        );
 
       acc.joinedRooms.add(roomId);
       acc.desiredRooms.add(roomId);
@@ -1169,9 +1417,18 @@ export class MigPyEngine {
             : 'room';
 
       if (txt) {
+        const isKickNotice = /\b(has been kicked|was kicked|kicked from|telah dikick|telah dikeluarkan|terkick)\b/i.test(
+          txt
+        );
+        if (isKickNotice) {
+          const matchedTarget = this.extractKnownTargetFromText(txt, roomId);
+          if (matchedTarget) {
+            this.markTargetKicked(matchedTarget, roomId);
+          }
+        }
         this.addRoomEvent({
           roomId,
-          action: 'message',
+          action: isKickNotice ? 'kicked' : 'message',
           username: sender || 'room',
           text: txt,
           receivedBy: acc.username,
@@ -1212,6 +1469,16 @@ export class MigPyEngine {
       if (errName) {
         acc.lastErrorCode = errName;
         acc.lastError = errName;
+        if (/KICK_TARGET_NOT_IN_ROOM|USER_NOT_IN_ROOM|NOT_IN_ROOM/i.test(errName)) {
+          const kickedUser =
+            this.extractKnownTargetFromText(errName, acc.activeRoom || this.voteKickConfig.roomId) ||
+            (acc.lastKickTarget && acc.lastKickTargetAtMs && Date.now() - acc.lastKickTargetAtMs < 15_000
+              ? acc.lastKickTarget
+              : null);
+          if (kickedUser) {
+            this.markTargetKicked(kickedUser, acc.activeRoom || this.voteKickConfig.roomId);
+          }
+        }
         this.addRoomEvent({
           roomId: acc.activeRoom || 'system',
           action: 'error',
@@ -1221,6 +1488,16 @@ export class MigPyEngine {
           receivedBy: acc.username,
         });
         this.emitNow();
+      } else if (evtName.toLowerCase().includes('kick')) {
+        const cand3 = sub[3] instanceof Buffer ? sub[3].toString('utf8').replace(/\0/g, '').trim() : '';
+        const cand4 = sub[4] instanceof Buffer ? sub[4].toString('utf8').replace(/\0/g, '').trim() : '';
+        const matched =
+          this.findMatchingConfiguredOrRoomUser(cand3, acc.activeRoom || undefined) ||
+          this.findMatchingConfiguredOrRoomUser(cand4, acc.activeRoom || undefined) ||
+          this.extractKnownTargetFromText(evtName, acc.activeRoom || undefined);
+        if (matched) {
+          this.markTargetKicked(matched, acc.activeRoom || undefined);
+        }
       }
       return;
     }
@@ -1228,9 +1505,25 @@ export class MigPyEngine {
     // 8. OP_KICK_VOTE_STATUS (139 / 0x8B) & OP_KICK_RESULT (140 / 0x8C)
     if (opcode === MIGPY_OPCODES.OP_KICK_VOTE_STATUS || opcode === MIGPY_OPCODES.OP_KICK_RESULT) {
       const bodyBuf = env[20] instanceof Buffer ? env[20] : env[22] instanceof Buffer ? env[22] : env[25] instanceof Buffer ? env[25] : Buffer.alloc(0);
+      const jsonEv = decodeAppEventJson(bodyBuf);
       const sub = parseProtobufMap(bodyBuf);
+      const strFields = Object.values(sub)
+        .filter((v): v is Buffer => v instanceof Buffer)
+        .map((b) => b.toString('utf8').replace(/\0/g, '').trim())
+        .filter(Boolean);
       const txt =
-        sub[1] instanceof Buffer ? sub[1].toString('utf8') : sub[3] instanceof Buffer ? sub[3].toString('utf8') : opName;
+        sub[1] instanceof Buffer
+          ? sub[1].toString('utf8')
+          : sub[3] instanceof Buffer
+            ? sub[3].toString('utf8')
+            : strFields[0] || opName;
+
+      if (opcode === MIGPY_OPCODES.OP_KICK_RESULT) {
+        this.detectKickedFromResultPayload(acc, jsonEv, strFields, txt);
+      } else if (jsonEv) {
+        this.handleAppJsonEvent(acc, jsonEv);
+      }
+
       this.addLog({
         direction: 'recv',
         accountId: acc.id,
@@ -1238,7 +1531,7 @@ export class MigPyEngine {
         channel: 'SLASH_CMD',
         opcode,
         frameType: opName,
-        payload: { info: txt },
+        payload: jsonEv ?? { info: txt },
       });
       this.addRoomEvent({
         roomId: acc.activeRoom || 'system',
@@ -1265,6 +1558,43 @@ export class MigPyEngine {
     const eventName = typeof ev.event === 'string' ? ev.event : '';
     const data = (ev.data && typeof ev.data === 'object' ? ev.data : {}) as Record<string, unknown>;
     const errCode = typeof ev.error === 'string' ? ev.error : typeof data.error === 'string' ? data.error : '';
+    const action = typeof data.action === 'string' ? data.action.toLowerCase() : '';
+    const roomId =
+      typeof data.roomId === 'string' && data.roomId.trim()
+        ? data.roomId.trim()
+        : acc.activeRoom || this.voteKickConfig.roomId;
+
+    if ((eventName === 'room' && action === 'kicked') || eventName === 'kicked') {
+      const rawTarget =
+        (typeof data.target === 'string' && data.target) ||
+        (typeof data.username === 'string' && data.username) ||
+        (typeof data.kickedUser === 'string' && data.kickedUser) ||
+        (typeof data.user === 'string' && data.user) ||
+        (typeof ev.target === 'string' && ev.target) ||
+        (typeof ev.username === 'string' && ev.username) ||
+        '';
+      const msgText =
+        typeof data.message === 'string'
+          ? data.message
+          : typeof data.text === 'string'
+            ? data.text
+            : '';
+      const matched =
+        rawTarget.trim() ||
+        this.extractKnownTargetFromText(msgText, roomId) ||
+        '';
+      if (matched) {
+        this.markTargetKicked(matched, roomId);
+      }
+      this.addRoomEvent({
+        roomId,
+        action: 'kicked',
+        username: matched || acc.username,
+        text: msgText || `${matched || 'User'} telah dikick dari room ${roomId}.`,
+        receivedBy: acc.username,
+      });
+    }
+
     this.addLog({
       direction: 'recv',
       accountId: acc.id,
@@ -1277,6 +1607,19 @@ export class MigPyEngine {
     if (errCode) {
       acc.lastErrorCode = errCode;
       acc.lastError = typeof data.message === 'string' ? `${errCode}: ${data.message}` : errCode;
+      if (/KICK_TARGET_NOT_IN_ROOM|USER_NOT_IN_ROOM|NOT_IN_ROOM/i.test(errCode)) {
+        const msgText = typeof data.message === 'string' ? data.message : '';
+        const rawTarget =
+          (typeof data.target === 'string' && data.target.trim()) ||
+          (typeof data.username === 'string' && data.username.trim()) ||
+          this.extractKnownTargetFromText(msgText, roomId) ||
+          (acc.lastKickTarget && acc.lastKickTargetAtMs && Date.now() - acc.lastKickTargetAtMs < 15_000
+            ? acc.lastKickTarget
+            : null);
+        if (rawTarget) {
+          this.markTargetKicked(rawTarget, roomId);
+        }
+      }
       this.emitNow();
     }
   }
@@ -1301,10 +1644,11 @@ export class MigPyEngine {
   private startKeepAliveAndWatchdog(acc: InternalAccount): void {
     if (acc.heartbeatTimer) clearInterval(acc.heartbeatTimer);
     if (acc.watchdogTimer) clearInterval(acc.watchdogTimer);
+    if (this.destroyed) return;
 
     acc.lastIncomingAtMs = Date.now();
     acc.heartbeatTimer = setInterval(() => {
-      if (acc.phase !== 'ready' || !acc.udpSocket) return;
+      if (this.destroyed || acc.phase !== 'ready' || !acc.udpSocket) return;
       try {
         this.sendPingForAccount(acc);
         this.scheduleEmit();
@@ -1314,18 +1658,18 @@ export class MigPyEngine {
     }, this.config.heartbeatIntervalMs);
 
     acc.watchdogTimer = setInterval(() => {
-      if (acc.phase !== 'ready' || acc.manualDisconnect) return;
+      if (this.destroyed || acc.phase !== 'ready' || acc.manualDisconnect) return;
       const lastIn = acc.lastIncomingAtMs ?? 0;
       if (Date.now() - lastIn >= this.config.watchdogTimeoutMs) {
         this.closeUdpSocketOnly(acc);
-        if (!acc.manualDisconnect && acc.autoReconnect && acc.token) {
+        if (!this.destroyed && !acc.manualDisconnect && acc.autoReconnect && acc.token) {
           acc.phase = 'reconnecting';
           acc.reconnectAttempt += 1;
           acc.lastError = 'Watchdog timeout 90s. Menyambungkan ulang...';
           this.emitNow();
           acc.reconnectTimer = setTimeout(() => {
             acc.reconnectTimer = null;
-            if (!acc.manualDisconnect && acc.token) {
+            if (!this.destroyed && !acc.manualDisconnect && acc.token) {
               this.startUdpHandshake(acc, 0);
             }
           }, 1000);
@@ -1369,7 +1713,13 @@ export class MigPyEngine {
     const url = `${this.config.restBaseUrl}/v1/rooms/${encodeURIComponent(roomId)}/users`;
     const res = await fetch(url, {
       method: 'GET',
-      headers: { Authorization: `Bearer ${authAcc.token}` },
+      headers: buildRestAuthHeaders({
+        token: authAcc.token,
+        tokenType: authAcc.tokenType,
+        cookies: authAcc.loginCookies,
+        loginHeaders: authAcc.loginHeaders,
+        hasJsonBody: false,
+      }),
     });
     const body = (await res.json()) as Record<string, unknown>;
     if (!res.ok) {
@@ -1394,7 +1744,13 @@ export class MigPyEngine {
         status: typeof u.status === 'string' ? u.status : undefined,
         badge: typeof u.badge === 'string' ? u.badge : undefined,
       }))
-      .filter((p) => p.username.length > 0);
+      .filter((p) => p.username.length > 0)
+      .sort((a, b) =>
+        a.username.localeCompare(b.username, undefined, {
+          numeric: true,
+          sensitivity: 'base',
+        }) || a.username.localeCompare(b.username)
+      );
 
     const details: RoomDetails = {
       roomId,
@@ -1406,6 +1762,18 @@ export class MigPyEngine {
       queriedBy: authAcc.username,
     };
     this.rooms.set(roomId, details);
+
+    const attemptedInRoom = this.kickAttemptedByRoom.get(roomId.toLowerCase());
+    if (attemptedInRoom && attemptedInRoom.size > 0) {
+      const presentSet = new Set(participants.map((p) => p.username.toLowerCase()));
+      for (const configuredTarget of this.voteKickConfig.targets) {
+        const lower = configuredTarget.toLowerCase();
+        if (attemptedInRoom.has(lower) && !presentSet.has(lower)) {
+          this.markTargetKicked(configuredTarget, roomId);
+        }
+      }
+    }
+
     this.addLog({
       direction: 'recv',
       accountId: authAcc.id,
@@ -1493,12 +1861,13 @@ export class MigPyEngine {
   /**
    * Leave Room via OP_LEAVE (Opcode 6, Field 21 RoomRef, reliable=true)
    */
-  public leaveRoom(roomIdRaw: string, accountId?: string): void {
+  public leaveRoom(roomIdRaw: string, accountId?: string, suppressEmit = false): void {
     const roomId = roomIdRaw.trim();
     if (!roomId) throw new Error('Nama Room wajib diisi.');
     const roomLower = roomId.toLowerCase();
 
     const cleanAccountId = accountId && accountId !== 'ALL' ? accountId : undefined;
+    const isLeaveAll = !cleanAccountId;
     const matched = cleanAccountId
       ? [this.accounts.get(cleanAccountId)].filter((a): a is InternalAccount => Boolean(a))
       : Array.from(this.accounts.values()).filter(
@@ -1511,11 +1880,24 @@ export class MigPyEngine {
         );
 
     const targets =
-      !cleanAccountId && matched.length === 0 && this.accounts.size > 0
+      isLeaveAll && matched.length === 0 && this.accounts.size > 0
         ? Array.from(this.accounts.values())
         : matched;
 
     if (targets.length === 0) {
+      if (isLeaveAll) {
+        const hadDuelState =
+          this.rooms.size > 0 ||
+          this.voteKickConfig.targets.length > 0 ||
+          this.kickedTargets.size > 0 ||
+          this.voteKickRun.running ||
+          this.voteKickRun.sent > 0;
+        if (hadDuelState) {
+          this.resetDuelState({ clearAllRooms: false, roomIdLower: roomLower });
+          if (!suppressEmit) this.emitNow();
+          return;
+        }
+      }
       throw new Error('Belum ada akun yang terdaftar atau aktif.');
     }
 
@@ -1556,7 +1938,13 @@ export class MigPyEngine {
         receivedBy: acc.username,
       });
     }
-    this.emitNow();
+
+    if (isLeaveAll) {
+      this.resetDuelState({ clearAllRooms: false, roomIdLower: roomLower });
+    }
+    if (!suppressEmit) {
+      this.emitNow();
+    }
   }
 
   /**
@@ -1634,10 +2022,13 @@ export class MigPyEngine {
     if (!acc || acc.phase !== 'ready') {
       throw new Error('Socket akun belum siap.');
     }
+    const roomId = params.roomId.trim();
+    const target = params.target.trim();
+    this.recordKickAttempt(acc, roomId, target);
     const kickBody = encodeKickCommandBody({
-      roomId: params.roomId.trim(),
+      roomId,
       initiator: acc.userId || acc.username,
-      target: params.target.trim(),
+      target,
       reason: params.reason?.trim() || undefined,
     });
     this.sendAuthenticatedFrame({
@@ -1646,9 +2037,9 @@ export class MigPyEngine {
       bodyFieldNumber: 20,
       bodyBytes: kickBody,
       reliable: true,
-      roomId: params.roomId.trim(),
+      roomId,
       frameType: 'OP_KICK',
-      logPayload: { roomId: params.roomId.trim(), target: params.target.trim() },
+      logPayload: { roomId, target },
     });
     acc.kicksSent += 1;
     this.scheduleEmit();
@@ -1666,10 +2057,15 @@ export class MigPyEngine {
       throw new Error('Socket akun belum siap.');
     }
     const cleanCommand = params.command.trim().replace(/^\//, '').toLowerCase();
+    const roomId = params.roomId.trim();
+    const cleanArgs = params.args.trim();
+    if (cleanCommand === 'kick' && cleanArgs) {
+      this.recordKickAttempt(acc, roomId, cleanArgs);
+    }
     const encoded = encodeSlashCommandProtobuf({
-      roomId: params.roomId.trim(),
+      roomId,
       command: cleanCommand,
-      args: params.args.trim(),
+      args: cleanArgs,
       target: params.target?.trim() || undefined,
     });
     this.sendAuthenticatedFrame({
@@ -1678,12 +2074,183 @@ export class MigPyEngine {
       bodyFieldNumber: 20,
       bodyBytes: encoded,
       reliable: true,
-      roomId: params.roomId.trim(),
+      roomId,
       frameType: `/${cleanCommand}`,
-      logPayload: { roomId: params.roomId.trim(), command: cleanCommand, args: params.args.trim() },
+      logPayload: { roomId, command: cleanCommand, args: cleanArgs },
     });
     if (cleanCommand === 'kick') acc.kicksSent += 1;
     this.emitNow();
+  }
+
+  public isTargetKicked(username: string): boolean {
+    const clean = username.trim().toLowerCase();
+    return clean.length > 0 && this.kickedTargets.has(clean);
+  }
+
+  public markTargetKicked(usernameRaw: string, roomId?: string): boolean {
+    const clean = usernameRaw.trim();
+    if (!clean) return false;
+    const lower = clean.toLowerCase();
+    for (const acc of this.accounts.values()) {
+      if (acc.username.toLowerCase() === lower) {
+        return false;
+      }
+    }
+    const configuredCanonical = this.voteKickConfig.targets.find((t) => t.toLowerCase() === lower);
+    const canonical = configuredCanonical || this.kickedTargets.get(lower) || clean;
+    const isNew = !this.kickedTargets.has(lower);
+    this.kickedTargets.set(lower, canonical);
+    if (roomId) {
+      const attempted = this.kickAttemptedByRoom.get(roomId.trim().toLowerCase());
+      attempted?.delete(lower);
+    }
+    if (isNew) {
+      this.scheduleEmit();
+    }
+    return isNew;
+  }
+
+  public clearKickedTargets(username?: string): string[] {
+    if (typeof username === 'string' && username.trim()) {
+      const lower = username.trim().toLowerCase();
+      this.kickedTargets.delete(lower);
+      for (const set of this.kickAttemptedByRoom.values()) {
+        set.delete(lower);
+      }
+    } else {
+      this.kickedTargets.clear();
+      this.kickAttemptedByRoom.clear();
+    }
+    this.emitNow();
+    return Array.from(this.kickedTargets.values());
+  }
+
+  private recordKickAttempt(acc: InternalAccount, roomId: string, target: string): void {
+    const cleanTarget = target.trim();
+    if (!cleanTarget) return;
+    acc.lastKickTarget = cleanTarget;
+    acc.lastKickTargetAtMs = Date.now();
+    const roomKey = roomId.trim().toLowerCase();
+    if (!roomKey) return;
+    let set = this.kickAttemptedByRoom.get(roomKey);
+    if (!set) {
+      set = new Set<string>();
+      this.kickAttemptedByRoom.set(roomKey, set);
+    }
+    set.add(cleanTarget.toLowerCase());
+  }
+
+  private findMatchingConfiguredOrRoomUser(candidate: string, roomId?: string): string | null {
+    const clean = candidate.trim();
+    if (!clean) return null;
+    const lower = clean.toLowerCase();
+    const fromTargets = this.voteKickConfig.targets.find((t) => t.toLowerCase() === lower);
+    if (fromTargets) return fromTargets;
+    if (roomId) {
+      const room = Array.from(this.rooms.values()).find(
+        (r) => r.roomId.toLowerCase() === roomId.trim().toLowerCase()
+      );
+      const fromRoom = room?.users.find((u) => u.username.toLowerCase() === lower);
+      if (fromRoom) return fromRoom.username;
+    }
+    return null;
+  }
+
+  private extractKnownTargetFromText(text: string, roomId?: string): string | null {
+    const clean = text.trim();
+    if (!clean) return null;
+    const pool = new Map<string, string>();
+    for (const t of this.voteKickConfig.targets) {
+      pool.set(t.toLowerCase(), t);
+    }
+    if (roomId) {
+      const room = Array.from(this.rooms.values()).find(
+        (r) => r.roomId.toLowerCase() === roomId.trim().toLowerCase()
+      );
+      for (const u of room?.users ?? []) {
+        if (!pool.has(u.username.toLowerCase())) {
+          pool.set(u.username.toLowerCase(), u.username);
+        }
+      }
+    }
+    const sortedCandidates = Array.from(pool.values()).sort((a, b) => b.length - a.length);
+    const lowerText = clean.toLowerCase();
+    for (const name of sortedCandidates) {
+      const lowerName = name.toLowerCase();
+      let idx = lowerText.indexOf(lowerName);
+      while (idx !== -1) {
+        const before = idx === 0 ? ' ' : lowerText[idx - 1];
+        const after =
+          idx + lowerName.length >= lowerText.length ? ' ' : lowerText[idx + lowerName.length];
+        const boundaryOk = !/[a-z0-9_.-]/i.test(before) && !/[a-z0-9_.-]/i.test(after);
+        if (boundaryOk) return name;
+        idx = lowerText.indexOf(lowerName, idx + 1);
+      }
+    }
+    return null;
+  }
+
+  private detectKickedFromResultPayload(
+    acc: InternalAccount,
+    jsonEv: Record<string, unknown> | null,
+    strFields: string[],
+    txt: string
+  ): void {
+    const roomId = acc.activeRoom || this.voteKickConfig.roomId;
+    if (jsonEv) {
+      const data = (jsonEv.data && typeof jsonEv.data === 'object' ? jsonEv.data : {}) as Record<string, unknown>;
+      const successFlag = data.success ?? jsonEv.success;
+      const errCode = typeof jsonEv.error === 'string' ? jsonEv.error : typeof data.error === 'string' ? data.error : '';
+      const isNotInRoom = /KICK_TARGET_NOT_IN_ROOM|USER_NOT_IN_ROOM|NOT_IN_ROOM|not in room/i.test(errCode);
+      const rawTarget =
+        (typeof data.target === 'string' && data.target.trim()) ||
+        (typeof data.username === 'string' && data.username.trim()) ||
+        (typeof data.kickedUser === 'string' && data.kickedUser.trim()) ||
+        (typeof data.user === 'string' && data.user.trim()) ||
+        (typeof jsonEv.target === 'string' && jsonEv.target.trim()) ||
+        (typeof jsonEv.username === 'string' && jsonEv.username.trim()) ||
+        '';
+      if (isNotInRoom || (successFlag !== false && !errCode)) {
+        const matched =
+          rawTarget ||
+          this.extractKnownTargetFromText(String(data.message ?? data.text ?? txt), roomId) ||
+          (isNotInRoom && acc.lastKickTarget && acc.lastKickTargetAtMs && Date.now() - acc.lastKickTargetAtMs < 15_000
+            ? acc.lastKickTarget
+            : '');
+        if (matched) {
+          this.markTargetKicked(matched, roomId);
+        }
+      }
+      return;
+    }
+
+    const combined = [txt, ...strFields].join(' ');
+    const isNotInRoom = /KICK_TARGET_NOT_IN_ROOM|USER_NOT_IN_ROOM|not in room/i.test(combined);
+    const isRejected =
+      !isNotInRoom &&
+      /\b(fail|failed|gagal|immune|expired|cancel|cancelled|batal|not enough|kurang)\b/i.test(combined);
+    if (isRejected) return;
+
+    for (const s of strFields) {
+      const exact = this.findMatchingConfiguredOrRoomUser(s, roomId);
+      if (exact) {
+        this.markTargetKicked(exact, roomId);
+        return;
+      }
+    }
+    const fromText = this.extractKnownTargetFromText(combined, roomId);
+    if (fromText) {
+      this.markTargetKicked(fromText, roomId);
+      return;
+    }
+    if (
+      (isNotInRoom || /\b(kicked|terkick|dikeluarkan|success|berhasil)\b/i.test(combined)) &&
+      acc.lastKickTarget &&
+      acc.lastKickTargetAtMs &&
+      Date.now() - acc.lastKickTargetAtMs < 15_000
+    ) {
+      this.markTargetKicked(acc.lastKickTarget, roomId);
+    }
   }
 
   public updateVoteKickConfig(patch: Partial<VoteKickConfig>): VoteKickConfig {
@@ -1746,21 +2313,27 @@ export class MigPyEngine {
 
     const whitelistSet = new Set(this.voteKickConfig.whitelist.map((w) => w.toLowerCase()));
     const selfSet = new Set(Array.from(this.accounts.values()).map((a) => a.username.toLowerCase()));
-    const rawTargets = this.voteKickConfig.targets.filter(
+    const eligibleTargets = this.voteKickConfig.targets.filter(
       (t) => !whitelistSet.has(t.toLowerCase()) && !selfSet.has(t.toLowerCase())
     );
-    if (rawTargets.length === 0) {
+    if (eligibleTargets.length === 0) {
       throw new Error('Daftar TARGET kosong (tap user di daftar USER untuk memilih target).');
+    }
+    const rawTargets = eligibleTargets.filter((t) => !this.isTargetKicked(t));
+    if (rawTargets.length === 0) {
+      throw new Error(
+        'Semua target yang dipilih sudah ditandai KICKED. Klik Reset Kicked atau pilih target lain.'
+      );
     }
 
     const loops = Math.max(1, this.voteKickConfig.loopCount);
-    const kickLimit = Math.max(1, this.voteKickConfig.kickLimitPerSec);
     const delaySocketMs = Math.max(0, this.voteKickConfig.delaySocketMs);
     const delayTargetMs = Math.max(0, this.voteKickConfig.delayTargetMs);
     const socketDelayApply = Math.max(1, this.voteKickConfig.socketDelayApply);
     const targetDelayApply = Math.max(1, this.voteKickConfig.targetDelayApply);
     const startDelayMs = Math.max(0, this.voteKickConfig.timerKickAllMs);
 
+    const myRunId = ++this.voteKickRunId;
     this.cancelVoteKick = false;
     this.voteKickRun = {
       running: true,
@@ -1781,53 +2354,40 @@ export class MigPyEngine {
       // Optional startup timer delay (interruptible by stopVoteKick)
       if (startDelayMs > 0) {
         const deadline = Date.now() + startDelayMs;
-        while (!this.cancelVoteKick && Date.now() < deadline) {
+        while (!this.cancelVoteKick && this.voteKickRunId === myRunId && Date.now() < deadline) {
           await sleep(Math.min(100, deadline - Date.now()));
         }
       }
 
-      const sendTimestamps: number[] = [];
       let socketOps = 0;
       let targetOps = 0;
 
-      const enforceRateLimit = async () => {
-        const now = Date.now();
-        while (sendTimestamps.length > 0 && now - sendTimestamps[0] >= 1000) {
-          sendTimestamps.shift();
-        }
-        if (sendTimestamps.length >= kickLimit) {
-          const wait = Math.max(1, 1000 - (now - sendTimestamps[0]));
-          await sleep(wait);
-          const after = Date.now();
-          while (sendTimestamps.length > 0 && after - sendTimestamps[0] >= 1000) {
-            sendTimestamps.shift();
-          }
-        }
-        sendTimestamps.push(Date.now());
-      };
-
       // LOOP = pengulangan putaran kick
+      let allCompletedByKick = false;
       for (let loop = 1; loop <= loops; loop++) {
-        if (this.cancelVoteKick) break;
+        if (this.cancelVoteKick || this.voteKickRunId !== myRunId) break;
+        const activeLoopTargets = rawTargets.filter((t) => !this.isTargetKicked(t));
+        if (activeLoopTargets.length === 0) {
+          allCompletedByKick = true;
+          break;
+        }
         this.voteKickRun.currentLoop = loop;
         this.voteKickRun.lastResult = `Putaran ${loop}/${loops} (${this.voteKickConfig.kickMethod})...`;
         this.scheduleEmit();
 
-        const orderedTargets = orderTargets(rawTargets, this.voteKickConfig.targetOrder);
+        const orderedTargets = orderTargets(activeLoopTargets, this.voteKickConfig.targetOrder);
 
         for (let targetIdx = 0; targetIdx < orderedTargets.length; targetIdx++) {
-          if (this.cancelVoteKick) break;
+          if (this.cancelVoteKick || this.voteKickRunId !== myRunId) break;
           const target = orderedTargets[targetIdx];
+          if (this.isTargetKicked(target)) continue;
 
           for (let sockIdx = 0; sockIdx < readyAccounts.length; sockIdx++) {
-            if (this.cancelVoteKick) break;
+            if (this.cancelVoteKick || this.voteKickRunId !== myRunId || this.isTargetKicked(target)) break;
             const acc =
               this.voteKickConfig.kickMethod === 'rotary'
                 ? readyAccounts[(sockIdx + targetIdx + loop - 1) % readyAccounts.length]
                 : readyAccounts[sockIdx];
-
-            await enforceRateLimit();
-            if (this.cancelVoteKick) break;
 
             try {
               this.sendKickCommand({ accountId: acc.id, roomId, target, reason: 'KickAll' });
@@ -1855,13 +2415,19 @@ export class MigPyEngine {
         }
       }
 
-      this.voteKickRun.lastResult = this.cancelVoteKick
-        ? `Dihentikan (${this.voteKickRun.sent} kick terkirim, loop ${this.voteKickRun.currentLoop}/${loops}).`
-        : `Selesai ${loops} putaran (${this.voteKickRun.sent} kick terkirim).`;
+      if (this.voteKickRunId === myRunId) {
+        this.voteKickRun.lastResult = this.cancelVoteKick
+          ? `Dihentikan (${this.voteKickRun.sent} kick terkirim, loop ${this.voteKickRun.currentLoop}/${loops}).`
+          : allCompletedByKick
+            ? `Selesai lebih cepat: semua target sudah ditandai KICKED (${this.voteKickRun.sent} kick terkirim).`
+            : `Selesai ${loops} putaran (${this.voteKickRun.sent} kick terkirim).`;
+      }
       return { sent: this.voteKickRun.sent };
     } finally {
-      this.voteKickRun.running = false;
-      this.emitNow();
+      if (this.voteKickRunId === myRunId) {
+        this.voteKickRun.running = false;
+        this.emitNow();
+      }
     }
   }
 
@@ -1870,6 +2436,41 @@ export class MigPyEngine {
     this.voteKickRun.running = false;
     this.voteKickRun.lastResult = 'Dihentikan oleh pengguna.';
     this.emitNow();
+  }
+
+  private resetDuelState(opts: { clearAllRooms: boolean; roomIdLower?: string }): void {
+    this.voteKickRunId += 1;
+    this.cancelVoteKick = true;
+    this.voteKickRun = {
+      running: false,
+      sent: 0,
+      succeeded: 0,
+      failed: 0,
+      currentLoop: 0,
+      totalLoops: 0,
+      startedAt: null,
+      lastResult: null,
+    };
+    this.voteKickConfig.targets = [];
+    this.kickedTargets.clear();
+    this.kickAttemptedByRoom.clear();
+
+    if (opts.clearAllRooms) {
+      this.rooms.clear();
+    } else {
+      const stillJoinedLower = new Set<string>();
+      for (const acc of this.accounts.values()) {
+        for (const r of acc.joinedRooms) {
+          stillJoinedLower.add(r.toLowerCase());
+        }
+      }
+      for (const key of Array.from(this.rooms.keys())) {
+        const lower = key.toLowerCase();
+        if (lower === opts.roomIdLower || !stillJoinedLower.has(lower)) {
+          this.rooms.delete(key);
+        }
+      }
+    }
   }
 
   /**
@@ -1895,16 +2496,30 @@ export class MigPyEngine {
       try {
         const res = await fetch(url, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(this.bankToken ? { Authorization: `Bearer ${this.bankToken}` } : {}),
-          },
+          headers: buildRestAuthHeaders({
+            token: this.bankToken,
+            tokenType: this.bankTokenType,
+            cookies: this.bankCookies,
+            loginHeaders: this.bankHeaders,
+            hasJsonBody: true,
+          }),
           body: JSON.stringify({ refreshToken: this.bankRefreshToken }),
         });
+        const newCookies = extractSetCookies(res.headers);
+        if (Object.keys(newCookies).length > 0) {
+          this.bankCookies = { ...this.bankCookies, ...newCookies };
+        }
         const body = (await res.json()) as Record<string, unknown>;
         const data = (body.data && typeof body.data === 'object' ? body.data : {}) as Record<string, unknown>;
+        const newSessionHeaders = extractSessionLoginHeaders(res.headers, data);
+        if (Object.keys(newSessionHeaders).length > 0) {
+          this.bankHeaders = { ...this.bankHeaders, ...newSessionHeaders };
+        }
         if (res.ok && typeof data.token === 'string') {
           this.bankToken = data.token;
+          if (typeof data.tokenType === 'string' && data.tokenType.trim()) {
+            this.bankTokenType = data.tokenType.trim();
+          }
           if (typeof data.refreshToken === 'string') this.bankRefreshToken = data.refreshToken;
           const expiresInSec =
             typeof data.expiresIn === 'number' && Number.isFinite(data.expiresIn) ? data.expiresIn : 300;
@@ -1922,10 +2537,27 @@ export class MigPyEngine {
   public async loginBank(usernameRaw: string, password: string): Promise<BankAccountState> {
     const username = usernameRaw.trim();
     if (!username || !password) throw new Error('Username dan Password Bank wajib diisi.');
+    this.addLog({
+      direction: 'rest',
+      accountId: 'bank',
+      username,
+      channel: 'REST',
+      frameType: 'POST /v1/login (Bank)',
+      payload: {
+        url: `${this.config.restBaseUrl}/v1/login`,
+        username,
+        password,
+        invisible: false,
+      },
+    });
     try {
       const res = await this.restLoginCall(username, password, false);
       this.bankToken = res.token;
+      this.bankTokenType = res.tokenType;
       this.bankRefreshToken = res.refreshToken;
+      this.bankCookies = res.cookies;
+      this.bankHeaders = res.headers;
+      this.bankPassword = password;
       this.bankState = {
         loggedIn: true,
         username: res.confirmedUser,
@@ -1940,13 +2572,24 @@ export class MigPyEngine {
         username: res.confirmedUser,
         channel: 'REST',
         frameType: 'Bank login success',
-        payload: { username: res.confirmedUser, balance: res.balance },
+        payload: {
+          username: res.confirmedUser,
+          balance: res.balance,
+          tokenType: this.bankTokenType,
+          cookieCount: Object.keys(this.bankCookies).length,
+          loginHeaderKeys: Object.keys(this.bankHeaders),
+          token: '[REDACTED]',
+        },
       });
       this.emitNow();
       return { ...this.bankState };
     } catch (err) {
       this.bankToken = null;
+      this.bankTokenType = 'Bearer';
       this.bankRefreshToken = null;
+      this.bankCookies = {};
+      this.bankHeaders = {};
+      this.bankPassword = null;
       if (this.bankRefreshTimer) {
         clearTimeout(this.bankRefreshTimer);
         this.bankRefreshTimer = null;
@@ -1965,7 +2608,11 @@ export class MigPyEngine {
 
   public logoutBank(): BankAccountState {
     this.bankToken = null;
+    this.bankTokenType = 'Bearer';
     this.bankRefreshToken = null;
+    this.bankCookies = {};
+    this.bankHeaders = {};
+    this.bankPassword = null;
     if (this.bankRefreshTimer) {
       clearTimeout(this.bankRefreshTimer);
       this.bankRefreshTimer = null;
@@ -1976,7 +2623,16 @@ export class MigPyEngine {
       balance: 0,
       lastError: null,
     };
-    this.flatRun.statusText = 'Bank belum login.';
+    this.flatRun = {
+      running: false,
+      statusText: 'Bank belum login.',
+      totalCount: 0,
+      processedCount: 0,
+      sentCount: 0,
+      successCount: 0,
+      failCount: 0,
+      rows: [],
+    };
     this.emitNow();
     return { ...this.bankState };
   }
@@ -2005,6 +2661,10 @@ export class MigPyEngine {
 
   private async restTransferCredit(params: {
     senderToken: string;
+    tokenType?: string;
+    loginCookies?: Record<string, string>;
+    loginHeaders?: Record<string, string>;
+    accountId?: string;
     toUsername: string;
     amount: number;
     pin: string;
@@ -2012,18 +2672,50 @@ export class MigPyEngine {
     isBank?: boolean;
   }): Promise<{ ok: boolean; balanceAfter?: number; error?: string }> {
     const url = `${this.config.restBaseUrl}/v1/transfer`;
-    const attemptTransfer = async (tokenToUse: string): Promise<{
+    const attemptTransfer = async (
+      auth: {
+        token: string;
+        tokenType?: string;
+        cookies?: Record<string, string>;
+        loginHeaders?: Record<string, string>;
+      },
+      tokenUsernameOverride?: string
+    ): Promise<{
       httpStatus: number;
       resOk: boolean;
       body: Record<string, unknown>;
     }> => {
-      const securityToken = computeTransferSecurityToken(params.toUsername, tokenToUse);
+      const headers = buildRestAuthHeaders({
+        token: auth.token,
+        tokenType: auth.tokenType,
+        cookies: auth.cookies,
+        loginHeaders: auth.loginHeaders,
+        hasJsonBody: true,
+      });
+      const tokenUsername =
+        tokenUsernameOverride ??
+        extractJwtSubject(auth.token) ??
+        params.senderLabel.trim();
+      this.addLog({
+        direction: 'rest',
+        accountId: params.isBank ? 'bank' : params.accountId ?? 'transfer',
+        username: params.senderLabel,
+        channel: 'REST',
+        frameType: 'POST /v1/transfer',
+        payload: {
+          url,
+          to: params.toUsername,
+          amount: params.amount,
+          tokenUsername,
+          hasAuthorization: Boolean(headers.Authorization),
+          hasCookie: Boolean(headers.Cookie),
+          loginHeaderKeys: Object.keys(auth.loginHeaders ?? {}),
+        },
+      });
+      const securityToken = computeTransferSecurityToken(tokenUsername, auth.token);
       const res = await fetch(url, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${tokenToUse}`,
-        },
+        headers,
         body: JSON.stringify({
           toUsername: params.toUsername,
           amount: params.amount,
@@ -2031,19 +2723,114 @@ export class MigPyEngine {
           pin: params.pin,
         }),
       });
+      const newCookies = extractSetCookies(res.headers);
       let body: Record<string, unknown> = {};
       try {
         body = (await res.json()) as Record<string, unknown>;
       } catch {
         body = {};
       }
+      const newSessionHeaders = extractSessionLoginHeaders(res.headers, body);
+      if (params.isBank) {
+        if (Object.keys(newCookies).length > 0) {
+          this.bankCookies = { ...this.bankCookies, ...newCookies };
+        }
+        if (Object.keys(newSessionHeaders).length > 0) {
+          this.bankHeaders = { ...this.bankHeaders, ...newSessionHeaders };
+        }
+      } else if (params.accountId) {
+        const acc = this.accounts.get(params.accountId);
+        if (acc) {
+          if (Object.keys(newCookies).length > 0) {
+            acc.loginCookies = { ...acc.loginCookies, ...newCookies };
+          }
+          if (Object.keys(newSessionHeaders).length > 0) {
+            acc.loginHeaders = { ...acc.loginHeaders, ...newSessionHeaders };
+          }
+        }
+      }
       return { httpStatus: res.status, resOk: res.ok, body };
     };
 
     try {
-      let resp = await attemptTransfer(params.senderToken);
-      if (resp.httpStatus === 401 && params.isBank && (await this.refreshBankToken()) && this.bankToken) {
-        resp = await attemptTransfer(this.bankToken);
+      let currentAuth = {
+        token: params.senderToken,
+        tokenType: params.tokenType,
+        cookies: params.loginCookies,
+        loginHeaders: params.loginHeaders,
+      };
+      let resp = await attemptTransfer(currentAuth);
+
+      if (resp.httpStatus === 401 || resp.httpStatus === 403) {
+        if (params.isBank) {
+          let renewed = (await this.refreshBankToken()) && Boolean(this.bankToken);
+          if (!renewed && this.bankState.username && this.bankPassword) {
+            try {
+              await this.loginBank(this.bankState.username, this.bankPassword);
+              renewed = Boolean(this.bankToken);
+            } catch {
+              renewed = false;
+            }
+          }
+          if (renewed && this.bankToken) {
+            currentAuth = {
+              token: this.bankToken,
+              tokenType: this.bankTokenType,
+              cookies: this.bankCookies,
+              loginHeaders: this.bankHeaders,
+            };
+            resp = await attemptTransfer(currentAuth);
+          }
+        } else if (params.accountId) {
+          const acc = this.accounts.get(params.accountId);
+          if (acc) {
+            let renewed = false;
+            try {
+              await this.refreshAccountToken(acc.id);
+              renewed = Boolean(acc.token);
+            } catch {
+              renewed = false;
+            }
+            if (!renewed && acc.username && acc.password) {
+              try {
+                const loginRes = await this.restLoginCall(acc.username, acc.password, acc.invisible);
+                acc.token = loginRes.token;
+                acc.tokenType = loginRes.tokenType;
+                acc.refreshToken = loginRes.refreshToken;
+                acc.tokenExpiresAtMs = Date.now() + loginRes.expiresIn * 1000;
+                acc.loginCookies = loginRes.cookies;
+                acc.loginHeaders = loginRes.headers;
+                renewed = true;
+              } catch {
+                renewed = false;
+              }
+            }
+            if (renewed && acc.token) {
+              currentAuth = {
+                token: acc.token,
+                tokenType: acc.tokenType,
+                cookies: acc.loginCookies,
+                loginHeaders: acc.loginHeaders,
+              };
+              resp = await attemptTransfer(currentAuth);
+            }
+          }
+        }
+      }
+
+      if (resp.httpStatus === 400 && resp.body.error === 'TRANSFER_TOKEN_INVALID') {
+        const primaryUser = extractJwtSubject(currentAuth.token) ?? params.senderLabel.trim();
+        const fallbackUsers = [
+          params.senderLabel.trim(),
+          params.senderLabel.trim().toLowerCase(),
+          params.toUsername.trim(),
+        ].filter((u, idx, arr) => u.length > 0 && u !== primaryUser && arr.indexOf(u) === idx);
+        for (const fallbackUser of fallbackUsers) {
+          resp = await attemptTransfer(currentAuth, fallbackUser);
+          if (!(resp.httpStatus === 400 && resp.body.error === 'TRANSFER_TOKEN_INVALID')) {
+            break;
+          }
+        }
       }
 
       const dataObj = (
@@ -2059,7 +2846,7 @@ export class MigPyEngine {
         const balanceAfter = this.extractExplicitBalance(dataObj);
         this.addLog({
           direction: 'recv',
-          accountId: params.isBank ? 'bank' : 'transfer',
+          accountId: params.isBank ? 'bank' : params.accountId ?? 'transfer',
           username: params.senderLabel,
           channel: 'REST',
           frameType: 'POST /v1/transfer -> success',
@@ -2082,7 +2869,7 @@ export class MigPyEngine {
           : serverMsg;
       this.addLog({
         direction: 'recv',
-        accountId: params.isBank ? 'bank' : 'transfer',
+        accountId: params.isBank ? 'bank' : params.accountId ?? 'transfer',
         username: params.senderLabel,
         channel: 'REST',
         frameType: `POST /v1/transfer -> HTTP ${resp.httpStatus}`,
@@ -2100,7 +2887,7 @@ export class MigPyEngine {
       const msg = (err as Error).message;
       this.addLog({
         direction: 'system',
-        accountId: params.isBank ? 'bank' : 'transfer',
+        accountId: params.isBank ? 'bank' : params.accountId ?? 'transfer',
         username: params.senderLabel,
         channel: 'REST',
         frameType: 'POST /v1/transfer -> network error',
@@ -2115,17 +2902,20 @@ export class MigPyEngine {
     password: string;
     newPin: string;
   }): Promise<void> {
-    const token =
-      params.target === 'bank'
-        ? this.bankToken
-        : this.accounts.get(params.target)?.token ?? null;
+    const isBank = params.target === 'bank';
+    const acc = isBank ? undefined : this.accounts.get(params.target);
+    const token = isBank ? this.bankToken : acc?.token ?? null;
     if (!token) throw new Error('Akun belum login.');
+    const headers = buildRestAuthHeaders({
+      token,
+      tokenType: isBank ? this.bankTokenType : acc?.tokenType,
+      cookies: isBank ? this.bankCookies : acc?.loginCookies,
+      loginHeaders: isBank ? this.bankHeaders : acc?.loginHeaders,
+      hasJsonBody: true,
+    });
     const res = await fetch(`${this.config.restBaseUrl}/v1/transfer/pin`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers,
       body: JSON.stringify({ password: params.password, newPin: params.newPin }),
     });
     const body = (await res.json()) as Record<string, unknown>;
@@ -2139,7 +2929,40 @@ export class MigPyEngine {
     pin: string;
     targetAmount: number;
     slotUsernames: Array<{ slotIndex: number; username: string }>;
+    bankUsername?: string;
+    bankPassword?: string;
   }): Promise<FlatRunState> {
+    const reqBankUser = params.bankUsername?.trim() || '';
+    const reqBankPass = params.bankPassword || '';
+
+    if (
+      reqBankUser &&
+      reqBankPass &&
+      (!this.bankState.loggedIn ||
+        !this.bankToken ||
+        this.bankState.username.toLowerCase() !== reqBankUser.toLowerCase())
+    ) {
+      await this.loginBank(reqBankUser, reqBankPass);
+    } else if ((!this.bankState.loggedIn || !this.bankToken) && reqBankUser) {
+      const matchedAcc = Array.from(this.accounts.values()).find(
+        (a) => a.username.toLowerCase() === reqBankUser.toLowerCase() && Boolean(a.token)
+      );
+      if (matchedAcc?.token) {
+        this.bankToken = matchedAcc.token;
+        this.bankTokenType = matchedAcc.tokenType;
+        this.bankRefreshToken = matchedAcc.refreshToken;
+        this.bankCookies = { ...matchedAcc.loginCookies };
+        this.bankHeaders = { ...matchedAcc.loginHeaders };
+        this.bankPassword = matchedAcc.password || null;
+        this.bankState = {
+          loggedIn: true,
+          username: matchedAcc.username,
+          balance: matchedAcc.balance,
+          lastError: null,
+        };
+      }
+    }
+
     if (!this.bankState.loggedIn || !this.bankToken) {
       throw new Error('Login akun Bank terlebih dahulu.');
     }
@@ -2191,7 +3014,10 @@ export class MigPyEngine {
 
       this.flatRun.sentCount += 1;
       const result = await this.restTransferCredit({
-        senderToken: this.bankToken,
+        senderToken: this.bankToken!,
+        tokenType: this.bankTokenType,
+        loginCookies: this.bankCookies,
+        loginHeaders: this.bankHeaders,
         toUsername: row.username,
         amount: delta,
         pin,
@@ -2279,6 +3105,10 @@ export class MigPyEngine {
         this.flatRun.sentCount += 1;
         const res = await this.restTransferCredit({
           senderToken: donor.acc.token!,
+          tokenType: donor.acc.tokenType,
+          loginCookies: donor.acc.loginCookies,
+          loginHeaders: donor.acc.loginHeaders,
+          accountId: donor.acc.id,
           toUsername: recv.acc.username,
           amount: sendAmt,
           pin,
@@ -2326,15 +3156,21 @@ export class MigPyEngine {
     return { ...this.flatRun };
   }
 
-  public logoutAccount(accountId: string): void {
+  public logoutAccount(accountId: string, suppressEmit = false): void {
     const acc = this.accounts.get(accountId);
     if (!acc) return;
     acc.manualDisconnect = true;
     acc.autoReconnect = false;
 
-    for (const roomId of Array.from(acc.joinedRooms)) {
+    const roomsToLeave = new Set<string>([
+      ...acc.joinedRooms,
+      ...acc.desiredRooms,
+      ...(acc.activeRoom ? [acc.activeRoom] : []),
+      ...(acc.pendingJoin?.roomId ? [acc.pendingJoin.roomId] : []),
+    ]);
+    for (const roomId of roomsToLeave) {
       try {
-        this.leaveRoom(roomId, acc.id);
+        this.leaveRoom(roomId, acc.id, true);
       } catch {
         // ignore
       }
@@ -2346,26 +3182,68 @@ export class MigPyEngine {
     }
     this.closeUdpSocketOnly(acc);
     acc.token = null;
+    acc.tokenType = 'Bearer';
     acc.refreshToken = null;
     acc.tokenExpiresAtMs = null;
+    acc.loginCookies = {};
+    acc.loginHeaders = {};
     acc.phase = 'disconnected';
     acc.joinedRooms.clear();
     acc.desiredRooms.clear();
     acc.activeRoom = null;
-    this.emitNow();
+    if (!suppressEmit) {
+      this.emitNow();
+    }
   }
 
   public removeAccount(accountId: string): void {
-    this.logoutAccount(accountId);
+    this.logoutAccount(accountId, true);
     this.accounts.delete(accountId);
     this.emitNow();
   }
 
-  public disconnectAll(): void {
-    this.stopVoteKick();
-    for (const id of Array.from(this.accounts.keys())) {
-      this.logoutAccount(id);
+  public async disconnectAll(roomIdHint?: string): Promise<void> {
+    const roomsToLeave = new Map<string, string>();
+    const addRoom = (r?: string | null) => {
+      const clean = r?.trim();
+      if (clean && !roomsToLeave.has(clean.toLowerCase())) {
+        roomsToLeave.set(clean.toLowerCase(), clean);
+      }
+    };
+    addRoom(roomIdHint);
+    addRoom(this.voteKickConfig.roomId);
+    for (const roomKey of this.rooms.keys()) {
+      addRoom(roomKey);
     }
+    for (const acc of this.accounts.values()) {
+      for (const r of acc.joinedRooms) addRoom(r);
+      for (const r of acc.desiredRooms) addRoom(r);
+      addRoom(acc.activeRoom);
+      addRoom(acc.pendingJoin?.roomId);
+    }
+
+    this.resetDuelState({ clearAllRooms: true });
+
+    let sentLeave = false;
+    if (this.accounts.size > 0 && roomsToLeave.size > 0) {
+      for (const roomId of roomsToLeave.values()) {
+        try {
+          this.leaveRoom(roomId, 'ALL', true);
+          sentLeave = true;
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (sentLeave) {
+      await sleep(80);
+    }
+
+    for (const id of Array.from(this.accounts.keys())) {
+      this.logoutAccount(id, true);
+    }
+    this.accounts.clear();
     this.emitNow();
   }
 
@@ -2395,12 +3273,21 @@ export class MigPyEngine {
     this.emitNow();
   }
 
-  public destroy(): void {
-    this.disconnectAll();
+  public async destroy(): Promise<void> {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.cancelVoteKick = true;
+    this.voteKickRun.running = false;
     if (this.broadcastTimer) {
       clearTimeout(this.broadcastTimer);
       this.broadcastTimer = null;
     }
+    if (this.bankRefreshTimer) {
+      clearTimeout(this.bankRefreshTimer);
+      this.bankRefreshTimer = null;
+    }
+    this.listeners.clear();
+    await this.disconnectAll();
     this.listeners.clear();
   }
 }

@@ -433,10 +433,10 @@ export function parseRoomStateMembers(bodyBytes: Buffer): ParsedRoomStateMember[
   return members;
 }
 
-export function computeTransferSecurityToken(toUsername: string, accessToken: string): string {
+export function computeTransferSecurityToken(username: string, accessToken: string): string {
   return crypto
     .createHash('sha256')
-    .update(Buffer.from(`${toUsername}${accessToken}`, 'utf8'))
+    .update(Buffer.from(`${username}${accessToken}`, 'utf8'))
     .digest('hex');
 }
 
@@ -456,7 +456,15 @@ export function redactLogPayload(payload: unknown): unknown {
       lower === 'refreshtoken' ||
       lower === 'refresh_token' ||
       lower === 'sessionkey' ||
-      lower === 'metadata'
+      lower === 'metadata' ||
+      lower === 'cookie' ||
+      lower === 'set-cookie' ||
+      lower === 'authorization' ||
+      lower === 'x-csrf-token' ||
+      lower === 'x-xsrf-token' ||
+      lower === 'x-session-id' ||
+      lower === 'x-auth-token' ||
+      lower === 'x-token'
     ) {
       out[k] = '[REDACTED]';
     } else {

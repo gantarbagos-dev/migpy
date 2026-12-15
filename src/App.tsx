@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { memo, useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -12,9 +12,17 @@ import { useMigPyEngine } from './lib/api';
 import { SettingView, type AccountSlotDraft } from './components/SettingView';
 import { DuelView } from './components/DuelView';
 import { FlatView } from './components/FlatView';
+import { AnalysModal } from './components/AnalysModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
 type MainTab = 'setting' | 'duel' | 'flat';
+
+const FrozenTabPanel = memo(
+  ({ active, children }: { active: boolean; children: React.ReactNode }) => (
+    <div className={active ? 'block' : 'hidden'}>{children}</div>
+  ),
+  (prev, next) => !prev.active && !next.active
+);
 
 function createDefaultSlots(): AccountSlotDraft[] {
   try {
@@ -45,6 +53,7 @@ export default function App() {
   });
   const [slots, setSlots] = useState<AccountSlotDraft[]>(createDefaultSlots);
   const [roomInput, setRoomInput] = useState<string>('goths');
+  const [analysOpen, setAnalysOpen] = useState<boolean>(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const theme = UI_THEMES[themeId];
@@ -77,6 +86,10 @@ export default function App() {
     setToast({ type, message });
   }, []);
 
+  const handleOpenAnalys = useCallback(() => {
+    setAnalysOpen(true);
+  }, []);
+
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(null), 4000);
@@ -98,7 +111,7 @@ export default function App() {
       <div className="mx-auto w-full max-w-6xl flex-1 px-3 py-3 sm:px-5 sm:py-5 space-y-4">
         {/* Top 3-Tab Switcher Bar matching screenshots */}
         <header
-          className={`sticky top-2 z-30 rounded-2xl border p-1.5 shadow-lg backdrop-blur-md ${theme.tabBarBg}`}
+          className={`sticky top-2 z-30 rounded-2xl border p-1.5 shadow-sm ${theme.tabBarBg}`}
         >
           <nav
             aria-label="Navigasi utama"
@@ -111,7 +124,7 @@ export default function App() {
                   key={id}
                   type="button"
                   onClick={() => setActiveTab(id)}
-                  className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl px-3 text-xs sm:text-sm font-extrabold uppercase tracking-wider whitespace-nowrap transition-all ${
+                  className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl px-3 text-xs sm:text-sm font-extrabold uppercase tracking-wider whitespace-nowrap ${
                     active ? theme.limeBtn : theme.tabInactive
                   }`}
                 >
@@ -123,9 +136,9 @@ export default function App() {
           </nav>
         </header>
 
-        {/* Active View */}
+        {/* Active Views kept mounted so textbox values persist across tab switches, frozen when hidden */}
         <main>
-          {activeTab === 'setting' && (
+          <FrozenTabPanel active={activeTab === 'setting'}>
             <SettingView
               theme={theme}
               themeId={themeId}
@@ -135,27 +148,27 @@ export default function App() {
               slots={slots}
               onChangeSlots={handleChangeSlots}
               whitelist={snapshot.voteKickConfig.whitelist}
+              activeRoomId={roomInput}
               onNotify={notify}
             />
-          )}
+          </FrozenTabPanel>
 
-          {activeTab === 'duel' && (
+          <FrozenTabPanel active={activeTab === 'duel'}>
             <DuelView
               theme={theme}
               accounts={snapshot.accounts}
               rooms={snapshot.rooms}
-              roomEvents={snapshot.roomEvents}
               voteKickConfig={snapshot.voteKickConfig}
               voteKickRun={snapshot.voteKickRun}
               kickedTargets={snapshot.kickedTargets}
-              logs={snapshot.logs}
               roomInput={roomInput}
               onChangeRoomInput={setRoomInput}
+              onOpenAnalys={handleOpenAnalys}
               onNotify={notify}
             />
-          )}
+          </FrozenTabPanel>
 
-          {activeTab === 'flat' && (
+          <FrozenTabPanel active={activeTab === 'flat'}>
             <FlatView
               theme={theme}
               bank={snapshot.bank}
@@ -164,9 +177,24 @@ export default function App() {
               slots={slots}
               onNotify={notify}
             />
-          )}
+          </FrozenTabPanel>
         </main>
       </div>
+
+      {analysOpen && (
+        <AnalysModal
+          open={analysOpen}
+          onClose={() => setAnalysOpen(false)}
+          theme={theme}
+          roomId={roomInput}
+          accounts={snapshot.accounts}
+          roomEvents={snapshot.roomEvents}
+          voteKickRun={snapshot.voteKickRun}
+          kickedTargets={snapshot.kickedTargets}
+          logs={snapshot.logs}
+          onNotify={notify}
+        />
+      )}
 
       {toast && (
         <div

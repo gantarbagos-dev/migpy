@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownUp,
   ArrowLeft,
@@ -23,28 +23,25 @@ import {
 import type {
   KickMethod,
   MigPyAccountState,
-  ProtocolLogEntry,
   RoomDetails,
-  RoomTextEvent,
   TargetOrder,
   VoteKickConfig,
   VoteKickRunState,
 } from '../types';
 import type { UiThemeTokens } from '../lib/themes';
 import { apiRequest } from '../lib/api';
-import { AnalysModal } from './AnalysModal';
+import { detectIdenticalTargetGroup } from '../lib/targetDetector';
 
 interface DuelViewProps {
   theme: UiThemeTokens;
   accounts: MigPyAccountState[];
   rooms: Record<string, RoomDetails>;
-  roomEvents: RoomTextEvent[];
   voteKickConfig: VoteKickConfig;
   voteKickRun: VoteKickRunState;
   kickedTargets: string[];
-  logs: ProtocolLogEntry[];
   roomInput: string;
   onChangeRoomInput: (next: string) => void;
+  onOpenAnalys: () => void;
   onNotify: (type: 'success' | 'error', message: string) => void;
 }
 
@@ -53,6 +50,19 @@ interface SavedDuelPreset {
   format: 'JSON' | 'TXT';
   config: Partial<VoteKickConfig>;
 }
+
+type NumericFieldKey =
+  | 'timerKickAllMs'
+  | 'delaySocketMs'
+  | 'delayTargetMs'
+  | 'loopCount';
+
+const NUMERIC_MIN: Record<NumericFieldKey, number> = {
+  timerKickAllMs: 0,
+  delaySocketMs: 0,
+  delayTargetMs: 0,
+  loopCount: 1,
+};
 
 const DUEL_PRESETS_KEY = 'migpy_duel_presets_v1';
 
@@ -67,73 +77,276 @@ function loadDuelPresets(): SavedDuelPreset[] {
   }
 }
 
-export const DuelView: React.FC<DuelViewProps> = ({
+function clampNumericField(key: NumericFieldKey, raw: string, fallback: number): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return Math.max(NUMERIC_MIN[key], fallback);
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return Math.max(NUMERIC_MIN[key], fallback);
+  return Math.max(NUMERIC_MIN[key], Math.floor(parsed));
+}
+
+export const DuelView: React.FC<DuelViewProps> = memo(({
   theme,
   accounts,
   rooms,
-  roomEvents,
   voteKickConfig,
   voteKickRun,
   kickedTargets,
-  logs,
   roomInput,
   onChangeRoomInput,
+  onOpenAnalys,
   onNotify,
 }) => {
   const [localCfg, setLocalCfg] = useState<VoteKickConfig>(voteKickConfig);
+  const [numDrafts, setNumDrafts] = useState<Record<NumericFieldKey, string>>({
+    timerKickAllMs: String(voteKickConfig.timerKickAllMs),
+    delaySocketMs: String(voteKickConfig.delaySocketMs),
+    delayTargetMs: String(voteKickConfig.delayTargetMs),
+    loopCount: String(voteKickConfig.loopCount),
+  });
   const [countdownMs, setCountdownMs] = useState<number>(60000);
+  const [timerDraft, setTimerDraft] = useState<string>('60000');
+  const [timerFocused, setTimerFocused] = useState<boolean>(false);
   const [timerRunning, setTimerRunning] = useState<boolean>(false);
   const [quickMsg, setQuickMsg] = useState<string>('');
   const [presetName, setPresetName] = useState<string>('kickset1');
   const [presetFormat, setPresetFormat] = useState<'JSON' | 'TXT'>('JSON');
   const [savedPresets, setSavedPresets] = useState<SavedDuelPreset[]>(loadDuelPresets);
   const [showLoadSet, setShowLoadSet] = useState(false);
-  const [analysOpen, setAnalysOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
+  const focusedFieldRef = useRef<NumericFieldKey | null>(null);
+  const dirtyFieldsRef = useRef<Set<NumericFieldKey>>(new Set());
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
-    setLocalCfg(voteKickConfig);
+    setLocalCfg((prev) => {
+      const next: VoteKickConfig = {
+        ...prev,
+        ...voteKickConfig,
+        // Keep locally edited numeric fields until committed
+        timerKickAllMs:
+          dirtyFieldsRef.current.has('timerKickAllMs') || focusedFieldRef.current === 'timerKickAllMs'
+            ? prev.timerKickAllMs
+            : voteKickConfig.timerKickAllMs,
+        delaySocketMs:
+          dirtyFieldsRef.current.has('delaySocketMs') || focusedFieldRef.current === 'delaySocketMs'
+            ? prev.delaySocketMs
+            : voteKickConfig.delaySocketMs,
+        delayTargetMs:
+          dirtyFieldsRef.current.has('delayTargetMs') || focusedFieldRef.current === 'delayTargetMs'
+            ? prev.delayTargetMs
+            : voteKickConfig.delayTargetMs,
+        loopCount:
+          dirtyFieldsRef.current.has('loopCount') || focusedFieldRef.current === 'loopCount'
+            ? prev.loopCount
+            : voteKickConfig.loopCount,
+      };
+      if (
+        prev.roomId === next.roomId &&
+        prev.timerKickAllMs === next.timerKickAllMs &&
+        prev.delaySocketMs === next.delaySocketMs &&
+        prev.delayTargetMs === next.delayTargetMs &&
+        prev.loopCount === next.loopCount &&
+        prev.targetOrder === next.targetOrder &&
+        prev.kickMethod === next.kickMethod &&
+        prev.socketDelayApply === next.socketDelayApply &&
+        prev.targetDelayApply === next.targetDelayApply &&
+        prev.targets.length === next.targets.length &&
+        prev.targets.every((t, i) => t === next.targets[i]) &&
+        prev.whitelist.length === next.whitelist.length &&
+        prev.whitelist.every((w, i) => w === next.whitelist[i])
+      ) {
+        return prev;
+      }
+      return next;
+    });
+
+    setNumDrafts((prev) => {
+      const updated = { ...prev };
+      let changed = false;
+      (Object.keys(NUMERIC_MIN) as NumericFieldKey[]).forEach((key) => {
+        if (focusedFieldRef.current === key || dirtyFieldsRef.current.has(key)) return;
+        const incoming = String(voteKickConfig[key]);
+        if (updated[key] !== incoming) {
+          updated[key] = incoming;
+          changed = true;
+        }
+      });
+      return changed ? updated : prev;
+    });
   }, [voteKickConfig]);
 
   useEffect(() => {
     if (!timerRunning) return;
     const id = setInterval(() => {
       setCountdownMs((prev) => {
-        if (prev <= 100) {
-          setTimerRunning(false);
-          return 0;
+        const next = prev <= 100 ? 0 : prev - 100;
+        if (prev <= 100) setTimerRunning(false);
+        if (!timerFocused) {
+          setTimerDraft(String(next));
         }
-        return prev - 100;
+        return next;
       });
     }, 100);
     return () => clearInterval(id);
-  }, [timerRunning]);
+  }, [timerRunning, timerFocused]);
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+      }
+    };
+  }, []);
 
   const activeRoomKey = useMemo(() => {
     const trimmed = roomInput.trim().toLowerCase();
     return Object.keys(rooms).find((k) => k.toLowerCase() === trimmed) || roomInput.trim();
   }, [rooms, roomInput]);
 
-  const roomUsers = rooms[activeRoomKey]?.users ?? [];
-  const readyCount = accounts.filter((a) => a.phase === 'ready').length;
+  const roomUsers = useMemo(() => {
+    const raw = rooms[activeRoomKey]?.users ?? [];
+    return [...raw].sort(
+      (a, b) =>
+        a.username.localeCompare(b.username, undefined, {
+          numeric: true,
+          sensitivity: 'base',
+        }) || a.username.localeCompare(b.username)
+    );
+  }, [rooms, activeRoomKey]);
+  const readyCount = useMemo(
+    () => accounts.filter((a) => a.phase === 'ready').length,
+    [accounts]
+  );
   const totalCount = accounts.length;
+  const targetSet = useMemo(
+    () => new Set(localCfg.targets.map((t) => t.toLowerCase())),
+    [localCfg.targets]
+  );
+  const selfSet = useMemo(
+    () => new Set(accounts.map((a) => a.username.toLowerCase())),
+    [accounts]
+  );
+  const kickedSet = useMemo(
+    () => new Set(kickedTargets.map((t) => t.toLowerCase())),
+    [kickedTargets]
+  );
+  const activeTargetCount = useMemo(
+    () => localCfg.targets.filter((t) => !kickedSet.has(t.toLowerCase())).length,
+    [localCfg.targets, kickedSet]
+  );
 
   const pushConfigPatch = (patch: Partial<VoteKickConfig>) => {
     setLocalCfg((prev) => ({ ...prev, ...patch }));
+    (Object.keys(NUMERIC_MIN) as NumericFieldKey[]).forEach((key) => {
+      if (typeof patch[key] === 'number') {
+        dirtyFieldsRef.current.delete(key);
+        setNumDrafts((prev) => ({ ...prev, [key]: String(patch[key]) }));
+      }
+    });
     void apiRequest('/api/votekick/config', 'POST', patch).catch((err: Error) =>
       onNotify('error', err.message)
     );
   };
 
+  const flushDirtyNumericPatch = (overrideDrafts?: Record<NumericFieldKey, string>): VoteKickConfig => {
+    const drafts = overrideDrafts ?? numDrafts;
+    const merged: VoteKickConfig = {
+      ...localCfg,
+      timerKickAllMs: clampNumericField('timerKickAllMs', drafts.timerKickAllMs, localCfg.timerKickAllMs),
+      delaySocketMs: clampNumericField('delaySocketMs', drafts.delaySocketMs, localCfg.delaySocketMs),
+      delayTargetMs: clampNumericField('delayTargetMs', drafts.delayTargetMs, localCfg.delayTargetMs),
+      loopCount: clampNumericField('loopCount', drafts.loopCount, localCfg.loopCount),
+    };
+    const dirtyPatch: Partial<VoteKickConfig> = {};
+    let hasDirty = false;
+    (Object.keys(NUMERIC_MIN) as NumericFieldKey[]).forEach((key) => {
+      if (dirtyFieldsRef.current.has(key)) {
+        dirtyPatch[key] = merged[key];
+        dirtyFieldsRef.current.delete(key);
+        hasDirty = true;
+      }
+    });
+    if (hasDirty) {
+      setLocalCfg(merged);
+      setNumDrafts({
+        timerKickAllMs: String(merged.timerKickAllMs),
+        delaySocketMs: String(merged.delaySocketMs),
+        delayTargetMs: String(merged.delayTargetMs),
+        loopCount: String(merged.loopCount),
+      });
+      void apiRequest('/api/votekick/config', 'POST', dirtyPatch).catch((err: Error) =>
+        onNotify('error', err.message)
+      );
+    }
+    return merged;
+  };
+
+  const handleNumericDraftChange = (key: NumericFieldKey, value: string) => {
+    // Allow empty string or natural digit editing without jumping to 0 or 1 mid-typing
+    const cleaned = value.replace(/[^\d]/g, '');
+    dirtyFieldsRef.current.add(key);
+    const nextDrafts = { ...numDrafts, [key]: cleaned };
+    setNumDrafts(nextDrafts);
+    if (cleaned !== '') {
+      const parsed = clampNumericField(key, cleaned, localCfg[key]);
+      setLocalCfg((prev) => ({ ...prev, [key]: parsed }));
+    }
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+    }
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      if (cleaned !== '') {
+        flushDirtyNumericPatch(nextDrafts);
+      }
+    }, 400);
+  };
+
+  const handleNumericBlur = (key: NumericFieldKey) => {
+    if (focusedFieldRef.current === key) {
+      focusedFieldRef.current = null;
+    }
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const val = clampNumericField(key, numDrafts[key], localCfg[key]);
+    dirtyFieldsRef.current.delete(key);
+    setNumDrafts((prev) => ({ ...prev, [key]: String(val) }));
+    if (val !== localCfg[key] || val !== voteKickConfig[key]) {
+      setLocalCfg((prev) => ({ ...prev, [key]: val }));
+      void apiRequest('/api/votekick/config', 'POST', { [key]: val }).catch((err: Error) =>
+        onNotify('error', err.message)
+      );
+    }
+  };
+
   const toggleTarget = (username: string) => {
-    const exists = localCfg.targets.some(
-      (t) => t.toLowerCase() === username.toLowerCase()
-    );
+    const lower = username.toLowerCase();
+    const exists = localCfg.targets.some((t) => t.toLowerCase() === lower);
+    if (!exists && kickedSet.has(lower)) {
+      onNotify(
+        'error',
+        `"${username}" sudah ditandai KICKED. Klik Reset Kicked jika ingin memproses lagi.`
+      );
+      return;
+    }
     const nextTargets = exists
-      ? localCfg.targets.filter((t) => t.toLowerCase() !== username.toLowerCase())
+      ? localCfg.targets.filter((t) => t.toLowerCase() !== lower)
       : [...localCfg.targets, username];
     pushConfigPatch({ targets: nextTargets });
+  };
+
+  const handleClearKicked = async () => {
+    try {
+      await apiRequest('/api/votekick/kicked/clear', 'POST', {});
+      onNotify('success', 'Tanda KICKED berhasil direset.');
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    }
   };
 
   const handleEnterAll = async () => {
@@ -161,9 +374,10 @@ export const DuelView: React.FC<DuelViewProps> = ({
       return;
     }
     setBusy('leave');
+    setLocalCfg((prev) => ({ ...prev, targets: [] }));
     try {
       await apiRequest('/api/rooms/leave', 'POST', { roomId, accountId: 'ALL' });
-      onNotify('success', `Mengirim LEAVE ALL dari room "${roomId}".`);
+      onNotify('success', `LEAVE ALL room "${roomId}": list user, target & votes dibersihkan.`);
     } catch (err) {
       onNotify('error', (err as Error).message);
     } finally {
@@ -178,13 +392,40 @@ export const DuelView: React.FC<DuelViewProps> = ({
       return;
     }
     setBusy('list');
+    // Reset target list immediately when LIST USER is pressed
+    setLocalCfg((prev) => ({ ...prev, roomId, targets: [] }));
     try {
       const res = await apiRequest<{ room: RoomDetails }>('/api/rooms/users', 'POST', {
         roomId,
       });
-      pushConfigPatch({ roomId });
-      onNotify('success', `${res.room.users.length} user ditemukan di room "${roomId}".`);
+      const detected = detectIdenticalTargetGroup({
+        roomUsernames: res.room.users.map((u) => u.username),
+        excludedUsernames: [
+          ...accounts.map((a) => a.username),
+          ...localCfg.whitelist,
+          ...kickedTargets,
+        ],
+        maxTargets: 10,
+      });
+      const nextTargets = detected ? detected.targets : [];
+      setLocalCfg((prev) => ({ ...prev, roomId, targets: nextTargets }));
+      await apiRequest('/api/votekick/config', 'POST', {
+        roomId,
+        targets: nextTargets,
+      });
+      if (detected) {
+        onNotify(
+          'success',
+          `${res.room.users.length} user di "${roomId}". Auto-target ${nextTargets.length} akun identik (${detected.targets[0]} .. ${detected.targets[detected.targets.length - 1]}).`
+        );
+      } else {
+        onNotify(
+          'success',
+          `${res.room.users.length} user ditemukan di room "${roomId}". List target dikosongkan.`
+        );
+      }
     } catch (err) {
+      pushConfigPatch({ targets: [] });
       onNotify('error', (err as Error).message);
     } finally {
       setBusy(null);
@@ -217,9 +458,10 @@ export const DuelView: React.FC<DuelViewProps> = ({
       }
       return;
     }
+    const latestCfg = flushDirtyNumericPatch();
     try {
       await apiRequest('/api/votekick/run', 'POST', {
-        ...localCfg,
+        ...latestCfg,
         roomId: roomInput.trim(),
       });
       onNotify('success', 'Eksekusi KICK ALL selesai.');
@@ -229,11 +471,12 @@ export const DuelView: React.FC<DuelViewProps> = ({
   };
 
   const handleSaveSet = () => {
+    const latestCfg = flushDirtyNumericPatch();
     const name = presetName.trim() || 'kickset1';
     const entry: SavedDuelPreset = {
       name,
       format: presetFormat,
-      config: localCfg,
+      config: latestCfg,
     };
     const next = [
       entry,
@@ -244,8 +487,8 @@ export const DuelView: React.FC<DuelViewProps> = ({
 
     const content =
       presetFormat === 'JSON'
-        ? JSON.stringify(localCfg, null, 2)
-        : Object.entries(localCfg)
+        ? JSON.stringify(latestCfg, null, 2)
+        : Object.entries(latestCfg)
             .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : String(v)}`)
             .join('\n');
     const blob = new Blob([content], {
@@ -306,26 +549,23 @@ export const DuelView: React.FC<DuelViewProps> = ({
                   {roomUsers.length}
                 </span>
               </div>
-              <div className="flex-1 overflow-y-auto p-2 space-y-1">
+              <div className="flex-1 overflow-y-auto p-2 space-y-1 migsock-list-opt">
                 {roomUsers.length === 0 ? (
                   <div className="flex h-full items-center justify-center px-2 text-center text-xs text-slate-500">
                     Klik LIST USER
                   </div>
                 ) : (
                   roomUsers.map((u) => {
-                    const isSelected = localCfg.targets.some(
-                      (t) => t.toLowerCase() === u.username.toLowerCase()
-                    );
-                    const isSelf = accounts.some(
-                      (a) => a.username.toLowerCase() === u.username.toLowerCase()
-                    );
+                    const lower = u.username.toLowerCase();
+                    const isSelected = targetSet.has(lower);
+                    const isSelf = selfSet.has(lower);
                     return (
                       <button
                         key={u.username}
                         type="button"
                         disabled={isSelf}
                         onClick={() => toggleTarget(u.username)}
-                        className={`flex min-h-[38px] w-full items-center justify-between gap-1.5 rounded-lg px-2.5 text-left text-xs font-mono transition-colors ${
+                        className={`flex min-h-[38px] w-full items-center justify-between gap-1.5 rounded-lg px-2.5 text-left text-xs font-mono ${
                           isSelf
                             ? 'opacity-45 cursor-not-allowed text-slate-400'
                             : isSelected
@@ -349,10 +589,29 @@ export const DuelView: React.FC<DuelViewProps> = ({
                   <Crosshair className="h-3.5 w-3.5 shrink-0 text-rose-500" />
                   <span className="text-[11px] font-bold uppercase tracking-wider">TARGET</span>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="inline-flex h-6 min-w-[24px] items-center justify-center rounded-full bg-purple-600 px-1.5 font-mono text-[11px] font-bold tabular-nums text-white">
-                    {localCfg.targets.length}
+                <div className="flex items-center gap-1 shrink-0">
+                  <span
+                    title={
+                      kickedTargets.length > 0
+                        ? `${activeTargetCount} aktif / ${localCfg.targets.length} total (${kickedTargets.length} kicked)`
+                        : `${localCfg.targets.length} target`
+                    }
+                    className="inline-flex h-6 min-w-[24px] items-center justify-center rounded-full bg-purple-600 px-1.5 font-mono text-[11px] font-bold tabular-nums text-white"
+                  >
+                    {activeTargetCount}
                   </span>
+                  {kickedTargets.length > 0 && (
+                    <button
+                      type="button"
+                      title={`Reset tanda KICKED (${kickedTargets.length})`}
+                      aria-label="Reset tanda kicked"
+                      onClick={() => void handleClearKicked()}
+                      className={`inline-flex h-7 items-center gap-1 rounded-lg px-1.5 text-[10px] font-bold uppercase text-amber-300 ${theme.darkBtn}`}
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>{kickedTargets.length}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     aria-label="Hapus semua target"
@@ -363,23 +622,41 @@ export const DuelView: React.FC<DuelViewProps> = ({
                   </button>
                 </div>
               </div>
-              <div className="flex-1 overflow-y-auto p-2 space-y-1">
+              <div className="flex-1 overflow-y-auto p-2 space-y-1 migsock-list-opt">
                 {localCfg.targets.length === 0 ? (
                   <div className="flex h-full items-center justify-center px-2 text-center text-xs text-slate-500">
                     Tap user di daftar USER
                   </div>
                 ) : (
-                  localCfg.targets.map((target) => (
-                    <button
-                      key={target}
-                      type="button"
-                      onClick={() => toggleTarget(target)}
-                      className="flex min-h-[38px] w-full items-center justify-between gap-1.5 rounded-lg border border-rose-500/25 bg-rose-500/10 px-2.5 text-left font-mono text-xs text-rose-200 hover:bg-rose-500/20"
-                    >
-                      <span className="truncate">{target}</span>
-                      <span className="text-[10px] text-rose-400">×</span>
-                    </button>
-                  ))
+                  localCfg.targets.map((target) => {
+                    const isKicked = kickedSet.has(target.toLowerCase());
+                    return (
+                      <button
+                        key={target}
+                        type="button"
+                        onClick={() => toggleTarget(target)}
+                        className={`flex min-h-[38px] w-full items-center justify-between gap-1.5 rounded-lg border px-2.5 text-left font-mono text-xs ${
+                          isKicked
+                            ? 'border-amber-500/35 bg-amber-500/10 text-amber-300/80 hover:bg-amber-500/15'
+                            : 'border-rose-500/25 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20'
+                        }`}
+                      >
+                        <span className={`truncate ${isKicked ? 'line-through opacity-75' : ''}`}>
+                          {target}
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          {isKicked && (
+                            <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
+                              KICKED
+                            </span>
+                          )}
+                          <span className={`text-[10px] ${isKicked ? 'text-amber-400' : 'text-rose-400'}`}>
+                            ×
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -459,7 +736,12 @@ export const DuelView: React.FC<DuelViewProps> = ({
             <button
               type="button"
               aria-label="Mulai atau hentikan timer"
-              onClick={() => setTimerRunning((prev) => !prev)}
+              onClick={() => {
+                const parsed = Math.max(0, Number(timerDraft.trim() || 0) || 0);
+                setCountdownMs(parsed);
+                setTimerDraft(String(parsed));
+                setTimerRunning((prev) => !prev);
+              }}
               className={`inline-flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-xl ${
                 timerRunning ? 'bg-sky-500/20 border border-sky-400 text-sky-300' : theme.darkBtn
               }`}
@@ -467,11 +749,28 @@ export const DuelView: React.FC<DuelViewProps> = ({
               <Timer className="h-4 w-4 text-sky-400" />
             </button>
             <input
-              type="number"
+              type="text"
+              inputMode="numeric"
               aria-label="Timer milidetik"
-              value={countdownMs}
-              onChange={(e) => setCountdownMs(Math.max(0, Number(e.target.value) || 0))}
-              className={`min-h-[46px] flex-1 rounded-xl border px-3 text-center font-mono text-sm font-bold tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+              value={timerFocused ? timerDraft : String(countdownMs)}
+              onFocus={() => {
+                setTimerFocused(true);
+                setTimerDraft(String(countdownMs));
+              }}
+              onBlur={() => {
+                setTimerFocused(false);
+                const parsed = Math.max(0, Number(timerDraft.trim() || 0) || 0);
+                setCountdownMs(parsed);
+                setTimerDraft(String(parsed));
+              }}
+              onChange={(e) => {
+                const cleaned = e.target.value.replace(/[^\d]/g, '');
+                setTimerDraft(cleaned);
+                if (cleaned !== '') {
+                  setCountdownMs(Math.max(0, Number(cleaned) || 0));
+                }
+              }}
+              className={`min-h-[46px] min-w-0 flex-1 rounded-xl border px-3 text-center font-mono text-sm font-bold tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
             />
             <button
               type="button"
@@ -479,6 +778,7 @@ export const DuelView: React.FC<DuelViewProps> = ({
               onClick={() => {
                 setTimerRunning(false);
                 setCountdownMs(60000);
+                setTimerDraft('60000');
               }}
               className={`inline-flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-xl ${theme.darkBtn}`}
             >
@@ -490,28 +790,12 @@ export const DuelView: React.FC<DuelViewProps> = ({
         {/* Status Strip */}
         <section className={`rounded-2xl border px-4 py-3.5 ${theme.cardBg} ${theme.cardBorder}`}>
           <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs tabular-nums">
-            <div className="flex flex-wrap items-center gap-2">
-              <span>
-                Socket Ready:{' '}
-                <span className={readyCount > 0 ? 'font-bold text-emerald-400' : 'font-bold text-rose-400'}>
-                  {readyCount}/{totalCount}
-                </span>
+            <span>
+              Socket Ready:{' '}
+              <span className={readyCount > 0 ? 'font-bold text-emerald-400' : 'font-bold text-rose-400'}>
+                {readyCount}/{totalCount}
               </span>
-              <span className="text-slate-600">·</span>
-              <span>
-                Room:{' '}
-                <span className="font-bold text-sky-400">
-                  {
-                    accounts.filter((a) =>
-                      a.joinedRooms.some(
-                        (r) => r.toLowerCase() === roomInput.trim().toLowerCase()
-                      )
-                    ).length
-                  }
-                  /{readyCount}
-                </span>
-              </span>
-            </div>
+            </span>
             <div>
               Votes: <span className="font-bold text-rose-400">{voteKickRun.sent}</span>
               {' · '}
@@ -526,31 +810,21 @@ export const DuelView: React.FC<DuelViewProps> = ({
       {/* Right Column: Vote-Kick Configuration + SaveLoad + KICK ALL / ANALYS */}
       <div className="lg:col-span-7">
         <section className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${theme.cardBg} ${theme.cardBorder}`}>
-          {/* Row 1: TIMER KICKALL & KICK LIMIT */}
-          <div className="grid grid-cols-2 gap-3">
+          {/* Row 1: TIMER KICKALL */}
+          <div>
             <label className="block space-y-1.5">
               <span className={`block text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
                 TIMER KICKALL (MS)
               </span>
               <input
-                type="number"
-                value={localCfg.timerKickAllMs}
-                onChange={(e) =>
-                  pushConfigPatch({ timerKickAllMs: Math.max(0, Number(e.target.value) || 0) })
-                }
-                className={`min-h-[46px] w-full rounded-xl border px-3.5 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
-              />
-            </label>
-            <label className="block space-y-1.5">
-              <span className={`block text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-                KICK LIMIT (/S)
-              </span>
-              <input
-                type="number"
-                value={localCfg.kickLimitPerSec}
-                onChange={(e) =>
-                  pushConfigPatch({ kickLimitPerSec: Math.max(1, Number(e.target.value) || 1) })
-                }
+                type="text"
+                inputMode="numeric"
+                value={numDrafts.timerKickAllMs}
+                onFocus={() => {
+                  focusedFieldRef.current = 'timerKickAllMs';
+                }}
+                onBlur={() => handleNumericBlur('timerKickAllMs')}
+                onChange={(e) => handleNumericDraftChange('timerKickAllMs', e.target.value)}
                 className={`min-h-[46px] w-full rounded-xl border px-3.5 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
@@ -563,12 +837,14 @@ export const DuelView: React.FC<DuelViewProps> = ({
                 DELAY SOCKET (MS)
               </span>
               <input
-                type="number"
-                min={0}
-                value={localCfg.delaySocketMs}
-                onChange={(e) =>
-                  pushConfigPatch({ delaySocketMs: Math.max(0, Number(e.target.value) || 0) })
-                }
+                type="text"
+                inputMode="numeric"
+                value={numDrafts.delaySocketMs}
+                onFocus={() => {
+                  focusedFieldRef.current = 'delaySocketMs';
+                }}
+                onBlur={() => handleNumericBlur('delaySocketMs')}
+                onChange={(e) => handleNumericDraftChange('delaySocketMs', e.target.value)}
                 className={`min-h-[46px] w-full rounded-xl border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
@@ -577,12 +853,14 @@ export const DuelView: React.FC<DuelViewProps> = ({
                 DELAY TARGET (MS)
               </span>
               <input
-                type="number"
-                min={0}
-                value={localCfg.delayTargetMs}
-                onChange={(e) =>
-                  pushConfigPatch({ delayTargetMs: Math.max(0, Number(e.target.value) || 0) })
-                }
+                type="text"
+                inputMode="numeric"
+                value={numDrafts.delayTargetMs}
+                onFocus={() => {
+                  focusedFieldRef.current = 'delayTargetMs';
+                }}
+                onBlur={() => handleNumericBlur('delayTargetMs')}
+                onChange={(e) => handleNumericDraftChange('delayTargetMs', e.target.value)}
                 className={`min-h-[46px] w-full rounded-xl border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
@@ -591,12 +869,14 @@ export const DuelView: React.FC<DuelViewProps> = ({
                 LOOP
               </span>
               <input
-                type="number"
-                min={1}
-                value={localCfg.loopCount}
-                onChange={(e) =>
-                  pushConfigPatch({ loopCount: Math.max(1, Number(e.target.value) || 1) })
-                }
+                type="text"
+                inputMode="numeric"
+                value={numDrafts.loopCount}
+                onFocus={() => {
+                  focusedFieldRef.current = 'loopCount';
+                }}
+                onBlur={() => handleNumericBlur('loopCount')}
+                onChange={(e) => handleNumericDraftChange('loopCount', e.target.value)}
                 className={`min-h-[46px] w-full rounded-xl border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
@@ -838,7 +1118,7 @@ export const DuelView: React.FC<DuelViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setAnalysOpen(true)}
+              onClick={onOpenAnalys}
               className={`inline-flex min-h-[50px] items-center justify-center gap-2 rounded-xl px-5 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap shrink-0 ${theme.darkBtn}`}
             >
               <BarChart2 className="h-4 w-4 text-sky-400" />
@@ -847,19 +1127,6 @@ export const DuelView: React.FC<DuelViewProps> = ({
           </div>
         </section>
       </div>
-
-      <AnalysModal
-        open={analysOpen}
-        onClose={() => setAnalysOpen(false)}
-        theme={theme}
-        roomId={roomInput}
-        accounts={accounts}
-        roomEvents={roomEvents}
-        voteKickRun={voteKickRun}
-        kickedTargets={kickedTargets}
-        logs={logs}
-        onNotify={onNotify}
-      />
     </div>
   );
-};
+});

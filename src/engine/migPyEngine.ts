@@ -4,6 +4,8 @@ import type {
   BankAccountState,
   FlatRunState,
   FlatTransferRow,
+  FloodMode,
+  FloodRunState,
   MigPyAccountProfile,
   MigPyAccountState,
   MigPyEndpointConfig,
@@ -325,9 +327,9 @@ export class MigPyEngine {
   private broadcastTimer: ReturnType<typeof setTimeout> | null = null;
 
   private config: MigPyEndpointConfig = {
-    restBaseUrl: normalizeRestBaseUrl(process.env.MIGPY_REST_BASE_URL || 'https://api.migpy.com'),
-    udpHost: (process.env.MIGPY_UDP_HOST || 'gateway.migpy.com').trim(),
-    udpPort: Math.max(1, Math.min(65535, Number(process.env.MIGPY_UDP_PORT || 9191) || 9191)),
+    restBaseUrl: normalizeRestBaseUrl('https://api.migpy.com'),
+    udpHost: 'gateway.migpy.com',
+    udpPort: 9191,
     authTimeoutMs: 10_000,
     authMaxRetries: 3,
     heartbeatIntervalMs: 15_000,
@@ -396,6 +398,24 @@ export class MigPyEngine {
     failCount: 0,
     rows: [],
   };
+
+  private floodRun: FloodRunState = {
+    running: false,
+    mode: null,
+    roomId: '',
+    delayFloodMs: 250,
+    delayFastrollMs: 150,
+    delayRollfloodMs: 250,
+    sentCount: 0,
+    failedCount: 0,
+    currentLoop: 0,
+    currentLineIndex: 0,
+    statusText: 'Flood siap dijalankan.',
+    startedAt: null,
+  };
+  private cancelFlood = false;
+  private floodRunId = 0;
+  private floodAbortCallbacks = new Set<() => void>();
 
   public subscribe(listener: (snapshot: MigPyEngineSnapshot) => void): () => void {
     this.listeners.add(listener);
@@ -544,6 +564,7 @@ export class MigPyEngine {
         ...this.flatRun,
         rows: this.flatRun.rows.map((r) => ({ ...r })),
       },
+      floodRun: { ...this.floodRun },
       logs: [...this.logs],
     };
   }
@@ -1396,7 +1417,11 @@ export class MigPyEngine {
         frameType: 'OP_ROOM_STATE',
         payload: { roomId, memberCount: participants.length },
       });
-      this.emitNow();
+      if (this.floodRun.running) {
+        this.scheduleEmit();
+      } else {
+        this.emitNow();
+      }
       return;
     }
 
@@ -1954,6 +1979,7 @@ export class MigPyEngine {
     accountId: string;
     roomId: string;
     content: string;
+    suppressEmit?: boolean;
   }): { kind: 'text' | 'slash_command'; sentCount: number } {
     const roomId = params.roomId.trim();
     if (!roomId) throw new Error('Nama Room wajib diisi.');
@@ -2005,7 +2031,11 @@ export class MigPyEngine {
         receivedBy: acc.username,
       });
     }
-    this.emitNow();
+    if (params.suppressEmit) {
+      this.scheduleEmit();
+    } else {
+      this.emitNow();
+    }
     return { kind: 'text', sentCount: targets.length };
   }
 
@@ -2436,6 +2466,446 @@ export class MigPyEngine {
     this.voteKickRun.running = false;
     this.voteKickRun.lastResult = 'Dihentikan oleh pengguna.';
     this.emitNow();
+  }
+
+  private parseFloodDelay(val: number | undefined, fallback: number): number {
+    if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+    return Math.max(0, Math.min(600_000, Math.floor(val)));
+  }
+
+  private getSortedReadyAccountsForFlood(): InternalAccount[] {
+    return Array.from(this.accounts.values())
+      .filter((a) => a.phase === 'ready' && Boolean(a.udpSocket))
+      .sort((a, b) => (a.slotIndex ?? 999) - (b.slotIndex ?? 999) || a.username.localeCompare(b.username));
+  }
+
+  private async enterRoomForFlood(
+    acc: InternalAccount,
+    roomId: string,
+    runId: number,
+    reenterIfJoined = true
+  ): Promise<boolean> {
+    if (this.cancelFlood || this.destroyed || this.floodRunId !== runId) return false;
+    if (acc.phase !== 'ready' || !acc.udpSocket || !acc.udpSessionId || !acc.sessionKey) {
+      throw new Error(`Socket ${acc.username} belum siap.`);
+    }
+
+    const roomLower = roomId.toLowerCase();
+    const alreadyInRoom = Array.from(acc.joinedRooms).some((r) => r.toLowerCase() === roomLower);
+    if (alreadyInRoom) {
+      if (!reenterIfJoined) {
+        return true;
+      }
+      try {
+        this.leaveRoom(roomId, acc.id, true);
+      } catch {
+        // ignore
+      }
+      await this.sleepInterruptibleFlood(25, runId);
+      if (this.cancelFlood || this.destroyed || this.floodRunId !== runId) return false;
+    }
+
+    if (acc.pendingJoin) {
+      clearTimeout(acc.pendingJoin.timeoutTimer);
+      acc.pendingJoin.resolve(false);
+      acc.pendingJoin = null;
+    }
+
+    return await new Promise<boolean>((resolve) => {
+      let settled = false;
+      let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (timeoutTimer) {
+          clearTimeout(timeoutTimer);
+          timeoutTimer = null;
+        }
+        this.floodAbortCallbacks.delete(abortHook);
+        if (acc.pendingJoin?.resolve === finish) {
+          acc.pendingJoin = null;
+        }
+        resolve(ok);
+      };
+
+      const abortHook = () => {
+        finish(false);
+      };
+      this.floodAbortCallbacks.add(abortHook);
+
+      timeoutTimer = setTimeout(() => {
+        finish(false);
+      }, Math.min(this.config.joinTimeoutMs, 1200));
+
+      acc.pendingJoin = {
+        roomId,
+        resolve: finish,
+        timeoutTimer,
+      };
+
+      acc.desiredRooms.add(roomId);
+      const bodyBytes = encodeRoomRefBody(roomId);
+      try {
+        this.sendAuthenticatedFrame({
+          acc,
+          opcode: MIGPY_OPCODES.OP_JOIN,
+          bodyFieldNumber: 21,
+          bodyBytes,
+          reliable: true,
+          roomId,
+          frameType: 'OP_JOIN',
+          logPayload: { roomId },
+        });
+      } catch {
+        finish(false);
+      }
+    });
+  }
+
+  public startFlood(params: {
+    roomId: string;
+    mode: FloodMode;
+    messages: string[];
+    delayMs?: number;
+    delayFloodMs?: number;
+    delayFastrollMs?: number;
+    delayRollfloodMs?: number;
+  }): FloodRunState {
+    if (this.floodRun.running) {
+      const activeLabel = this.floodRun.mode ? this.floodRun.mode.toUpperCase() : 'FLOOD';
+      throw new Error(`${activeLabel} masih aktif. Tekan STOP terlebih dahulu.`);
+    }
+
+    const roomId = params.roomId.trim();
+    if (!roomId) throw new Error('Nama Room wajib diisi.');
+
+    const mode: FloodMode =
+      params.mode === 'rollflood' || params.mode === 'fastroll' ? params.mode : 'flood';
+
+    const cleanMessages = params.messages.map((m) => m.trim()).filter((m) => m.length > 0);
+    if (mode !== 'fastroll' && cleanMessages.length === 0) {
+      throw new Error('Isi minimal 1 textbox pesan terlebih dahulu.');
+    }
+
+    const readyAccounts = this.getSortedReadyAccountsForFlood();
+    if (readyAccounts.length === 0) {
+      throw new Error('Socket Ready: 0. Login akun di SETTING terlebih dahulu.');
+    }
+
+    const delayFloodMs = this.parseFloodDelay(
+      params.delayFloodMs ?? (mode === 'flood' ? params.delayMs : undefined),
+      250
+    );
+    const delayFastrollMs = this.parseFloodDelay(
+      params.delayFastrollMs ?? (mode === 'fastroll' ? params.delayMs : undefined),
+      150
+    );
+    const delayRollfloodMs = this.parseFloodDelay(
+      params.delayRollfloodMs ?? (mode === 'rollflood' ? params.delayMs : undefined),
+      250
+    );
+
+    const myRunId = ++this.floodRunId;
+    this.cancelFlood = false;
+    this.floodRun = {
+      running: true,
+      mode,
+      roomId,
+      delayFloodMs,
+      delayFastrollMs,
+      delayRollfloodMs,
+      sentCount: 0,
+      failedCount: 0,
+      currentLoop: 1,
+      currentLineIndex: 0,
+      statusText: `Menjalankan ${mode.toUpperCase()} di ${roomId} (${readyAccounts.length} socket)...`,
+      startedAt: nowIso(),
+    };
+    this.emitNow();
+
+    void this.executeFloodLoop({
+      runId: myRunId,
+      roomId,
+      mode,
+      messages: cleanMessages,
+      delayFloodMs,
+      delayFastrollMs,
+      delayRollfloodMs,
+    });
+
+    return { ...this.floodRun };
+  }
+
+  private async sleepInterruptibleFlood(ms: number, runId: number): Promise<void> {
+    if (ms <= 0) return;
+    const deadline = Date.now() + ms;
+    while (!this.cancelFlood && !this.destroyed && this.floodRunId === runId) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await sleep(Math.min(80, remaining));
+    }
+  }
+
+  private async executeFloodLoop(params: {
+    runId: number;
+    roomId: string;
+    mode: FloodMode;
+    messages: string[];
+    delayFloodMs: number;
+    delayFastrollMs: number;
+    delayRollfloodMs: number;
+  }): Promise<void> {
+    const {
+      runId,
+      roomId,
+      mode,
+      messages,
+      delayFloodMs,
+      delayFastrollMs,
+      delayRollfloodMs,
+    } = params;
+    let sockIdx = 0;
+    let loopCount = 1;
+
+    try {
+      if (mode === 'flood') {
+        const initialReady = this.getSortedReadyAccountsForFlood();
+        if (initialReady.length === 0) {
+          this.floodRun.statusText = 'FLOOD berhenti: tidak ada socket UDP yang siap.';
+          return;
+        }
+        this.floodRun.statusText = `FLOOD • Memasukkan semua ${initialReady.length} socket ke ${roomId}...`;
+        this.emitNow();
+
+        await Promise.all(
+          initialReady.map((acc) =>
+            this.enterRoomForFlood(acc, roomId, runId, false).catch(() => false)
+          )
+        );
+
+        if (this.cancelFlood || this.destroyed || this.floodRunId !== runId) {
+          return;
+        }
+      }
+
+      while (!this.cancelFlood && !this.destroyed && this.floodRunId === runId) {
+        const readyAccounts = this.getSortedReadyAccountsForFlood();
+        if (readyAccounts.length === 0) {
+          this.floodRun.statusText = `${mode.toUpperCase()} berhenti: tidak ada socket UDP yang siap.`;
+          break;
+        }
+
+        if (sockIdx >= readyAccounts.length) {
+          sockIdx = 0;
+        }
+
+        const acc = readyAccounts[sockIdx];
+        this.floodRun.currentLoop = loopCount;
+
+        if (mode === 'flood') {
+          // FLOOD: setiap socket bergantian memilih pesan acak dari textbox dengan jeda delayFloodMs antar socket
+          const randomIndex = Math.floor(Math.random() * messages.length);
+          const line = messages[randomIndex];
+          this.floodRun.currentLineIndex = randomIndex;
+          try {
+            const res = this.sendRoomMessage({
+              accountId: acc.id,
+              roomId,
+              content: line,
+              suppressEmit: true,
+            });
+            this.floodRun.sentCount += res.sentCount;
+          } catch {
+            this.floodRun.failedCount += 1;
+          }
+
+          sockIdx += 1;
+          if (sockIdx >= readyAccounts.length) {
+            sockIdx = 0;
+            loopCount += 1;
+          }
+
+          this.floodRun.statusText = `FLOOD aktif • Loop #${loopCount} • ${acc.username} kirim acak • ${this.floodRun.sentCount} terkirim`;
+          this.scheduleEmit();
+          await this.sleepInterruptibleFlood(delayFloodMs > 0 ? delayFloodMs : 5, runId);
+        } else if (mode === 'fastroll') {
+          // FASTROLL: soket 1 enter room -> leave room -> delay fastroll -> baru berpindah ke soket 2 -> kembali ke awal
+          const socketOrderNum = sockIdx + 1;
+          this.floodRun.statusText = `FASTROLL aktif • Loop #${loopCount} • Soket ${socketOrderNum} (${acc.username}) enter room...`;
+          this.scheduleEmit();
+          try {
+            await this.enterRoomForFlood(acc, roomId, runId);
+            this.leaveRoom(roomId, acc.id, true);
+            if (!this.cancelFlood && !this.destroyed && this.floodRunId === runId) {
+              this.floodRun.sentCount += 1;
+            }
+          } catch {
+            this.floodRun.failedCount += 1;
+          }
+
+          if (this.cancelFlood || this.destroyed || this.floodRunId !== runId) {
+            break;
+          }
+
+          this.floodRun.statusText = `FASTROLL aktif • Loop #${loopCount} • Soket ${socketOrderNum} (${acc.username}) enter & leave • Delay ${delayFastrollMs}ms`;
+          this.scheduleEmit();
+
+          await this.sleepInterruptibleFlood(delayFastrollMs > 0 ? delayFastrollMs : 5, runId);
+
+          sockIdx += 1;
+          if (sockIdx >= readyAccounts.length) {
+            sockIdx = 0;
+            loopCount += 1;
+          }
+        } else {
+          // ROLLFLOOD: soket 1 enter room -> jeda rollflood -> sendtext acak -> leave room -> baru berpindah ke socket selanjutnya
+          const socketOrderNum = sockIdx + 1;
+          let entered = false;
+          this.floodRun.statusText = `ROLLFLOOD aktif • Loop #${loopCount} • Soket ${socketOrderNum} (${acc.username}) enter room...`;
+          this.scheduleEmit();
+          try {
+            const joinOk = await this.enterRoomForFlood(acc, roomId, runId, true);
+            entered = joinOk || !this.cancelFlood;
+          } catch {
+            this.floodRun.failedCount += 1;
+          }
+
+          if (this.cancelFlood || this.destroyed || this.floodRunId !== runId) {
+            if (entered) {
+              try {
+                this.leaveRoom(roomId, acc.id, true);
+              } catch {
+                // ignore
+              }
+            }
+            break;
+          }
+
+          if (entered && delayRollfloodMs > 0) {
+            this.floodRun.statusText = `ROLLFLOOD aktif • Loop #${loopCount} • Soket ${socketOrderNum} (${acc.username}) jeda ${delayRollfloodMs}ms...`;
+            this.scheduleEmit();
+            await this.sleepInterruptibleFlood(delayRollfloodMs, runId);
+          }
+
+          if (this.cancelFlood || this.destroyed || this.floodRunId !== runId) {
+            if (entered) {
+              try {
+                this.leaveRoom(roomId, acc.id, true);
+              } catch {
+                // ignore
+              }
+            }
+            break;
+          }
+
+          if (entered) {
+            const randomIndex = Math.floor(Math.random() * messages.length);
+            const line = messages[randomIndex];
+            this.floodRun.currentLineIndex = randomIndex;
+            try {
+              const res = this.sendRoomMessage({
+                accountId: acc.id,
+                roomId,
+                content: line,
+                suppressEmit: true,
+              });
+              this.floodRun.sentCount += res.sentCount;
+            } catch {
+              this.floodRun.failedCount += 1;
+            }
+
+            // Beri jeda singkat agar paket OP_ROOM_MESSAGE terkirim sebelum OP_LEAVE
+            await this.sleepInterruptibleFlood(15, runId);
+
+            try {
+              this.leaveRoom(roomId, acc.id, true);
+            } catch {
+              // ignore
+            }
+          }
+
+          if (this.cancelFlood || this.destroyed || this.floodRunId !== runId) {
+            break;
+          }
+
+          this.floodRun.statusText = `ROLLFLOOD aktif • Loop #${loopCount} • Soket ${socketOrderNum} (${acc.username}) send acak & leave • ${this.floodRun.sentCount} terkirim`;
+          this.scheduleEmit();
+
+          // Pastikan leave selesai sebelum berpindah ke socket berikutnya
+          await this.sleepInterruptibleFlood(10, runId);
+
+          sockIdx += 1;
+          if (sockIdx >= readyAccounts.length) {
+            sockIdx = 0;
+            loopCount += 1;
+          }
+        }
+      }
+    } finally {
+      if (this.floodRunId === runId) {
+        this.floodRun.running = false;
+        if (this.cancelFlood) {
+          this.floodRun.statusText = `${mode.toUpperCase()} dihentikan (${this.floodRun.sentCount} terkirim).`;
+        }
+        this.emitNow();
+      }
+    }
+  }
+
+  private abortPendingFloodRuns(): void {
+    this.floodRunId += 1;
+    this.cancelFlood = true;
+    this.floodRun.running = false;
+    for (const cb of Array.from(this.floodAbortCallbacks)) {
+      try {
+        cb();
+      } catch {
+        // ignore
+      }
+    }
+    this.floodAbortCallbacks.clear();
+  }
+
+  private leaveFloodRoomAllSockets(roomId: string): void {
+    const cleanRoom = roomId.trim();
+    if (!cleanRoom) return;
+    const roomLower = cleanRoom.toLowerCase();
+    for (const acc of this.accounts.values()) {
+      const isRelevant =
+        acc.phase === 'ready' ||
+        Array.from(acc.joinedRooms).some((r) => r.toLowerCase() === roomLower) ||
+        Array.from(acc.desiredRooms).some((r) => r.toLowerCase() === roomLower) ||
+        acc.joinQueue.some((r) => r.toLowerCase() === roomLower) ||
+        acc.pendingJoin?.roomId.toLowerCase() === roomLower;
+      if (!isRelevant) continue;
+      try {
+        this.leaveRoom(cleanRoom, acc.id, true);
+      } catch {
+        // ignore individual socket leave error
+      }
+    }
+  }
+
+  public stopFlood(): FloodRunState {
+    const wasRunning = this.floodRun.running;
+    const label = this.floodRun.mode ? this.floodRun.mode.toUpperCase() : 'FLOOD';
+    const targetRoomId = this.floodRun.roomId.trim() || this.voteKickConfig.roomId.trim();
+    this.abortPendingFloodRuns();
+    if (targetRoomId) {
+      this.leaveFloodRoomAllSockets(targetRoomId);
+    }
+    if (wasRunning) {
+      this.floodRun.statusText = targetRoomId
+        ? `${label} dihentikan • semua socket leave ${targetRoomId} (${this.floodRun.sentCount} terkirim).`
+        : `${label} dihentikan (${this.floodRun.sentCount} terkirim).`;
+    } else if (this.floodRun.sentCount > 0 || targetRoomId) {
+      this.floodRun.statusText = targetRoomId
+        ? `Flood berhenti • semua socket leave ${targetRoomId}.`
+        : `Flood berhenti (${this.floodRun.sentCount} terkirim).`;
+    }
+    this.emitNow();
+    return { ...this.floodRun };
   }
 
   private resetDuelState(opts: { clearAllRooms: boolean; roomIdLower?: string }): void {
@@ -3223,6 +3693,7 @@ export class MigPyEngine {
     }
 
     this.resetDuelState({ clearAllRooms: true });
+    this.abortPendingFloodRuns();
 
     let sentLeave = false;
     if (this.accounts.size > 0 && roomsToLeave.size > 0) {
@@ -3278,6 +3749,7 @@ export class MigPyEngine {
     this.destroyed = true;
     this.cancelVoteKick = true;
     this.voteKickRun.running = false;
+    this.abortPendingFloodRuns();
     if (this.broadcastTimer) {
       clearTimeout(this.broadcastTimer);
       this.broadcastTimer = null;

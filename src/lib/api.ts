@@ -172,6 +172,20 @@ const EMPTY_SNAPSHOT: MigPyEngineSnapshot = {
     failCount: 0,
     rows: [],
   },
+  floodRun: {
+    running: false,
+    mode: null,
+    roomId: '',
+    delayFloodMs: 250,
+    delayFastrollMs: 150,
+    delayRollfloodMs: 250,
+    sentCount: 0,
+    failedCount: 0,
+    currentLoop: 0,
+    currentLineIndex: 0,
+    statusText: 'Flood siap dijalankan.',
+    startedAt: null,
+  },
   logs: [],
 };
 

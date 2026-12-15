@@ -162,6 +162,23 @@ export interface FlatRunState {
   rows: FlatTransferRow[];
 }
 
+export type FloodMode = 'flood' | 'rollflood' | 'fastroll';
+
+export interface FloodRunState {
+  running: boolean;
+  mode: FloodMode | null;
+  roomId: string;
+  delayFloodMs: number;
+  delayFastrollMs: number;
+  delayRollfloodMs: number;
+  sentCount: number;
+  failedCount: number;
+  currentLoop: number;
+  currentLineIndex: number;
+  statusText: string;
+  startedAt: string | null;
+}
+
 export interface MigPyEngineSnapshot {
   engineInstanceId: string;
   snapshotSeq: number;
@@ -175,5 +192,6 @@ export interface MigPyEngineSnapshot {
   kickedTargets: string[];
   bank: BankAccountState;
   flatRun: FlatRunState;
+  floodRun: FloodRunState;
   logs: ProtocolLogEntry[];
 }

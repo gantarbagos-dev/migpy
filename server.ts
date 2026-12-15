@@ -6,7 +6,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import WebSocket, { WebSocketServer } from 'ws';
 import { MigPyEngine } from './src/engine/migPyEngine.ts';
-import type { MigPyEndpointConfig, VoteKickConfig } from './src/types.ts';
+import type { FloodMode, MigPyEndpointConfig, VoteKickConfig } from './src/types.ts';
 
 interface ClientSession {
   id: string;
@@ -427,6 +427,47 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, snapshot: engine.getSnapshot() });
   });
 
+  app.post('/api/flood/run', (req: AuthenticatedRequest, res) => {
+    try {
+      const engine = getReqEngine(req);
+      const {
+        roomId,
+        mode,
+        messages,
+        delayMs,
+        delayFloodMs,
+        delayFastrollMs,
+        delayRollfloodMs,
+      } = (req.body ?? {}) as {
+        roomId?: string;
+        mode?: FloodMode;
+        messages?: string[];
+        delayMs?: number;
+        delayFloodMs?: number;
+        delayFastrollMs?: number;
+        delayRollfloodMs?: number;
+      };
+      const floodRun = engine.startFlood({
+        roomId: roomId ?? '',
+        mode: mode ?? 'flood',
+        messages: Array.isArray(messages) ? messages : [],
+        delayMs,
+        delayFloodMs,
+        delayFastrollMs,
+        delayRollfloodMs,
+      });
+      res.json({ ok: true, floodRun, snapshot: engine.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/flood/stop', (req: AuthenticatedRequest, res) => {
+    const engine = getReqEngine(req);
+    const floodRun = engine.stopFlood();
+    res.json({ ok: true, floodRun, snapshot: engine.getSnapshot() });
+  });
+
   app.post('/api/bank/login', async (req: AuthenticatedRequest, res) => {
     try {
       const engine = getReqEngine(req);
@@ -655,7 +696,7 @@ async function startServer(): Promise<void> {
       }
       if (now - session.lastActivityAt >= IDLE_SESSION_TTL_MS) {
         const snap = session.engine.getSnapshot();
-        if (!snap.voteKickRun.running && !snap.flatRun.running) {
+        if (!snap.voteKickRun.running && !snap.flatRun.running && !snap.floodRun.running) {
           void destroySession(session.id);
         }
       }

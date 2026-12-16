@@ -212,13 +212,13 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
   };
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
+    <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-start">
       {/* Left Column: Bank Credentials & Transfer Actions */}
       <div className="lg:col-span-5">
-        <section className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${theme.cardBg} ${theme.cardBorder}`}>
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block space-y-1.5">
-              <span className={`block text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+        <section className={`rounded-xl border p-3.5 sm:p-4 space-y-3 ${theme.cardBg} ${theme.cardBorder}`}>
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="block space-y-1">
+              <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
                 USERNAMEBANK
               </span>
               <input
@@ -232,11 +232,11 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
                 }}
                 onChange={(e) => setBankUsername(e.target.value)}
                 placeholder="Username bank"
-                className={`min-h-[46px] w-full rounded-xl border px-3.5 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
-            <label className="block space-y-1.5">
-              <span className={`block text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+            <label className="block space-y-1">
+              <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
                 PASSWORDBANK
               </span>
               <input
@@ -244,14 +244,14 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
                 value={bankPassword}
                 onChange={(e) => setBankPassword(e.target.value)}
                 placeholder="Password bank"
-                className={`min-h-[46px] w-full rounded-xl border px-3.5 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block space-y-1.5">
-              <span className={`block text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="block space-y-1">
+              <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
                 PIN
               </span>
               <input
@@ -259,11 +259,11 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
                 value={bankPin}
                 onChange={(e) => setBankPin(e.target.value)}
                 placeholder="PIN transfer"
-                className={`min-h-[46px] w-full rounded-xl border px-3.5 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
-            <label className="block space-y-1.5">
-              <span className={`block text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+            <label className="block space-y-1">
+              <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
                 JUMLAH FLAT
               </span>
               <input
@@ -271,17 +271,17 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
                 min={1}
                 value={jumlahFlat}
                 onChange={(e) => setJumlahFlat(e.target.value)}
-                className={`min-h-[46px] w-full rounded-xl border px-3.5 text-sm font-mono tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-10 w-full rounded-lg border px-3 text-sm font-mono tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
           </div>
 
           {/* Bank Balance & Login/Logout Row */}
           <div className="space-y-1.5">
-            <span className={`block text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+            <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
               SALDO BANK
             </span>
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               <div className="min-w-[44px] font-mono text-lg font-extrabold tabular-nums text-emerald-400">
                 {bank.balance}
               </div>
@@ -289,18 +289,18 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
                 type="button"
                 disabled={busy === 'login_bank'}
                 onClick={() => void handleLoginBank()}
-                className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-3.5 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap disabled:opacity-50 ${theme.limeBtn}`}
+                className={`inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap disabled:opacity-50 ${theme.limeBtn}`}
               >
-                <Landmark className="h-4 w-4" />
+                <Landmark className="h-3.5 w-3.5" />
                 <span>{busy === 'login_bank' ? 'PROSES...' : 'LOGIN BANK'}</span>
               </button>
               <button
                 type="button"
                 disabled={!bank.loggedIn || busy === 'logout_bank'}
                 onClick={() => void handleLogoutBank()}
-                className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-3.5 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap disabled:opacity-45 ${theme.coralBtn}`}
+                className={`inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap disabled:opacity-45 ${theme.coralBtn}`}
               >
-                <LogOut className="h-4 w-4" />
+                <LogOut className="h-3.5 w-3.5" />
                 <span>LOGOUT BANK</span>
               </button>
             </div>
@@ -311,7 +311,7 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
             type="button"
             disabled={busy === 'flat' || flatRun.running}
             onClick={() => void handleFlat()}
-            className={`flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl text-xs font-extrabold uppercase tracking-wider transition-colors disabled:opacity-50 ${
+            className={`flex h-11 w-full items-center justify-center gap-2 rounded-lg text-xs font-extrabold uppercase tracking-wider transition-colors disabled:opacity-50 ${
               bank.loggedIn
                 ? theme.limeBtn
                 : 'bg-[#7F9334] text-[#0B1018] hover:bg-[#8fa63c]'
@@ -322,9 +322,9 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
           </button>
 
           {/* PIN TROOP + EVEN OUT BALANCE TROOP */}
-          <div className="space-y-2.5 pt-1">
-            <label className="block space-y-1.5">
-              <span className={`block text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+          <div className={`space-y-2 border-t pt-3 ${theme.cardBorder}`}>
+            <label className="block space-y-1">
+              <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
                 PIN TROOP
               </span>
               <input
@@ -332,14 +332,14 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
                 value={troopPin}
                 onChange={(e) => setTroopPin(e.target.value)}
                 placeholder="PIN transfer akun troop"
-                className={`min-h-[46px] w-full rounded-xl border px-3.5 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
             <button
               type="button"
               disabled={busy === 'even_out' || flatRun.running}
               onClick={() => void handleEvenOut()}
-              className={`flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl text-xs font-extrabold uppercase tracking-wider transition-transform active:scale-[0.99] disabled:opacity-50 ${theme.emeraldBtn}`}
+              className={`flex h-11 w-full items-center justify-center gap-2 rounded-lg text-xs font-extrabold uppercase tracking-wider transition-colors disabled:opacity-50 ${theme.emeraldBtn}`}
             >
               <ArrowLeftRight className="h-4 w-4" />
               <span>
@@ -352,55 +352,60 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
 
       {/* Right Column: Progress & Transfer Table */}
       <div className="lg:col-span-7">
-        <section className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${theme.cardBg} ${theme.cardBorder}`}>
-          <p className="text-xs sm:text-sm font-medium text-slate-300">
-            {bank.loggedIn && flatRun.statusText === 'Bank belum login.'
-              ? `Bank "${bank.username}" siap (Saldo: ${bank.balance}).`
-              : flatRun.statusText}
-          </p>
+        <section className={`rounded-xl border p-3.5 sm:p-4 space-y-3 ${theme.cardBg} ${theme.cardBorder}`}>
+          <div className="space-y-2">
+            <p className={`text-xs sm:text-sm font-medium ${theme.textPrimary}`}>
+              {bank.loggedIn && flatRun.statusText === 'Bank belum login.'
+                ? `Bank "${bank.username}" siap (Saldo: ${bank.balance}).`
+                : flatRun.statusText}
+            </p>
 
-          {/* Emerald Progress Bar */}
-          <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800/80">
-            <div
-              className="h-full rounded-full bg-emerald-400 transition-all duration-300"
-              style={{ width: `${progressPct}%` }}
-            />
-          </div>
+            {/* Progress Bar */}
+            <div className={`h-2 w-full overflow-hidden rounded-full ${theme.inputBg}`}>
+              <div
+                className="h-full rounded-full bg-emerald-400 transition-all duration-300"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
 
-          {/* Summary Stat Boxes */}
-          <div className="flex flex-wrap items-center gap-2.5 font-mono text-xs tabular-nums">
-            <div className={`rounded-xl border px-3.5 py-2 ${theme.inputBg} ${theme.cardBorder}`}>
-              Progress{' '}
-              <span className="font-bold">
-                {flatRun.processedCount}/{flatRun.totalCount || displayRows.length}
+            {/* Clean Unboxed Metric Strip */}
+            <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs tabular-nums ${theme.textMuted}`}>
+              <span>
+                Progress{' '}
+                <strong className={theme.textPrimary}>
+                  {flatRun.processedCount}/{flatRun.totalCount || displayRows.length}
+                </strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Kirim <strong className={theme.textPrimary}>{flatRun.sentCount}</strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Berhasil <strong className="text-emerald-400">{flatRun.successCount}</strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Gagal <strong className="text-rose-400">{flatRun.failCount}</strong>
               </span>
             </div>
-            <div className={`rounded-xl border px-3.5 py-2 ${theme.inputBg} ${theme.cardBorder}`}>
-              Total kirim <span className="font-bold">{flatRun.sentCount}</span>
-            </div>
-            <div className={`rounded-xl border px-3.5 py-2 ${theme.inputBg} ${theme.cardBorder}`}>
-              Berhasil <span className="font-bold text-emerald-400">{flatRun.successCount}</span>
-            </div>
-            <div className={`rounded-xl border px-3.5 py-2 ${theme.inputBg} ${theme.cardBorder}`}>
-              Gagal <span className="font-bold text-rose-400">{flatRun.failCount}</span>
-            </div>
           </div>
 
-          {/* 10-Row Troop Transfer Table */}
-          <div className={`overflow-x-auto rounded-xl border ${theme.inputBg} ${theme.cardBorder}`}>
+          {/* Troop Transfer Table */}
+          <div className={`overflow-x-auto rounded-lg border ${theme.inputBg} ${theme.cardBorder}`}>
             <table className="w-full text-left text-xs sm:text-sm">
-              <thead className={`border-b border-white/10 text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+              <thead className={`border-b text-[10px] font-bold uppercase tracking-wider ${theme.cardBorder} ${theme.textMuted}`}>
                 <tr>
-                  <th className="px-3.5 py-3">WS</th>
-                  <th className="px-3.5 py-3">USERNAME</th>
-                  <th className="px-3.5 py-3 text-right">SALDO AWAL</th>
-                  <th className="px-3.5 py-3 text-right">TARGET</th>
+                  <th className="px-3 py-2.5">WS</th>
+                  <th className="px-3 py-2.5">USERNAME</th>
+                  <th className="px-3 py-2.5 text-right">SALDO AWAL</th>
+                  <th className="px-3 py-2.5 text-right">TARGET</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/5 font-mono tabular-nums">
+              <tbody className={`divide-y font-mono tabular-nums ${theme.cardBorder}`}>
                 {displayRows.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="px-3.5 py-6 text-center font-sans text-xs text-slate-500">
+                    <td colSpan={4} className={`px-3 py-6 text-center font-sans text-xs ${theme.textMuted}`}>
                       Daftar username kosong. Login bank atau jalankan FLAT.
                     </td>
                   </tr>
@@ -417,16 +422,16 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
                               ? 'bg-emerald-400'
                               : row.phase === 'error'
                                 ? 'bg-rose-500'
-                                : 'bg-slate-600';
+                                : 'bg-slate-500';
                     return (
-                      <tr key={`${row.slotIndex}-${row.username}`} className="hover:bg-white/[0.02]">
-                        <td className="px-3.5 py-3">
+                      <tr key={`${row.slotIndex}-${row.username}`}>
+                        <td className="px-3 py-2.5">
                           <div className="flex items-center gap-2">
-                            <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${dotCls}`} />
+                            <span className={`h-2 w-2 shrink-0 rounded-full ${dotCls}`} />
                             <span>{row.slotIndex}</span>
                           </div>
                         </td>
-                        <td className="px-3.5 py-3 text-slate-200">
+                        <td className={`px-3 py-2.5 ${theme.textPrimary}`}>
                           <div>{row.username}</div>
                           {row.message && (
                             <div
@@ -435,17 +440,17 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
                                   ? 'text-rose-400'
                                   : row.status === 'success'
                                     ? 'text-emerald-400'
-                                    : 'text-slate-400'
+                                    : theme.textMuted
                               }`}
                             >
                               {row.message}
                             </div>
                           )}
                         </td>
-                        <td className="px-3.5 py-3 text-right font-semibold text-slate-200">
+                        <td className={`px-3 py-2.5 text-right font-semibold ${theme.textPrimary}`}>
                           {row.startBalance}
                         </td>
-                        <td className="px-3.5 py-3 text-right font-bold text-emerald-400">
+                        <td className="px-3 py-2.5 text-right font-bold text-emerald-400">
                           {row.targetBalance}
                         </td>
                       </tr>

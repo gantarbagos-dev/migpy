@@ -106,7 +106,7 @@ export interface ProtocolLogEntry {
 }
 
 export type TargetOrder = 'ascending' | 'descending' | 'random';
-export type KickMethod = 'loop-tail' | 'rotary';
+export type KickMethod = 'paralel' | 'rotary';
 
 export interface VoteKickConfig {
   roomId: string;
@@ -118,8 +118,6 @@ export interface VoteKickConfig {
   loopCount: number;
   targetOrder: TargetOrder;
   kickMethod: KickMethod;
-  socketDelayApply: number;
-  targetDelayApply: number;
   targets: string[];
   whitelist: string[];
 }
@@ -179,6 +177,55 @@ export interface FloodRunState {
   startedAt: string | null;
 }
 
+export interface VoteTimerState {
+  runSeq: number;
+  awaitingReset: boolean;
+  running: boolean;
+  initialMs: number;
+  remainingMs: number;
+  detectedLagMs: number;
+  serverDeadlineMs: number | null;
+  updatedAtServerMs: number;
+  source: 'manual' | 'server_vote' | 'reset';
+  triggeredKickAll: boolean;
+  detectedRoomId: string | null;
+  detectedTarget: string | null;
+  lastEventText: string | null;
+}
+
+export interface GuardConfig {
+  roomId: string;
+  autoRejoin: boolean;
+  autoKickIntruder: boolean;
+  counterVote: boolean;
+  scanIntervalMs: number;
+  rejoinDelayMs: number;
+  kickMethod: KickMethod;
+  delaySocketMs: number;
+  loopCount: number;
+  whitelist: string[];
+}
+
+export interface GuardEventEntry {
+  id: string;
+  timestamp: string;
+  kind: 'info' | 'rejoin' | 'kick' | 'alert';
+  message: string;
+}
+
+export interface GuardRunState {
+  running: boolean;
+  roomId: string;
+  startedAt: string | null;
+  scansCount: number;
+  intrudersDetected: number;
+  kicksSent: number;
+  rejoinsCount: number;
+  lastIntruders: string[];
+  statusText: string;
+  events: GuardEventEntry[];
+}
+
 export interface MigPyEngineSnapshot {
   engineInstanceId: string;
   snapshotSeq: number;
@@ -189,9 +236,12 @@ export interface MigPyEngineSnapshot {
   roomEvents: RoomTextEvent[];
   voteKickConfig: VoteKickConfig;
   voteKickRun: VoteKickRunState;
+  voteTimer: VoteTimerState;
   kickedTargets: string[];
   bank: BankAccountState;
   flatRun: FlatRunState;
   floodRun: FloodRunState;
+  guardConfig: GuardConfig;
+  guardRun: GuardRunState;
   logs: ProtocolLogEntry[];
 }

@@ -6,7 +6,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import WebSocket, { WebSocketServer } from 'ws';
 import { MigPyEngine } from './src/engine/migPyEngine.ts';
-import type { FloodMode, MigPyEndpointConfig, VoteKickConfig } from './src/types.ts';
+import type { FloodMode, GuardConfig, MigPyEndpointConfig, VoteKickConfig } from './src/types.ts';
 
 interface ClientSession {
   id: string;
@@ -343,7 +343,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/rooms/message', (req: AuthenticatedRequest, res) => {
+  app.post('/api/rooms/message', async (req: AuthenticatedRequest, res) => {
     try {
       const engine = getReqEngine(req);
       const { accountId, roomId, content } = (req.body ?? {}) as {
@@ -352,11 +352,17 @@ async function startServer(): Promise<void> {
         content?: string;
       };
       if (!accountId) throw new Error('Pilih akun pengirim.');
-      const result = engine.sendRoomMessage({
-        accountId,
-        roomId: roomId ?? '',
-        content: content ?? '',
-      });
+      const result =
+        accountId === 'ALL'
+          ? await engine.sendRoomMessageAll({
+              roomId: roomId ?? '',
+              content: content ?? '',
+            })
+          : engine.sendRoomMessage({
+              accountId,
+              roomId: roomId ?? '',
+              content: content ?? '',
+            });
       res.json({ ok: true, ...result, snapshot: engine.getSnapshot() });
     } catch (err) {
       res.status(400).json({ ok: false, error: (err as Error).message });
@@ -419,6 +425,12 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, snapshot: engine.getSnapshot() });
   });
 
+  app.post('/api/votekick/timer/reset', (req: AuthenticatedRequest, res) => {
+    const engine = getReqEngine(req);
+    const voteTimer = engine.resetServerVoteTimer();
+    res.json({ ok: true, voteTimer, snapshot: engine.getSnapshot() });
+  });
+
   app.post('/api/votekick/kicked/clear', (req: AuthenticatedRequest, res) => {
     const engine = getReqEngine(req);
     const { username } = (req.body ?? {}) as { username?: string };
@@ -476,6 +488,38 @@ async function startServer(): Promise<void> {
     const engine = getReqEngine(req);
     const floodRun = engine.stopFlood();
     res.json({ ok: true, floodRun, snapshot: engine.getSnapshot() });
+  });
+
+  app.post('/api/guard/config', (req: AuthenticatedRequest, res) => {
+    try {
+      const engine = getReqEngine(req);
+      const guardConfig = engine.updateGuardConfig((req.body ?? {}) as Partial<GuardConfig>);
+      res.json({ ok: true, guardConfig, snapshot: engine.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/guard/start', async (req: AuthenticatedRequest, res) => {
+    try {
+      const engine = getReqEngine(req);
+      const guardRun = await engine.startGuard((req.body ?? {}) as Partial<GuardConfig>);
+      res.json({ ok: true, guardRun, snapshot: engine.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/guard/stop', (req: AuthenticatedRequest, res) => {
+    const engine = getReqEngine(req);
+    const guardRun = engine.stopGuard();
+    res.json({ ok: true, guardRun, snapshot: engine.getSnapshot() });
+  });
+
+  app.post('/api/guard/events/clear', (req: AuthenticatedRequest, res) => {
+    const engine = getReqEngine(req);
+    const guardRun = engine.clearGuardEvents();
+    res.json({ ok: true, guardRun, snapshot: engine.getSnapshot() });
   });
 
   app.post('/api/bank/login', async (req: AuthenticatedRequest, res) => {
@@ -706,7 +750,7 @@ async function startServer(): Promise<void> {
       }
       if (now - session.lastActivityAt >= IDLE_SESSION_TTL_MS) {
         const snap = session.engine.getSnapshot();
-        if (!snap.voteKickRun.running && !snap.flatRun.running && !snap.floodRun.running) {
+        if (!snap.voteKickRun.running && !snap.flatRun.running && !snap.floodRun.running && !snap.guardRun.running) {
           void destroySession(session.id);
         }
       }

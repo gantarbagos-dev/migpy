@@ -49,12 +49,21 @@ export const AnalysModal: React.FC<AnalysModalProps> = ({
     const content = chatMsg.trim();
     if (!content) return;
     try {
-      await apiRequest('/api/rooms/message', 'POST', {
-        accountId: senderId,
-        roomId: roomId.trim(),
-        content,
-      });
+      const res = await apiRequest<{ sentCount?: number; totalReady?: number }>(
+        '/api/rooms/message',
+        'POST',
+        {
+          accountId: senderId,
+          roomId: roomId.trim(),
+          content,
+        }
+      );
       setChatMsg('');
+      if (senderId === 'ALL') {
+        const sent = res.sentCount ?? readyAccounts.length;
+        const total = res.totalReady ?? readyAccounts.length;
+        onNotify('success', `Pesan terkirim dari ${sent}/${total} socket.`);
+      }
     } catch (err) {
       onNotify('error', (err as Error).message);
     }
@@ -62,16 +71,16 @@ export const AnalysModal: React.FC<AnalysModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-5 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-5"
       role="dialog"
       aria-modal="true"
       aria-label="Analisa Duel, Chat & Log Protokol"
     >
       <div
-        className={`flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border shadow-2xl ${theme.cardBg} ${theme.cardBorder}`}
+        className={`flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border shadow-lg ${theme.cardBg} ${theme.cardBorder}`}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3.5 sm:px-5">
+        <div className={`flex items-center justify-between gap-3 border-b px-4 py-3 ${theme.cardBorder}`}>
           <div className="flex items-center gap-2 overflow-x-auto">
             <button
               type="button"

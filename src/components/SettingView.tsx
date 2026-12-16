@@ -414,7 +414,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
       {/* Left Column: Compact Theme + Lock Bar, Generator & SaveLoad */}
       <div className="space-y-3 lg:col-span-5">
         {/* Merged Compact Card: Theme UI & Kelola Lock Menu */}
-        <section className={`rounded-2xl border p-3 sm:p-3.5 ${theme.cardBg} ${theme.cardBorder}`}>
+        <section className={`rounded-xl border p-3 ${theme.cardBg} ${theme.cardBorder}`}>
           <div className="grid grid-cols-[1fr_auto] items-center gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <Palette className="h-4 w-4 shrink-0 text-rose-400" />
@@ -422,7 +422,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
                 aria-label="Pilih tema UI"
                 value={themeId}
                 onChange={(e) => onChangeTheme(e.target.value as UiThemeId)}
-                className={`h-9 w-full min-w-0 rounded-xl border px-2.5 text-xs sm:text-sm font-medium outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-9 w-full min-w-0 rounded-lg border px-2.5 text-xs sm:text-sm font-medium outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               >
                 {Object.values(UI_THEMES).map((t) => (
                   <option key={t.id} value={t.id}>
@@ -435,7 +435,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
               type="button"
               onClick={() => setMenuOpen(true)}
               title="Kelola Lock Username, Device & Endpoint"
-              className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-[11px] font-extrabold uppercase tracking-wider whitespace-nowrap shrink-0 transition-transform active:scale-[0.98] ${theme.limeBtn}`}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-[11px] font-bold uppercase tracking-wider whitespace-nowrap shrink-0 transition-colors ${theme.limeBtn}`}
             >
               <Shield className="h-3.5 w-3.5" />
               <span>MENU LOCK</span>
@@ -444,7 +444,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
         </section>
 
         {/* Compact Card: Troop Generator & Password All */}
-        <section className={`rounded-2xl border p-3 sm:p-3.5 space-y-2.5 ${theme.cardBg} ${theme.cardBorder}`}>
+        <section className={`rounded-xl border p-3 space-y-2.5 ${theme.cardBg} ${theme.cardBorder}`}>
           <div className="grid grid-cols-2 gap-2">
             <label className="block space-y-1">
               <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
@@ -533,7 +533,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
         </section>
 
         {/* Compact Card: SAVELOAD */}
-        <section className={`rounded-2xl border p-3 sm:p-3.5 space-y-2 ${theme.cardBg} ${theme.cardBorder}`}>
+        <section className={`rounded-xl border p-3 space-y-2 ${theme.cardBg} ${theme.cardBorder}`}>
           <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
             SAVELOAD
           </span>
@@ -642,11 +642,11 @@ export const SettingView: React.FC<SettingViewProps> = ({
         </section>
       </div>
 
-      {/* Right Column: Compact 10-Slot Account Table + Live Ping/WS Readout + LOGIN ALL / LOGOUT ALL */}
+      {/* Right Column: Compact Account Table + Live Ping/WS Readout + LOGIN ALL / LOGOUT ALL */}
       <div className="space-y-3 lg:col-span-7">
-        <section className={`rounded-2xl border overflow-hidden ${theme.cardBg} ${theme.cardBorder}`}>
+        <section className={`rounded-xl border overflow-hidden ${theme.cardBg} ${theme.cardBorder}`}>
           {/* Table Header (No PING button; live WS & Ping readout beside indicator) */}
-          <div className={`grid grid-cols-[1.2fr_1fr_auto_auto] items-center gap-2 border-b px-3 py-2.5 sm:px-4 ${theme.cardBorder}`}>
+          <div className={`grid grid-cols-[1.2fr_1fr_auto_auto] items-center gap-2 border-b px-3 py-2 sm:px-4 ${theme.cardBorder}`}>
             <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
               USERNAME
             </span>
@@ -657,7 +657,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
               SALDO
             </span>
             <div
-              className="flex min-w-[74px] items-center justify-end gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider tabular-nums"
+              className="flex min-w-[70px] items-center justify-end gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider tabular-nums"
               title={
                 bridgeConnected
                   ? `WebSocket Bridge aktif (${readyAccounts.length}/${accounts.length} socket ready)`
@@ -675,8 +675,8 @@ export const SettingView: React.FC<SettingViewProps> = ({
             </div>
           </div>
 
-          {/* 10 Compact Rows */}
-          <div className="divide-y divide-white/5 px-3 py-1 sm:px-4">
+          {/* Account Rows */}
+          <div className={`divide-y ${theme.cardBorder} px-3 py-1 sm:px-4`}>
             {slots.map((slot) => {
               const liveAcc = findAccountForSlot(slot);
               const phase = liveAcc?.phase ?? 'disconnected';
@@ -688,12 +688,12 @@ export const SettingView: React.FC<SettingViewProps> = ({
 
               const dotColor =
                 phase === 'ready'
-                  ? 'bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.75)]'
+                  ? 'bg-emerald-400'
                   : phase === 'error'
                     ? 'bg-rose-500'
                     : phase === 'disconnected'
-                      ? 'bg-slate-600'
-                      : 'bg-amber-400 animate-pulse';
+                      ? 'bg-slate-500'
+                      : 'bg-amber-400';
 
               const pingText =
                 phase === 'ready'
@@ -787,7 +787,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
         </section>
 
         {/* Compact LOGIN ALL / LOGOUT ALL */}
-        <section className={`rounded-2xl border p-2.5 sm:p-3 ${theme.cardBg} ${theme.cardBorder}`}>
+        <section className={`rounded-xl border p-2.5 ${theme.cardBg} ${theme.cardBorder}`}>
           <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"

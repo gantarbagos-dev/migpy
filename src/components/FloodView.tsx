@@ -337,26 +337,27 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
   return (
     <div className="mx-auto max-w-4xl space-y-3">
       {/* Delays & Flood Controls */}
-      <section className={`rounded-2xl border p-3.5 sm:p-4 space-y-3 ${theme.cardBg} ${theme.cardBorder}`}>
+      <section className={`rounded-xl border p-3.5 sm:p-4 space-y-3 ${theme.cardBg} ${theme.cardBorder}`}>
         <div
-          className={`flex flex-wrap h-auto min-h-10 items-center justify-between gap-3 rounded-xl border px-3 py-2 text-xs font-mono ${theme.inputBg} ${theme.inputBorder}`}
+          className={`flex flex-wrap items-center justify-between gap-2 border-b pb-2.5 text-xs font-mono ${theme.cardBorder}`}
         >
           <span className={theme.textMuted}>
-            Room:{' '}
-            <strong className={theme.textPrimary}>{roomInput.trim() || '-'}</strong>
+            Room <strong className={theme.textPrimary}>{roomInput.trim() || '-'}</strong>
           </span>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <span className={theme.textMuted}>
-              Socket:{' '}
+              Socket{' '}
               <strong className={readyCount > 0 ? 'text-emerald-400' : theme.textPrimary}>
                 {readyCount}/{totalAccounts}
               </strong>
             </span>
+            <span aria-hidden="true" className={theme.textMuted}>·</span>
             <span className={theme.textMuted}>
-              Teks: <strong className={theme.textPrimary}>{filledCount}/{messages.length}</strong>
+              Teks <strong className={theme.textPrimary}>{filledCount}/{messages.length}</strong>
             </span>
+            <span aria-hidden="true" className={theme.textMuted}>·</span>
             <span className={theme.textMuted}>
-              Terkirim: <strong className="text-[#D6F943]">{floodRun.sentCount}</strong>
+              Terkirim <strong className="text-[#D6F943]">{floodRun.sentCount}</strong>
             </span>
           </div>
         </div>
@@ -364,8 +365,8 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
         {/* DELAY FLOOD / DELAY ROLLFLOOD / DELAY FASTROLL */}
         <div className="grid grid-cols-3 gap-2">
           <label className="block space-y-1">
-            <span className={`block text-[10px] sm:text-[11px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
-              DELAY FLOOD (MS)
+            <span className={`block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
+              DELAY FLOOD
             </span>
             <input
               type="number"
@@ -373,13 +374,13 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
               value={delayFlood}
               onChange={(e) => setDelayFlood(e.target.value)}
               placeholder="250"
-              className={`h-10 w-full rounded-xl border px-3 text-sm font-mono tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+              className={`h-10 w-full rounded-lg border px-3 text-sm font-mono tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
             />
           </label>
 
           <label className="block space-y-1">
-            <span className={`block text-[10px] sm:text-[11px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
-              DELAY ROLLFLOOD (MS)
+            <span className={`block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
+              DELAY ROLLFLOOD
             </span>
             <input
               type="number"
@@ -387,13 +388,13 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
               value={delayRollflood}
               onChange={(e) => setDelayRollflood(e.target.value)}
               placeholder="250"
-              className={`h-10 w-full rounded-xl border px-3 text-sm font-mono tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+              className={`h-10 w-full rounded-lg border px-3 text-sm font-mono tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
             />
           </label>
 
           <label className="block space-y-1">
-            <span className={`block text-[10px] sm:text-[11px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
-              DELAY FASTROLL (MS)
+            <span className={`block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
+              DELAY FASTROLL
             </span>
             <input
               type="number"
@@ -401,7 +402,7 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
               value={delayFastroll}
               onChange={(e) => setDelayFastroll(e.target.value)}
               placeholder="150"
-              className={`h-10 w-full rounded-xl border px-3 text-sm font-mono tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+              className={`h-10 w-full rounded-lg border px-3 text-sm font-mono tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
             />
           </label>
         </div>
@@ -412,7 +413,7 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
             type="button"
             disabled={floodRun.running || busyAction !== null}
             onClick={() => void handleStartFlood('flood')}
-            className={`flex h-10 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap transition-all disabled:opacity-45 ${
+            className={`flex h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors disabled:opacity-45 ${
               theme.limeBtn
             } ${floodRun.running && floodRun.mode === 'flood' ? 'ring-2 ring-white/40 opacity-100!' : ''}`}
           >
@@ -424,7 +425,7 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
             type="button"
             disabled={floodRun.running || busyAction !== null}
             onClick={() => void handleStartFlood('rollflood')}
-            className={`flex h-10 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap transition-all disabled:opacity-45 ${
+            className={`flex h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors disabled:opacity-45 ${
               theme.emeraldBtn
             } ${floodRun.running && floodRun.mode === 'rollflood' ? 'ring-2 ring-white/40 opacity-100!' : ''}`}
           >
@@ -438,7 +439,7 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
             type="button"
             disabled={floodRun.running || busyAction !== null}
             onClick={() => void handleStartFlood('fastroll')}
-            className={`flex h-10 items-center justify-center gap-1.5 rounded-xl bg-amber-400 px-3 text-xs font-extrabold uppercase tracking-wider text-slate-950 whitespace-nowrap hover:bg-amber-300 transition-all disabled:opacity-45 ${
+            className={`flex h-10 items-center justify-center gap-1.5 rounded-lg bg-amber-400 px-3 text-xs font-extrabold uppercase tracking-wider text-slate-950 whitespace-nowrap hover:bg-amber-300 transition-colors disabled:opacity-45 ${
               floodRun.running && floodRun.mode === 'fastroll' ? 'ring-2 ring-white/40 opacity-100!' : ''
             }`}
           >
@@ -452,7 +453,7 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
             type="button"
             disabled={!floodRun.running || busyAction === 'stop'}
             onClick={() => void handleStopFlood()}
-            className={`flex h-10 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap transition-all disabled:opacity-45 ${theme.coralBtn}`}
+            className={`flex h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors disabled:opacity-45 ${theme.coralBtn}`}
           >
             <Square className="h-3.5 w-3.5 shrink-0" />
             <span>STOP</span>
@@ -465,9 +466,9 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
       </section>
 
       {/* 5+ Dynamic Message Textboxes */}
-      <section className={`rounded-2xl border p-3.5 sm:p-4 space-y-2.5 ${theme.cardBg} ${theme.cardBorder}`}>
+      <section className={`rounded-xl border p-3.5 sm:p-4 space-y-2.5 ${theme.cardBg} ${theme.cardBorder}`}>
         <div className="flex items-center justify-between gap-2">
-          <span className={`text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+          <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
             TEXTBOX FLOOD ({messages.length})
           </span>
           <button
@@ -485,7 +486,7 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
           {messages.map((value, idx) => (
             <div key={idx} className="flex items-center gap-2">
               <span
-                className={`flex h-10 w-8 shrink-0 items-center justify-center rounded-xl border text-xs font-mono font-bold tabular-nums ${theme.inputBg} ${theme.inputBorder} ${theme.textMuted}`}
+                className={`w-5 shrink-0 text-right text-xs font-mono font-semibold tabular-nums ${theme.textMuted}`}
               >
                 {idx + 1}
               </span>
@@ -494,7 +495,7 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
                 value={value}
                 onChange={(e) => handleUpdateMessage(idx, e.target.value)}
                 placeholder={`Pesan ${idx + 1}`}
-                className={`h-10 flex-1 rounded-xl border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-10 flex-1 rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
               {idx >= INITIAL_TEXTBOX_COUNT && (
                 <button
@@ -502,7 +503,7 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
                   onClick={() => handleRemoveTextbox(idx)}
                   aria-label={`Hapus textbox ${idx + 1}`}
                   title="Hapus textbox"
-                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors hover:text-rose-400 ${theme.inputBg} ${theme.inputBorder} ${theme.textMuted}`}
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition-colors hover:text-rose-400 ${theme.inputBg} ${theme.inputBorder} ${theme.textMuted}`}
                 >
                   <Trash2 className="h-4 w-4" />
                 </button>
@@ -513,8 +514,8 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
       </section>
 
       {/* SAVELOAD Flood Settings */}
-      <section className={`rounded-2xl border p-3.5 sm:p-4 space-y-2.5 ${theme.cardBg} ${theme.cardBorder}`}>
-        <span className={`block text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+      <section className={`rounded-xl border p-3.5 sm:p-4 space-y-2.5 ${theme.cardBg} ${theme.cardBorder}`}>
+        <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
           SAVELOAD FLOOD
         </span>
         <div className="flex flex-wrap items-center gap-2">

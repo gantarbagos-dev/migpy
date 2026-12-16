@@ -87,15 +87,15 @@ export const MenuModal: React.FC<MenuModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Kelola Lock Username, Device & Endpoint"
     >
       <div
-        className={`w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border p-5 shadow-2xl ${theme.cardBg} ${theme.cardBorder}`}
+        className={`w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-xl border p-4 sm:p-5 shadow-lg ${theme.cardBg} ${theme.cardBorder}`}
       >
-        <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-3.5">
+        <div className={`flex items-center justify-between gap-3 border-b pb-3 ${theme.cardBorder}`}>
           <div className="flex items-center gap-2.5">
             <Shield className="h-5 w-5 text-[#D6F943]" />
             <h2 className="font-display text-base font-bold">

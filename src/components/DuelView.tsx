@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownUp,
   ArrowLeft,
@@ -6,6 +6,7 @@ import {
   ArrowUpDown,
   BarChart2,
   Check,
+  Clock,
   Crosshair,
   FolderOpen,
   List,
@@ -15,7 +16,6 @@ import {
   Send,
   Shuffle,
   Square,
-  Timer,
   Trash2,
   Users,
   Zap,
@@ -27,6 +27,7 @@ import type {
   TargetOrder,
   VoteKickConfig,
   VoteKickRunState,
+  VoteTimerState,
 } from '../types';
 import type { UiThemeTokens } from '../lib/themes';
 import { apiRequest } from '../lib/api';
@@ -39,6 +40,8 @@ interface DuelViewProps {
   rooms: Record<string, RoomDetails>;
   voteKickConfig: VoteKickConfig;
   voteKickRun: VoteKickRunState;
+  voteTimer: VoteTimerState;
+  serverTimeMs: number;
   kickedTargets: string[];
   roomInput: string;
   onChangeRoomInput: (next: string) => void;
@@ -79,22 +82,22 @@ function normalizeDuelConfigPatch(raw: Record<string, unknown>): Partial<VoteKic
     'delayTargetMs',
     'delayMs',
     'loopCount',
-    'socketDelayApply',
-    'targetDelayApply',
   ] as const;
   for (const key of numFields) {
     const val = raw[key];
     const parsed = typeof val === 'number' ? val : typeof val === 'string' ? Number(val.trim()) : NaN;
     if (Number.isFinite(parsed)) {
-      const min = key === 'loopCount' || key === 'socketDelayApply' || key === 'targetDelayApply' || key === 'kickLimitPerSec' ? 1 : 0;
+      const min = key === 'loopCount' || key === 'kickLimitPerSec' ? 1 : 0;
       out[key] = Math.max(min, Math.floor(parsed));
     }
   }
   if (raw.targetOrder === 'ascending' || raw.targetOrder === 'descending' || raw.targetOrder === 'random') {
     out.targetOrder = raw.targetOrder;
   }
-  if (raw.kickMethod === 'loop-tail' || raw.kickMethod === 'rotary') {
-    out.kickMethod = raw.kickMethod;
+  if (raw.kickMethod === 'rotary') {
+    out.kickMethod = 'rotary';
+  } else if (raw.kickMethod === 'paralel' || raw.kickMethod === 'parallel' || raw.kickMethod === 'loop-tail') {
+    out.kickMethod = 'paralel';
   }
   if (Array.isArray(raw.targets)) {
     out.targets = raw.targets.map((x) => String(x).trim()).filter(Boolean);
@@ -169,12 +172,151 @@ function clampNumericField(key: NumericFieldKey, raw: string, fallback: number):
   return Math.max(NUMERIC_MIN[key], Math.floor(parsed));
 }
 
+interface ServerCountdownRowProps {
+  theme: UiThemeTokens;
+  voteTimer: VoteTimerState;
+  serverTimeMs: number;
+  timerKickAllMs: number;
+  onResetTimer: () => void;
+}
+
+const ServerCountdownRow: React.FC<ServerCountdownRowProps> = memo(
+  ({
+    theme,
+    voteTimer,
+    serverTimeMs,
+    timerKickAllMs,
+    onResetTimer,
+  }) => {
+    const inputRef = useRef<HTMLInputElement | null>(null);
+    const latestServerTimeMsRef = useRef<number>(serverTimeMs);
+    latestServerTimeMsRef.current = serverTimeMs;
+    const latestVoteTimerRef = useRef<VoteTimerState>(voteTimer);
+    latestVoteTimerRef.current = voteTimer;
+
+    useEffect(() => {
+      const vt = latestVoteTimerRef.current;
+      if (!vt.running) {
+        const displayVal = String(vt.awaitingReset ? 0 : vt.remainingMs);
+        if (inputRef.current) {
+          inputRef.current.value = displayVal;
+        }
+        return;
+      }
+
+      // Anchor once per server runSeq using monotonic performance.now() so WS/network jitter never affects the countdown
+      const initialSpanMs =
+        vt.serverDeadlineMs !== null
+          ? Math.max(0, vt.serverDeadlineMs - latestServerTimeMsRef.current)
+          : Math.max(0, vt.remainingMs);
+      const localDeadlinePerf = performance.now() + initialSpanMs;
+
+      let rafId = 0;
+      let stopped = false;
+
+      const updateDom = () => {
+        if (stopped) return;
+        const remaining = Math.max(0, Math.round(localDeadlinePerf - performance.now()));
+        if (inputRef.current) {
+          const nextStr = String(remaining);
+          if (inputRef.current.value !== nextStr) {
+            inputRef.current.value = nextStr;
+          }
+        }
+        if (remaining > 0) {
+          rafId = requestAnimationFrame(updateDom);
+        }
+      };
+
+      updateDom();
+      const backupInterval = setInterval(updateDom, 100);
+      return () => {
+        stopped = true;
+        if (rafId) cancelAnimationFrame(rafId);
+        clearInterval(backupInterval);
+      };
+    }, [voteTimer.runSeq, voteTimer.running, voteTimer.awaitingReset]);
+
+    const lockedAtZero = voteTimer.awaitingReset && !voteTimer.running;
+
+    return (
+      <div className="space-y-1.5 pt-0.5">
+        <div className="flex items-center gap-2">
+          <div
+            aria-hidden="true"
+            className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border ${theme.inputBg} ${theme.inputBorder}`}
+          >
+            <Clock className="h-4 w-4 text-sky-400" />
+          </div>
+          <input
+            ref={inputRef}
+            type="text"
+            inputMode="numeric"
+            readOnly
+            aria-label="Timer milidetik"
+            defaultValue={String(lockedAtZero ? 0 : voteTimer.remainingMs)}
+            className={`h-10 min-w-0 flex-1 rounded-lg border px-3 text-center font-mono text-sm font-bold tabular-nums outline-none ${theme.inputBg} ${theme.inputBorder}`}
+          />
+          <button
+            type="button"
+            aria-label="Reset timer ke 60000"
+            title="Reset Timer ke 60000"
+            onClick={() => {
+              if (inputRef.current) {
+                inputRef.current.value = '60000';
+              }
+              onResetTimer();
+            }}
+            className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${
+              lockedAtZero ? theme.limeBtn : theme.darkBtn
+            }`}
+          >
+            <RotateCcw className="h-4 w-4" />
+          </button>
+        </div>
+        {(voteTimer.running ||
+          voteTimer.awaitingReset ||
+          voteTimer.source === 'server_vote' ||
+          voteTimer.triggeredKickAll) && (
+          <div className={`flex flex-wrap items-center justify-between gap-2 px-0.5 font-mono text-[10px] tabular-nums ${theme.textMuted}`}>
+            <span>
+              {lockedAtZero
+                ? 'Selesai di 0 · Tekan Reset'
+                : voteTimer.source === 'server_vote'
+                  ? `Server Vote${voteTimer.detectedTarget ? ` (${voteTimer.detectedTarget})` : ''} · Jeda -${voteTimer.detectedLagMs}ms`
+                  : 'Timer Server'}
+            </span>
+            <span className={voteTimer.triggeredKickAll ? 'font-bold text-emerald-400' : 'text-sky-400'}>
+              {voteTimer.triggeredKickAll
+                ? `KickAll Terpicu (<= ${timerKickAllMs}ms)`
+                : `Auto KickAll <= ${timerKickAllMs}ms`}
+            </span>
+          </div>
+        )}
+      </div>
+    );
+  },
+  (prev, next) =>
+    prev.theme === next.theme &&
+    prev.timerKickAllMs === next.timerKickAllMs &&
+    prev.voteTimer.runSeq === next.voteTimer.runSeq &&
+    prev.voteTimer.running === next.voteTimer.running &&
+    prev.voteTimer.awaitingReset === next.voteTimer.awaitingReset &&
+    prev.voteTimer.triggeredKickAll === next.voteTimer.triggeredKickAll &&
+    prev.voteTimer.source === next.voteTimer.source &&
+    prev.voteTimer.detectedLagMs === next.voteTimer.detectedLagMs &&
+    prev.voteTimer.detectedTarget === next.voteTimer.detectedTarget &&
+    (prev.voteTimer.running || prev.voteTimer.remainingMs === next.voteTimer.remainingMs)
+);
+
 export const DuelView: React.FC<DuelViewProps> = memo(({
   theme,
   accounts,
   rooms,
   voteKickConfig,
   voteKickRun,
+  voteTimer,
+  serverTimeMs,
   kickedTargets,
   roomInput,
   onChangeRoomInput,
@@ -188,10 +330,6 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     delayTargetMs: String(voteKickConfig.delayTargetMs),
     loopCount: String(voteKickConfig.loopCount),
   });
-  const [countdownMs, setCountdownMs] = useState<number>(60000);
-  const [timerDraft, setTimerDraft] = useState<string>('60000');
-  const [timerFocused, setTimerFocused] = useState<boolean>(false);
-  const [timerRunning, setTimerRunning] = useState<boolean>(false);
   const [quickMsg, setQuickMsg] = useState<string>('');
   const [presetName, setPresetName] = useState<string>('kickset1');
   const [presetFormat, setPresetFormat] = useState<'JSON' | 'TXT'>('JSON');
@@ -201,10 +339,12 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const focusedFieldRef = useRef<NumericFieldKey | null>(null);
-  const timerFocusedRef = useRef<boolean>(false);
-  timerFocusedRef.current = timerFocused;
   const dirtyFieldsRef = useRef<Set<NumericFieldKey>>(new Set());
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const timerResetHandlerRef = useRef<() => void>(() => {});
+  const stableResetTimer = useCallback(() => {
+    timerResetHandlerRef.current();
+  }, []);
 
   useEffect(() => {
     setLocalCfg((prev) => {
@@ -237,8 +377,6 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         prev.loopCount === next.loopCount &&
         prev.targetOrder === next.targetOrder &&
         prev.kickMethod === next.kickMethod &&
-        prev.socketDelayApply === next.socketDelayApply &&
-        prev.targetDelayApply === next.targetDelayApply &&
         prev.targets.length === next.targets.length &&
         prev.targets.every((t, i) => t === next.targets[i]) &&
         prev.whitelist.length === next.whitelist.length &&
@@ -263,23 +401,6 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       return changed ? updated : prev;
     });
   }, [voteKickConfig]);
-
-  useEffect(() => {
-    if (!timerRunning) return;
-    const deadline = performance.now() + countdownMs;
-    const id = setInterval(() => {
-      const remaining = Math.max(0, Math.round(deadline - performance.now()));
-      setCountdownMs(remaining);
-      if (remaining === 0) {
-        setTimerRunning(false);
-      }
-      if (!timerFocusedRef.current) {
-        setTimerDraft(String(remaining));
-      }
-    }, 50);
-    return () => clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timerRunning]);
 
   useEffect(() => {
     return () => {
@@ -455,12 +576,13 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       return;
     }
     setBusy('enter');
+    setLocalCfg((prev) => ({ ...prev, roomId, targets: [] }));
     try {
       const res = await apiRequest<{ joined?: number; totalReady?: number }>('/api/rooms/join', 'POST', {
         roomId,
         accountId: 'ALL',
       });
-      pushConfigPatch({ roomId });
+      pushConfigPatch({ roomId, targets: [] });
       const joined = res.joined ?? readyCount;
       const totalReady = res.totalReady ?? readyCount;
       if (totalReady > 0 && joined < totalReady) {
@@ -558,16 +680,29 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
   const handleSendQuickMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     const content = quickMsg.trim();
-    if (!content) return;
+    if (!content || busy === 'send') return;
+    setBusy('send');
     try {
-      await apiRequest('/api/rooms/message', 'POST', {
-        accountId: 'ALL',
-        roomId: roomInput.trim(),
-        content,
-      });
+      const res = await apiRequest<{ sentCount?: number; totalReady?: number }>(
+        '/api/rooms/message',
+        'POST',
+        {
+          accountId: 'ALL',
+          roomId: roomInput.trim(),
+          content,
+        }
+      );
       setQuickMsg('');
+      const sent = res.sentCount ?? readyCount;
+      const total = res.totalReady ?? readyCount;
+      onNotify(
+        'success',
+        `Pesan terkirim dari ${sent}/${total} socket ke "${roomInput.trim()}".`
+      );
     } catch (err) {
       onNotify('error', (err as Error).message);
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -680,32 +815,29 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         ? 'Urutan 10-1'
         : 'Acak';
 
-  const methodSummaryLabel =
-    localCfg.kickMethod === 'rotary'
-      ? `Rotary · /${localCfg.socketDelayApply} socket · /${localCfg.targetDelayApply} target`
-      : `Loop-Tail · /${localCfg.socketDelayApply} socket · /${localCfg.targetDelayApply} target`;
+  const methodSummaryLabel = localCfg.kickMethod === 'rotary' ? 'Rotary' : 'Paralel';
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
+    <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-start">
       {/* Left Column: USER/TARGET Dual List + Room Controls + Status Strip */}
-      <div className="space-y-4 lg:col-span-5">
-        <section className={`rounded-2xl border p-4 sm:p-5 space-y-3.5 ${theme.cardBg} ${theme.cardBorder}`}>
+      <div className="space-y-3 lg:col-span-5">
+        <section className={`rounded-xl border p-3.5 sm:p-4 space-y-3 ${theme.cardBg} ${theme.cardBorder}`}>
           {/* Dual List: USER & TARGET */}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-2.5">
             {/* USER Panel */}
-            <div className={`flex h-64 flex-col rounded-xl border ${theme.inputBg} border-sky-500/25`}>
-              <div className="flex items-center justify-between gap-2 border-b border-white/10 px-3 py-2.5">
+            <div className={`flex h-56 flex-col rounded-lg border ${theme.inputBg} ${theme.cardBorder}`}>
+              <div className={`flex items-center justify-between gap-2 border-b px-2.5 py-2 ${theme.cardBorder}`}>
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Users className="h-3.5 w-3.5 shrink-0 text-sky-400" />
                   <span className="text-[11px] font-bold uppercase tracking-wider">USER</span>
                 </div>
-                <span className="inline-flex h-6 min-w-[24px] items-center justify-center rounded-full bg-sky-600 px-1.5 font-mono text-[11px] font-bold tabular-nums text-white">
+                <span className="font-mono text-xs font-bold tabular-nums text-sky-400">
                   {roomUsers.length}
                 </span>
               </div>
-              <div className="flex-1 overflow-y-auto p-2 space-y-1 migsock-list-opt">
+              <div className="flex-1 overflow-y-auto p-1.5 space-y-1 migsock-list-opt">
                 {roomUsers.length === 0 ? (
-                  <div className="flex h-full items-center justify-center px-2 text-center text-xs text-slate-500">
+                  <div className={`flex h-full items-center justify-center px-2 text-center text-xs ${theme.textMuted}`}>
                     Klik LIST USER
                   </div>
                 ) : (
@@ -719,12 +851,12 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                         type="button"
                         disabled={isSelf}
                         onClick={() => toggleTarget(u.username)}
-                        className={`flex min-h-[38px] w-full items-center justify-between gap-1.5 rounded-lg px-2.5 text-left text-xs font-mono ${
+                        className={`flex min-h-[34px] w-full items-center justify-between gap-1.5 rounded-md px-2 text-left text-xs font-mono ${
                           isSelf
-                            ? 'opacity-45 cursor-not-allowed text-slate-400'
+                            ? `opacity-45 cursor-not-allowed ${theme.textMuted}`
                             : isSelected
-                              ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                              : 'hover:bg-white/5 text-slate-200'
+                              ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                              : `hover:bg-slate-500/10 ${theme.textPrimary}`
                         }`}
                       >
                         <span className="truncate">{u.username}</span>
@@ -737,8 +869,8 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
             </div>
 
             {/* TARGET Panel */}
-            <div className={`flex h-64 flex-col rounded-xl border ${theme.inputBg} border-purple-500/30`}>
-              <div className="flex items-center justify-between gap-1.5 border-b border-white/10 px-3 py-2">
+            <div className={`flex h-56 flex-col rounded-lg border ${theme.inputBg} ${theme.cardBorder}`}>
+              <div className={`flex items-center justify-between gap-1.5 border-b px-2.5 py-1.5 ${theme.cardBorder}`}>
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Crosshair className="h-3.5 w-3.5 shrink-0 text-rose-500" />
                   <span className="text-[11px] font-bold uppercase tracking-wider">TARGET</span>
@@ -750,7 +882,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                         ? `${activeTargetCount} aktif / ${localCfg.targets.length} total (${kickedTargets.length} kicked)`
                         : `${localCfg.targets.length} target`
                     }
-                    className="inline-flex h-6 min-w-[24px] items-center justify-center rounded-full bg-purple-600 px-1.5 font-mono text-[11px] font-bold tabular-nums text-white"
+                    className="font-mono text-xs font-bold tabular-nums text-rose-400 px-1"
                   >
                     {activeTargetCount}
                   </span>
@@ -760,7 +892,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                       title={`Reset tanda KICKED (${kickedTargets.length})`}
                       aria-label="Reset tanda kicked"
                       onClick={() => void handleClearKicked()}
-                      className={`inline-flex h-7 items-center gap-1 rounded-lg px-1.5 text-[10px] font-bold uppercase text-amber-300 ${theme.darkBtn}`}
+                      className={`inline-flex h-6 items-center gap-1 rounded px-1.5 text-[10px] font-bold uppercase text-amber-400 ${theme.darkBtn}`}
                     >
                       <RotateCcw className="h-3 w-3" />
                       <span>{kickedTargets.length}</span>
@@ -770,15 +902,15 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                     type="button"
                     aria-label="Hapus semua target"
                     onClick={() => pushConfigPatch({ targets: [] })}
-                    className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${theme.darkBtn}`}
+                    className={`inline-flex h-6 w-6 items-center justify-center rounded ${theme.darkBtn}`}
                   >
-                    <Trash2 className="h-3.5 w-3.5 text-slate-400" />
+                    <Trash2 className={`h-3 w-3 ${theme.textMuted}`} />
                   </button>
                 </div>
               </div>
-              <div className="flex-1 overflow-y-auto p-2 space-y-1 migsock-list-opt">
+              <div className="flex-1 overflow-y-auto p-1.5 space-y-1 migsock-list-opt">
                 {localCfg.targets.length === 0 ? (
-                  <div className="flex h-full items-center justify-center px-2 text-center text-xs text-slate-500">
+                  <div className={`flex h-full items-center justify-center px-2 text-center text-xs ${theme.textMuted}`}>
                     Tap user di daftar USER
                   </div>
                 ) : (
@@ -789,10 +921,10 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                         key={target}
                         type="button"
                         onClick={() => toggleTarget(target)}
-                        className={`flex min-h-[38px] w-full items-center justify-between gap-1.5 rounded-lg border px-2.5 text-left font-mono text-xs ${
+                        className={`flex min-h-[34px] w-full items-center justify-between gap-1.5 rounded-md border px-2 text-left font-mono text-xs ${
                           isKicked
-                            ? 'border-amber-500/35 bg-amber-500/10 text-amber-300/80 hover:bg-amber-500/15'
-                            : 'border-rose-500/25 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20'
+                            ? 'border-amber-500/35 bg-amber-500/10 text-amber-400'
+                            : 'border-rose-500/25 bg-rose-500/10 text-rose-400 hover:bg-rose-500/15'
                         }`}
                       >
                         <span className={`truncate ${isKicked ? 'line-through opacity-75' : ''}`}>
@@ -800,7 +932,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                         </span>
                         <span className="flex shrink-0 items-center gap-1.5">
                           {isKicked && (
-                            <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
+                            <span className="text-[9px] font-bold uppercase tracking-wider text-amber-400">
                               KICKED
                             </span>
                           )}
@@ -817,8 +949,8 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
           </div>
 
           {/* ROOM Input */}
-          <label className="block space-y-1.5">
-            <span className={`block text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+          <label className="block space-y-1">
+            <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
               ROOM
             </span>
             <input
@@ -828,18 +960,24 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                 onChangeRoomInput(e.target.value);
                 setLocalCfg((prev) => ({ ...prev, roomId: e.target.value }));
               }}
+              onBlur={() => {
+                const cleanRoom = roomInput.trim();
+                if (cleanRoom && cleanRoom !== voteKickConfig.roomId) {
+                  pushConfigPatch({ roomId: cleanRoom });
+                }
+              }}
               placeholder="goths"
-              className={`min-h-[46px] w-full rounded-xl border px-3.5 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+              className={`h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
             />
           </label>
 
           {/* ENTER ALL & LEAVE ALL */}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
               disabled={busy === 'enter'}
               onClick={() => void handleEnterAll()}
-              className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl text-xs font-bold uppercase tracking-wider disabled:opacity-50 ${theme.darkBtn}`}
+              className={`flex h-10 items-center justify-center gap-1.5 rounded-lg text-xs font-bold uppercase tracking-wider disabled:opacity-50 ${theme.darkBtn}`}
             >
               <ArrowRight className="h-3.5 w-3.5" />
               <span>ENTER ALL</span>
@@ -848,7 +986,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
               type="button"
               disabled={busy === 'leave'}
               onClick={() => void handleLeaveAll()}
-              className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl text-xs font-bold uppercase tracking-wider disabled:opacity-50 ${theme.darkBtn}`}
+              className={`flex h-10 items-center justify-center gap-1.5 rounded-lg text-xs font-bold uppercase tracking-wider disabled:opacity-50 ${theme.darkBtn}`}
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>LEAVE ALL</span>
@@ -860,7 +998,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
             type="button"
             disabled={busy === 'list'}
             onClick={() => void handleListUser()}
-            className={`flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl text-xs font-extrabold uppercase tracking-wider transition-transform active:scale-[0.99] disabled:opacity-50 ${theme.emeraldBtn}`}
+            className={`flex h-10 w-full items-center justify-center gap-2 rounded-lg text-xs font-extrabold uppercase tracking-wider transition-colors disabled:opacity-50 ${theme.emeraldBtn}`}
           >
             <List className="h-4 w-4" />
             <span>{busy === 'list' ? 'MEMUAT...' : 'LIST USER'}</span>
@@ -873,94 +1011,57 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
               value={quickMsg}
               onChange={(e) => setQuickMsg(e.target.value)}
               placeholder="Kirim pesan room atau /kick user..."
-              className={`min-h-[44px] flex-1 rounded-xl border px-3 text-xs font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+              className={`h-10 flex-1 rounded-lg border px-3 text-xs font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
             />
             <button
               type="submit"
+              disabled={busy === 'send'}
               aria-label="Kirim pesan"
-              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold uppercase ${theme.darkBtn}`}
+              className={`inline-flex h-10 items-center gap-1.5 rounded-lg px-3.5 text-xs font-bold uppercase disabled:opacity-50 ${theme.darkBtn}`}
             >
               <Send className="h-3.5 w-3.5" />
-              <span>KIRIM</span>
+              <span>{busy === 'send' ? 'MENGIRIM...' : 'KIRIM'}</span>
             </button>
           </form>
 
-          {/* Timer Row */}
-          <div className="flex items-center gap-2.5 pt-0.5">
-            <button
-              type="button"
-              aria-label="Mulai atau hentikan timer"
-              onClick={() => {
-                const parsed = Math.max(0, Number(timerDraft.trim() || 0) || 0);
-                setCountdownMs(parsed);
-                setTimerDraft(String(parsed));
-                setTimerRunning((prev) => !prev);
-              }}
-              className={`inline-flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-xl ${
-                timerRunning ? 'bg-sky-500/20 border border-sky-400 text-sky-300' : theme.darkBtn
-              }`}
-            >
-              <Timer className="h-4 w-4 text-sky-400" />
-            </button>
-            <input
-              type="text"
-              inputMode="numeric"
-              aria-label="Timer milidetik"
-              value={timerFocused ? timerDraft : String(countdownMs)}
-              onFocus={() => {
-                setTimerFocused(true);
-                setTimerDraft(String(countdownMs));
-              }}
-              onBlur={() => {
-                setTimerFocused(false);
-                const parsed = Math.max(0, Number(timerDraft.trim() || 0) || 0);
-                setCountdownMs(parsed);
-                setTimerDraft(String(parsed));
-              }}
-              onChange={(e) => {
-                const cleaned = e.target.value.replace(/[^\d]/g, '');
-                setTimerDraft(cleaned);
-                if (cleaned !== '') {
-                  setCountdownMs(Math.max(0, Number(cleaned) || 0));
-                }
-              }}
-              className={`min-h-[46px] min-w-0 flex-1 rounded-xl border px-3 text-center font-mono text-sm font-bold tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
-            />
-            <button
-              type="button"
-              aria-label="Reset timer"
-              onClick={() => {
-                setTimerRunning(false);
-                setCountdownMs(60000);
-                setTimerDraft('60000');
-              }}
-              className={`inline-flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-xl ${theme.darkBtn}`}
-            >
-              <RotateCcw className="h-4 w-4" />
-            </button>
-          </div>
+          {/* Server Timer Row */}
+          {(() => {
+            timerResetHandlerRef.current = () => {
+              void apiRequest('/api/votekick/timer/reset', 'POST', {}).catch((err: Error) =>
+                onNotify('error', err.message)
+              );
+            };
+            return null;
+          })()}
+          <ServerCountdownRow
+            theme={theme}
+            voteTimer={voteTimer}
+            serverTimeMs={serverTimeMs}
+            timerKickAllMs={localCfg.timerKickAllMs}
+            onResetTimer={stableResetTimer}
+          />
         </section>
 
         {/* Status Strip */}
-        <section className={`rounded-2xl border px-4 py-3.5 ${theme.cardBg} ${theme.cardBorder}`}>
+        <section className={`rounded-xl border px-3.5 py-2.5 ${theme.cardBg} ${theme.cardBorder}`}>
           <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs tabular-nums">
             <span>
-              Socket Ready:{' '}
+              Socket{' '}
               <span className={readyCount > 0 ? 'font-bold text-emerald-400' : 'font-bold text-rose-400'}>
                 {readyCount}/{totalCount}
               </span>
               {' · '}
-              Room:{' '}
+              Room{' '}
               <span className={inRoomCount > 0 ? 'font-bold text-sky-400' : theme.textMuted}>
                 {inRoomCount}/{readyCount}
               </span>
             </span>
             <div>
-              Votes: <span className="font-bold text-rose-400">{voteKickRun.sent}</span>
+              Votes <span className="font-bold text-rose-400">{voteKickRun.sent}</span>
               {' · '}
-              Sukses: <span className="font-bold text-emerald-400">{voteKickRun.succeeded}</span>
+              Sukses <span className="font-bold text-emerald-400">{voteKickRun.succeeded}</span>
               {' · '}
-              Gagal: <span className="font-bold text-amber-400">{voteKickRun.failed}</span>
+              Gagal <span className="font-bold text-amber-400">{voteKickRun.failed}</span>
             </div>
           </div>
         </section>
@@ -968,32 +1069,30 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
 
       {/* Right Column: Vote-Kick Configuration + SaveLoad + KICK ALL / ANALYS */}
       <div className="lg:col-span-7">
-        <section className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${theme.cardBg} ${theme.cardBorder}`}>
+        <section className={`rounded-xl border p-3.5 sm:p-4 space-y-3 ${theme.cardBg} ${theme.cardBorder}`}>
           {/* Row 1: TIMER KICKALL */}
-          <div>
-            <label className="block space-y-1.5">
-              <span className={`block text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-                TIMER KICKALL (MS)
-              </span>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={numDrafts.timerKickAllMs}
-                onFocus={() => {
-                  focusedFieldRef.current = 'timerKickAllMs';
-                }}
-                onBlur={() => handleNumericBlur('timerKickAllMs')}
-                onChange={(e) => handleNumericDraftChange('timerKickAllMs', e.target.value)}
-                className={`min-h-[46px] w-full rounded-xl border px-3.5 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
-              />
-            </label>
-          </div>
+          <label className="block space-y-1">
+            <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+              TIMER KICKALL (MS)
+            </span>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={numDrafts.timerKickAllMs}
+              onFocus={() => {
+                focusedFieldRef.current = 'timerKickAllMs';
+              }}
+              onBlur={() => handleNumericBlur('timerKickAllMs')}
+              onChange={(e) => handleNumericDraftChange('timerKickAllMs', e.target.value)}
+              className={`h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+            />
+          </label>
 
           {/* Row 2: DELAY SOCKET, DELAY TARGET, LOOP */}
-          <div className="grid grid-cols-3 gap-2.5">
-            <label className="block space-y-1.5" title="Jeda antar socket (ms)">
-              <span className={`block text-[10px] sm:text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-                DELAY SOCKET (MS)
+          <div className="grid grid-cols-3 gap-2">
+            <label className="block space-y-1" title="Jeda antar socket (ms)">
+              <span className={`block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
+                DELAY SOCKET
               </span>
               <input
                 type="text"
@@ -1004,12 +1103,12 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                 }}
                 onBlur={() => handleNumericBlur('delaySocketMs')}
                 onChange={(e) => handleNumericDraftChange('delaySocketMs', e.target.value)}
-                className={`min-h-[46px] w-full rounded-xl border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
-            <label className="block space-y-1.5" title="Jeda antar target (ms)">
-              <span className={`block text-[10px] sm:text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-                DELAY TARGET (MS)
+            <label className="block space-y-1" title="Jeda antar target (ms)">
+              <span className={`block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
+                DELAY TARGET
               </span>
               <input
                 type="text"
@@ -1020,11 +1119,11 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                 }}
                 onBlur={() => handleNumericBlur('delayTargetMs')}
                 onChange={(e) => handleNumericDraftChange('delayTargetMs', e.target.value)}
-                className={`min-h-[46px] w-full rounded-xl border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
-            <label className="block space-y-1.5" title="Pengulangan putaran kick">
-              <span className={`block text-[10px] sm:text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+            <label className="block space-y-1" title="Pengulangan putaran kick">
+              <span className={`block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
                 LOOP
               </span>
               <input
@@ -1036,20 +1135,20 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                 }}
                 onBlur={() => handleNumericBlur('loopCount')}
                 onChange={(e) => handleNumericDraftChange('loopCount', e.target.value)}
-                className={`min-h-[46px] w-full rounded-xl border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
           </div>
 
           {/* TARGET ORDER */}
-          <div className="space-y-1.5">
+          <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">
-              <span className={`text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+              <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
                 TARGET ORDER
               </span>
               <span className={`font-mono text-[11px] ${theme.textMuted}`}>{targetOrderLabel}</span>
             </div>
-            <div className={`grid grid-cols-3 gap-1.5 rounded-xl border p-1 ${theme.inputBg} ${theme.inputBorder}`}>
+            <div className={`grid grid-cols-3 gap-1 rounded-lg border p-1 ${theme.inputBg} ${theme.inputBorder}`}>
               {(
                 [
                   { id: 'ascending', label: 'Ascending', Icon: ArrowUpDown },
@@ -1063,10 +1162,10 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                     key={id}
                     type="button"
                     onClick={() => pushConfigPatch({ targetOrder: id })}
-                    className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold transition-colors ${
+                    className={`flex h-9 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-semibold transition-colors ${
                       active
                         ? 'border border-emerald-500/45 bg-emerald-500/15 text-emerald-400'
-                        : 'text-slate-300 hover:bg-white/5'
+                        : `${theme.textMuted} hover:bg-slate-500/10`
                     }`}
                   >
                     <Icon className="h-3.5 w-3.5 shrink-0" />
@@ -1078,19 +1177,19 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
           </div>
 
           {/* METODE KICK */}
-          <div className="space-y-1.5">
+          <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">
-              <span className={`text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+              <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
                 METODE KICK
               </span>
               <span className={`font-mono text-[11px] ${theme.textMuted}`}>
                 {methodSummaryLabel}
               </span>
             </div>
-            <div className={`grid grid-cols-2 gap-2 rounded-xl border p-1 ${theme.inputBg} ${theme.inputBorder}`}>
+            <div className={`grid grid-cols-2 gap-1 rounded-lg border p-1 ${theme.inputBg} ${theme.inputBorder}`}>
               {(
                 [
-                  { id: 'loop-tail', label: 'Loop-Tail', Icon: Zap },
+                  { id: 'paralel', label: 'Paralel', Icon: Zap },
                   { id: 'rotary', label: 'Rotary', Icon: RotateCw },
                 ] as Array<{ id: KickMethod; label: string; Icon: React.ComponentType<{ className?: string }> }>
               ).map(({ id, label, Icon }) => {
@@ -1100,10 +1199,10 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                     key={id}
                     type="button"
                     onClick={() => pushConfigPatch({ kickMethod: id })}
-                    className={`flex min-h-[44px] items-center justify-center gap-2 rounded-lg text-xs font-semibold transition-colors ${
+                    className={`flex h-9 items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition-colors ${
                       active
-                        ? 'border border-sky-500/50 bg-sky-500/15 text-sky-300'
-                        : 'text-slate-300 hover:bg-white/5'
+                        ? 'border border-sky-500/50 bg-sky-500/15 text-sky-400'
+                        : `${theme.textMuted} hover:bg-slate-500/10`
                     }`}
                   >
                     <Icon className="h-3.5 w-3.5" />
@@ -1114,79 +1213,24 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
             </div>
           </div>
 
-          {/* Nested Delay Apply Selectors */}
-          <div className={`space-y-3 rounded-2xl border p-3.5 ${theme.inputBg} ${theme.inputBorder}`}>
-            <div className="space-y-1.5 rounded-xl border border-white/5 p-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-300">
-                  <Zap className="h-3.5 w-3.5 text-sky-400" />
-                  <span>SOCKET DELAY APPLY</span>
-                </span>
-                <span className="font-mono text-[11px] text-sky-400">
-                  Tiap {localCfg.socketDelayApply} socket
-                </span>
-              </div>
-              <select
-                aria-label="Socket delay apply"
-                value={localCfg.socketDelayApply}
-                onChange={(e) =>
-                  pushConfigPatch({ socketDelayApply: Number(e.target.value) || 1 })
-                }
-                className={`min-h-[44px] w-full rounded-xl border px-3 text-xs font-mono outline-none ${theme.cardBg} ${theme.inputBorder}`}
-              >
-                {Array.from({ length: 10 }, (_, idx) => idx + 1).map((n) => (
-                  <option key={n} value={n}>
-                    {n} — Setiap {n} Socket
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-1.5 rounded-xl border border-white/5 p-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-300">
-                  <Crosshair className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>TARGET DELAY APPLY</span>
-                </span>
-                <span className="font-mono text-[11px] text-emerald-400">
-                  Tiap {localCfg.targetDelayApply} target
-                </span>
-              </div>
-              <select
-                aria-label="Target delay apply"
-                value={localCfg.targetDelayApply}
-                onChange={(e) =>
-                  pushConfigPatch({ targetDelayApply: Number(e.target.value) || 1 })
-                }
-                className={`min-h-[44px] w-full rounded-xl border px-3 text-xs font-mono outline-none ${theme.cardBg} ${theme.inputBorder}`}
-              >
-                {Array.from({ length: 10 }, (_, idx) => idx + 1).map((n) => (
-                  <option key={n} value={n}>
-                    {n} — Setiap {n} Target
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
           {/* SAVELOAD Kick Set */}
-          <div className="space-y-2.5 pt-1">
-            <span className={`block text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+          <div className={`space-y-2 border-t pt-3 ${theme.cardBorder}`}>
+            <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
               SAVELOAD
             </span>
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               <input
                 type="text"
                 value={presetName}
                 onChange={(e) => setPresetName(e.target.value)}
                 placeholder="kickset1"
-                className={`min-h-[46px] min-w-[120px] flex-1 rounded-xl border px-3.5 font-mono text-sm outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-10 min-w-[110px] flex-1 rounded-lg border px-3 font-mono text-sm outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
               <select
                 aria-label="Format preset duel"
                 value={presetFormat}
                 onChange={(e) => setPresetFormat(e.target.value as 'JSON' | 'TXT')}
-                className={`min-h-[46px] rounded-xl border px-3 text-xs font-bold uppercase outline-none ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-10 rounded-lg border px-2.5 text-xs font-bold uppercase outline-none ${theme.inputBg} ${theme.inputBorder}`}
               >
                 <option value="JSON">JSON</option>
                 <option value="TXT">TXT</option>
@@ -1194,20 +1238,20 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
               <button
                 type="button"
                 onClick={handleSaveSet}
-                className={`inline-flex min-h-[46px] items-center gap-2 rounded-xl px-4 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap shrink-0 ${theme.limeBtn}`}
+                className={`inline-flex h-10 items-center gap-1.5 rounded-lg px-3.5 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap shrink-0 ${theme.limeBtn}`}
               >
                 <Save className="h-3.5 w-3.5" />
                 <span>SAVE SET</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setShowLoadSet((prev) => !prev)}
+                className={`inline-flex h-10 items-center gap-1.5 rounded-lg px-3.5 text-xs font-bold uppercase tracking-wider whitespace-nowrap shrink-0 ${theme.darkBtn}`}
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                <span>LOAD SET</span>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowLoadSet((prev) => !prev)}
-              className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-xs font-bold uppercase tracking-wider ${theme.darkBtn}`}
-            >
-              <FolderOpen className="h-3.5 w-3.5" />
-              <span>LOAD SET</span>
-            </button>
             <input
               ref={fileRef}
               type="file"
@@ -1217,7 +1261,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
             />
 
             {showLoadSet && (
-              <div className={`space-y-2 rounded-xl border p-3 ${theme.inputBg} ${theme.cardBorder}`}>
+              <div className={`space-y-2 rounded-lg border p-3 ${theme.inputBg} ${theme.cardBorder}`}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold">Preset Setelan Duel</span>
                   <button
@@ -1231,11 +1275,11 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                 {savedPresets.length === 0 ? (
                   <p className={`text-xs ${theme.textMuted}`}>Belum ada preset duel tersimpan.</p>
                 ) : (
-                  <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                  <div className="space-y-1 max-h-36 overflow-y-auto">
                     {savedPresets.map((p) => (
                       <div
                         key={p.name}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-white/10 px-2.5 py-1.5"
+                        className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 ${theme.cardBorder}`}
                       >
                         <button
                           type="button"
@@ -1249,7 +1293,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                           className="flex flex-1 items-center justify-between text-left font-mono text-xs hover:text-[#D6F943]"
                         >
                           <span>{p.name}.{p.format.toLowerCase()}</span>
-                          <span className="text-[10px] text-slate-400">Muat</span>
+                          <span className={`text-[10px] ${theme.textMuted}`}>Muat</span>
                         </button>
                         <button
                           type="button"
@@ -1259,7 +1303,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                             setSavedPresets(filtered);
                             localStorage.setItem(DUEL_PRESETS_KEY, JSON.stringify(filtered));
                           }}
-                          className="p-1 text-slate-400 hover:text-rose-400"
+                          className={`p-1 hover:text-rose-400 ${theme.textMuted}`}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1272,11 +1316,11 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
           </div>
 
           {/* Primary Bottom Actions: KICK ALL + ANALYS */}
-          <div className="flex items-center gap-3 pt-1">
+          <div className="flex items-center gap-2.5 pt-1">
             <button
               type="button"
               onClick={() => void handleKickAllOrStop()}
-              className={`flex min-h-[50px] flex-1 items-center justify-center gap-2 rounded-xl text-xs font-extrabold uppercase tracking-wider transition-transform active:scale-[0.99] ${theme.coralBtn}`}
+              className={`flex h-11 flex-1 items-center justify-center gap-2 rounded-lg text-xs font-extrabold uppercase tracking-wider transition-colors ${theme.coralBtn}`}
             >
               {voteKickRun.running ? (
                 <>
@@ -1295,7 +1339,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
             <button
               type="button"
               onClick={onOpenAnalys}
-              className={`inline-flex min-h-[50px] items-center justify-center gap-2 rounded-xl px-5 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap shrink-0 ${theme.darkBtn}`}
+              className={`inline-flex h-11 items-center justify-center gap-2 rounded-lg px-4 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap shrink-0 ${theme.darkBtn}`}
             >
               <BarChart2 className="h-4 w-4 text-sky-400" />
               <span>ANALYS</span>

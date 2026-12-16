@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Flame,
   Settings,
+  ShieldCheck,
   Swords,
   TrendingUp,
 } from 'lucide-react';
@@ -14,10 +15,11 @@ import { SettingView, type AccountSlotDraft } from './components/SettingView';
 import { DuelView } from './components/DuelView';
 import { FloodView } from './components/FloodView';
 import { FlatView } from './components/FlatView';
+import { GuardView } from './components/GuardView';
 import { AnalysModal } from './components/AnalysModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
-type MainTab = 'setting' | 'duel' | 'flood' | 'flat';
+type MainTab = 'setting' | 'duel' | 'flood' | 'guard' | 'flat';
 
 function createDefaultSlots(): AccountSlotDraft[] {
   try {
@@ -100,19 +102,20 @@ export default function App() {
     { id: 'setting', label: 'SETTING', Icon: Settings },
     { id: 'duel', label: 'DUEL', Icon: Swords },
     { id: 'flood', label: 'FLOOD', Icon: Flame },
+    { id: 'guard', label: 'GUARD', Icon: ShieldCheck },
     { id: 'flat', label: 'FLAT', Icon: TrendingUp },
   ];
 
   return (
     <div className={`min-h-screen flex flex-col ${theme.pageBg}`}>
-      <div className="mx-auto w-full max-w-6xl flex-1 px-3 py-2.5 sm:px-5 sm:py-3.5 space-y-3">
-        {/* Top 4-Tab Switcher Bar */}
+      <div className="mx-auto w-full max-w-5xl flex-1 px-3 py-2 sm:px-4 sm:py-3 space-y-3">
+        {/* Top 5-Tab Switcher Bar */}
         <header
-          className={`sticky top-2 z-30 rounded-2xl border p-1 shadow-lg backdrop-blur-md ${theme.tabBarBg}`}
+          className={`sticky top-2 z-30 rounded-xl border p-1 ${theme.tabBarBg}`}
         >
           <nav
             aria-label="Navigasi utama"
-            className="grid grid-cols-4 gap-1"
+            className="grid grid-cols-5 gap-1"
           >
             {navItems.map(({ id, label, Icon }) => {
               const active = activeTab === id;
@@ -121,11 +124,11 @@ export default function App() {
                   key={id}
                   type="button"
                   onClick={() => setActiveTab(id)}
-                  className={`flex h-10 items-center justify-center gap-2 rounded-xl px-3 text-xs sm:text-sm font-extrabold uppercase tracking-wider whitespace-nowrap transition-all ${
+                  className={`flex h-9 items-center justify-center gap-1 sm:gap-1.5 rounded-lg px-1.5 sm:px-2.5 text-[11px] sm:text-sm font-bold uppercase tracking-wide whitespace-nowrap transition-colors ${
                     active ? theme.limeBtn : theme.tabInactive
                   }`}
                 >
-                  <Icon className="h-4 w-4 shrink-0" />
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
                   <span>{label}</span>
                 </button>
               );
@@ -157,6 +160,8 @@ export default function App() {
               rooms={snapshot.rooms}
               voteKickConfig={snapshot.voteKickConfig}
               voteKickRun={snapshot.voteKickRun}
+              voteTimer={snapshot.voteTimer}
+              serverTimeMs={snapshot.serverTimeMs}
               kickedTargets={snapshot.kickedTargets}
               roomInput={roomInput}
               onChangeRoomInput={setRoomInput}
@@ -170,6 +175,19 @@ export default function App() {
               theme={theme}
               accounts={snapshot.accounts}
               floodRun={snapshot.floodRun}
+              roomInput={roomInput}
+              onChangeRoomInput={setRoomInput}
+              onNotify={notify}
+            />
+          </div>
+
+          <div className={activeTab === 'guard' ? '' : 'hidden'} aria-hidden={activeTab !== 'guard'}>
+            <GuardView
+              theme={theme}
+              accounts={snapshot.accounts}
+              rooms={snapshot.rooms}
+              guardConfig={snapshot.guardConfig}
+              guardRun={snapshot.guardRun}
               roomInput={roomInput}
               onChangeRoomInput={setRoomInput}
               onNotify={notify}
@@ -205,7 +223,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className={`fixed bottom-5 right-5 z-50 flex max-w-sm items-center gap-2.5 rounded-xl border px-4 py-3 text-xs font-semibold shadow-lg ${
+          className={`fixed bottom-4 right-4 z-50 flex max-w-sm items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-sm ${
             toast.type === 'success'
               ? 'border-emerald-500/40 bg-emerald-950/95 text-emerald-200'
               : 'border-rose-500/40 bg-rose-950/95 text-rose-200'

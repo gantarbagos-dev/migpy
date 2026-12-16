@@ -212,6 +212,8 @@ const EMPTY_SNAPSHOT: MigPyEngineSnapshot = {
     roomUsers: [],
     targets: [],
     filters: [],
+    autoListingUsers: false,
+    autoKickOnEnter: false,
   },
   logs: [],
 };

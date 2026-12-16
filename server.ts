@@ -543,13 +543,20 @@ async function startServer(): Promise<void> {
   app.post('/api/guard/lists', (req: AuthenticatedRequest, res) => {
     try {
       const engine = getReqEngine(req);
-      const { roomId, kickDelayMs, targets, filters } = (req.body ?? {}) as {
+      const { roomId, kickDelayMs, targets, filters, autoKickOnEnter } = (req.body ?? {}) as {
         roomId?: string;
         kickDelayMs?: number;
         targets?: string[];
         filters?: string[];
+        autoKickOnEnter?: boolean;
       };
-      const guard = engine.updateGuardLists({ roomId, kickDelayMs, targets, filters });
+      const guard = engine.updateGuardLists({
+        roomId,
+        kickDelayMs,
+        targets,
+        filters,
+        autoKickOnEnter,
+      });
       res.json({ ok: true, guard, snapshot: engine.getSnapshot() });
     } catch (err) {
       res.status(400).json({ ok: false, error: (err as Error).message });

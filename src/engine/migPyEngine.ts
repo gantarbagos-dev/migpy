@@ -475,6 +475,7 @@ export class MigPyEngine {
   private guardAccount: InternalAccount | null = null;
   private guardRoomId = 'goths';
   private guardKickDelayMs = 50;
+  private guardAutoKickOnEnter = false;
   private guardRoomUsers: RoomParticipant[] = [];
   private guardTargets: string[] = [];
   private guardFilters: string[] = [];
@@ -486,6 +487,11 @@ export class MigPyEngine {
   private guardPendingKick = false;
   private guardPendingForceKick = false;
   private guardVerifyTimer: ReturnType<typeof setTimeout> | null = null;
+  private guardWatcherEpoch = 0;
+  private guardWatcherRunning = false;
+  private guardLastFetchRateLimited = false;
+  private guardLastRosterLower = new Set<string>();
+  private guardRosterSeeded = false;
 
   public subscribe(listener: (snapshot: MigPyEngineSnapshot) => void): () => void {
     this.listeners.add(listener);
@@ -1378,6 +1384,9 @@ export class MigPyEngine {
             this.enqueueJoinRoom(acc, roomId);
           }
         }
+        if (this.guardAccount === acc && !this.guardWatcherRunning) {
+          this.startGuardRoomWatcher(Array.from(acc.desiredRooms)[0]);
+        }
       }
       const nowMs = Date.now();
       for (const [leftRoomLower, until] of Array.from(acc.leftCooldownUntilByRoom.entries())) {
@@ -1560,7 +1569,7 @@ export class MigPyEngine {
         }
         if (acc.phase === 'ready' && this.guardTargets.length > 0) {
           void this.kickGuardTargets(roomId);
-        } else if (wasAlreadyJoined && acc.phase === 'ready' && participants.length > 0) {
+        } else if (wasAlreadyJoined && acc.phase === 'ready') {
           void this.triggerGuardAutoListUser(roomId);
         }
       } else if (
@@ -1665,15 +1674,23 @@ export class MigPyEngine {
           }
         } else {
           const hasEnteredMatch = this.isRoomEnteredNotice(eventNoticeText, sender);
+          const wireContentType = typeof wireSub[3] === 'bigint' ? Number(wireSub[3]) : 1;
+          const hasEventTypeVarint =
+            typeof sub[2] === 'bigint' || typeof sub[3] === 'bigint' || wireContentType !== 1;
+          const nonChatText = eventNoticeText.replace(new RegExp(`^${roomId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+`, 'i'), '').trim();
           const isNonChatEnterFrame =
-            wireBuf.length === 0 &&
+            (wireBuf.length === 0 || hasEventTypeVarint) &&
             !this.parseVoteKickAnnouncement(eventNoticeText, roomId) &&
             !/\b(leave|left|exit|typing|error|fail|kicked)\b/i.test(eventNoticeText) &&
-            Boolean(
+            ((Boolean(
               sender &&
               sender.toLowerCase() !== 'room' &&
               sender.toLowerCase() !== acc.username.toLowerCase()
-            );
+            )) ||
+              (hasEventTypeVarint &&
+                Boolean(nonChatText) &&
+                nonChatText.toLowerCase() !== acc.username.toLowerCase() &&
+                /^[a-z0-9_.-]{2,32}(?:\s|$)/i.test(nonChatText)));
           if (this.guardAccount && (hasEnteredMatch || isNonChatEnterFrame)) {
             this.handleGuardUserEnteredNotice(acc, roomId, eventNoticeText, sender);
           }
@@ -1919,7 +1936,8 @@ export class MigPyEngine {
     }
 
     const extraBuf = this.extractEnvelopeBodyBuffer(env, [20, 22, 25]);
-    const extraJson = extraBuf.length > 0 ? decodeAppEventJson(extraBuf) : null;
+    const extraJson =
+      (extraBuf.length > 0 ? decodeAppEventJson(extraBuf) : null) ?? decodeAppEventJson(raw);
     if (extraJson) {
       this.handleAppJsonEvent(acc, extraJson, env, detectedPerfMs);
     } else {
@@ -4031,7 +4049,7 @@ export class MigPyEngine {
     if (!buf || buf.length === 0) return [];
     const rawStr = buf
       .toString('utf8')
-      .replace(/\x1b\[[0-9;]*m/g, ' ')
+      .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ' ')
       .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffd]+/g, '\n');
     return rawStr
       .split('\n')
@@ -4090,6 +4108,7 @@ export class MigPyEngine {
     if (entries.length === 0) {
       const rawText = buf
         .toString('utf8')
+        .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ' ')
         .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffd]/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
@@ -4100,7 +4119,7 @@ export class MigPyEngine {
     }
     for (const entry of entries) {
       if (entry.wireType === 2 && entry.bytes && entry.bytes.length > 0) {
-        const rawUtf8 = entry.bytes.toString('utf8');
+        const rawUtf8 = entry.bytes.toString('utf8').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ' ');
         const hasBinaryBytes = /[\x00-\x08\x0e-\x1f\ufffd]/.test(rawUtf8);
         if (depth < 6) {
           const nested = decodeProtobufEntries(entry.bytes);
@@ -4964,6 +4983,8 @@ export class MigPyEngine {
       roomUsers: [...this.guardRoomUsers],
       targets: [...this.guardTargets],
       filters: [...this.guardFilters],
+      autoListingUsers: this.guardAutoScanInFlight,
+      autoKickOnEnter: this.guardAutoKickOnEnter,
     };
   }
 
@@ -5099,7 +5120,77 @@ export class MigPyEngine {
     }
   }
 
+  private stopGuardRoomWatcher(): void {
+    this.guardWatcherEpoch += 1;
+    this.guardWatcherRunning = false;
+    this.guardLastFetchRateLimited = false;
+    this.guardLastRosterLower.clear();
+    this.guardRosterSeeded = false;
+  }
+
+  private startGuardRoomWatcher(roomId: string): void {
+    const targetRoom = roomId.trim();
+    if (this.destroyed || !targetRoom) return;
+
+    this.guardWatcherEpoch += 1;
+    const myEpoch = this.guardWatcherEpoch;
+    this.guardWatcherRunning = true;
+    this.guardLastFetchRateLimited = false;
+
+    void (async () => {
+      try {
+        while (!this.destroyed && this.guardWatcherRunning && this.guardWatcherEpoch === myEpoch) {
+          const acc = this.guardAccount;
+          if (!acc || !acc.token) break;
+
+          if (acc.phase !== 'ready') {
+            await sleep(200);
+            continue;
+          }
+
+          const inRoom =
+            Boolean(acc.activeRoom) || acc.joinedRooms.size > 0 || acc.desiredRooms.size > 0;
+          if (!inRoom) break;
+
+          const watchRoom = (
+            acc.activeRoom ||
+            Array.from(acc.joinedRooms)[0] ||
+            Array.from(acc.desiredRooms)[0] ||
+            this.guardRoomId ||
+            targetRoom
+          ).trim();
+          if (!watchRoom) break;
+
+          let hadError = false;
+          if (!this.guardAutoScanInFlight) {
+            try {
+              await this.fetchGuardRoomUsers(watchRoom, {
+                silentError: true,
+                detectNewcomers: true,
+                skipNoChangeEmit: true,
+              });
+            } catch {
+              hadError = true;
+            }
+          }
+
+          if (this.destroyed || !this.guardWatcherRunning || this.guardWatcherEpoch !== myEpoch) {
+            break;
+          }
+
+          const pauseMs = this.guardLastFetchRateLimited || hadError ? 750 : 180;
+          await sleep(pauseMs);
+        }
+      } finally {
+        if (this.guardWatcherEpoch === myEpoch) {
+          this.guardWatcherRunning = false;
+        }
+      }
+    })();
+  }
+
   public logoutGuard(suppressEmit = false): GuardState {
+    this.stopGuardRoomWatcher();
     if (this.guardVerifyTimer) {
       clearTimeout(this.guardVerifyTimer);
       this.guardVerifyTimer = null;
@@ -5191,14 +5282,19 @@ export class MigPyEngine {
     this.guardTargets = [];
     this.guardKnownIdenticalTemplates.clear();
     this.guardKickAttemptedAtByUser.clear();
+    this.guardLastRosterLower.clear();
+    this.guardRosterSeeded = false;
     this.emitNow();
+
+    // Start fast backend LIST USER immediately without waiting for join timeout
+    this.startGuardRoomWatcher(roomId);
 
     const ok = await this.sendJoinAttemptWait(acc, roomId, gen, 4000);
     if (!ok && acc.joinGeneration === gen && acc.phase === 'ready') {
       this.enqueueJoinRoom(acc, roomId, 0);
     }
 
-    // Also fetch room roster via REST so LIST USER populates reliably
+    // Ensure initial room roster is populated before returning
     try {
       await this.fetchGuardRoomUsers(roomId);
     } catch {
@@ -5210,6 +5306,7 @@ export class MigPyEngine {
   }
 
   public leaveGuardRoom(roomIdRaw?: string): GuardState {
+    this.stopGuardRoomWatcher();
     if (this.guardVerifyTimer) {
       clearTimeout(this.guardVerifyTimer);
       this.guardVerifyTimer = null;
@@ -5286,7 +5383,7 @@ export class MigPyEngine {
   }
 
   private cleanNoticeText(text: string): string {
-    return text.replace(/\x1b\[[0-9;]*m/g, '').replace(/\0/g, '').replace(/\s+/g, ' ').trim();
+    return text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ' ').replace(/\0/g, '').replace(/\s+/g, ' ').trim();
   }
 
   private isRoomKickedNotice(text: string): boolean {
@@ -5331,13 +5428,17 @@ export class MigPyEngine {
       return false;
     }
     if (
-      /\b(has\s+entered|entered\s+(?:the\s+)?room|has\s+joined|joined\s+(?:the\s+)?room|masuk\s+(?:ke\s+)?room|telah\s+masuk)\b/i.test(
+      /\b(has\s+entered|entered\s+(?:the\s+)?room|has\s+joined|joined\s+(?:the\s+)?room|masuk\s+(?:ke\s+)?room|telah\s+masuk|user_joined|member_joined|room_join)\b/i.test(
         clean
       )
     ) {
       return true;
     }
-    if (/^[a-z0-9_.-]{2,32}(?:\s*[\[(][^\])]{1,16}[\])])?\s+(?:has\s+)?(?:entered|joined)\b/i.test(clean)) {
+    if (
+      /(?:^|\s|\]|\*)[a-z0-9_.-]{2,32}(?:\s*[\[(][^\])]{1,16}[\])])?\s+(?:has\s+)?(?:entered|joined)\b/i.test(
+        clean
+      )
+    ) {
       return true;
     }
     const senderLower = sender.trim().toLowerCase();
@@ -5352,11 +5453,11 @@ export class MigPyEngine {
 
   private extractEnteredUsername(text: string, sender = ''): string | null {
     const clean = this.cleanNoticeText(text).replace(
-      /\s*[\[(][^\])\n]{1,16}[\])]\s*(?=(?:has\s+entered|entered\s+(?:the\s+)?room|has\s+joined|joined\s+(?:the\s+)?room|masuk\s+(?:ke\s+)?room|telah\s+masuk)\b)/i,
+      /\s*[\[(][^\])\n]{1,16}[\])]\s*(?=(?:has\s+entered|entered(?:\s+(?:the\s+)?room)?|has\s+joined|joined(?:\s+(?:the\s+)?room)?|masuk\s+(?:ke\s+)?room|telah\s+masuk)\b)/i,
       ' '
     );
     const match = clean.match(
-      /(?:^|\s|\]|\*)([a-z0-9_.-]{2,32})\s+(?:has\s+entered|entered\s+(?:the\s+)?room|has\s+joined|joined\s+(?:the\s+)?room|masuk\s+(?:ke\s+)?room|telah\s+masuk)\b/i
+      /(?:^|\s|\]|\*)([a-z0-9_.-]{2,32})\s+(?:has\s+entered|entered(?:\s+(?:the\s+)?room)?|has\s+joined|joined(?:\s+(?:the\s+)?room)?|masuk\s+(?:ke\s+)?room|telah\s+masuk)\b/i
     );
     if (match?.[1]) return match[1].trim();
     const senderClean = sender.trim();
@@ -5441,6 +5542,21 @@ export class MigPyEngine {
       },
     });
 
+    if (this.guardAutoKickOnEnter && enteredActor) {
+      const filterSet = new Set(this.guardFilters.map((f) => f.toLowerCase()));
+      const targetSet = new Set(this.guardTargets.map((t) => t.toLowerCase()));
+      if (!filterSet.has(actorLower) && !targetSet.has(actorLower)) {
+        this.guardTargets = [...this.guardTargets, enteredActor];
+        this.guardRoomUsers = this.guardRoomUsers.filter(
+          (u) => u.username.toLowerCase() !== actorLower
+        );
+        this.emitNow();
+      }
+      if (!filterSet.has(actorLower)) {
+        void this.kickGuardTargets(guardRoom);
+      }
+    }
+
     void this.triggerGuardAutoListUser(guardRoom, enteredActor);
   }
 
@@ -5458,6 +5574,7 @@ export class MigPyEngine {
       return;
     }
     this.guardAutoScanInFlight = true;
+    this.emitNow();
     try {
       while (!this.destroyed && this.guardAccount && this.guardAccount.phase === 'ready') {
         this.guardPendingAutoRescan = false;
@@ -5481,7 +5598,7 @@ export class MigPyEngine {
               this.guardFilters.some((f) => f.toLowerCase() === hintLower);
             if (!knownAlready) {
               await waitPreciseMs(
-                250,
+                80,
                 () => this.destroyed || !this.guardAccount || this.guardAccount.phase !== 'ready'
               );
               if (!this.destroyed && this.guardAccount?.phase === 'ready') {
@@ -5489,13 +5606,18 @@ export class MigPyEngine {
               }
             }
           }
-        } catch {
-          // ignore transient REST fetch failure during auto-scan
+        } catch (err) {
+          if (this.guardAccount && !this.destroyed) {
+            this.guardAccount.lastError = (err as Error).message;
+          }
         }
         if (!this.guardPendingAutoRescan) break;
       }
     } finally {
       this.guardAutoScanInFlight = false;
+      if (!this.destroyed) {
+        this.emitNow();
+      }
     }
   }
 
@@ -5562,7 +5684,12 @@ export class MigPyEngine {
       return this.getGuardSnapshot();
     }
 
-    const joinedRoom = (acc.activeRoom || Array.from(acc.joinedRooms)[0] || '').trim();
+    const joinedRoom = (
+      acc.activeRoom ||
+      Array.from(acc.joinedRooms)[0] ||
+      (this.guardAutoKickOnEnter ? Array.from(acc.desiredRooms)[0] : '') ||
+      ''
+    ).trim();
     const roomId = (joinedRoom || roomIdRaw || this.guardRoomId).trim();
     if (!roomId) return this.getGuardSnapshot();
     if (!joinedRoom && !force) {
@@ -5663,7 +5790,10 @@ export class MigPyEngine {
     return this.getGuardSnapshot();
   }
 
-  public async fetchGuardRoomUsers(roomIdRaw?: string): Promise<GuardState> {
+  public async fetchGuardRoomUsers(
+    roomIdRaw?: string,
+    opts?: { silentError?: boolean; detectNewcomers?: boolean; skipNoChangeEmit?: boolean }
+  ): Promise<GuardState> {
     const roomId = (roomIdRaw ?? this.guardRoomId).trim();
     if (!roomId) throw new Error('Nama Room wajib diisi.');
     this.guardRoomId = roomId;
@@ -5681,6 +5811,7 @@ export class MigPyEngine {
 
     const url = `${this.config.restBaseUrl}/v1/rooms/${encodeURIComponent(roomId)}/users`;
     let lastError = `Gagal mengambil user room "${roomId}".`;
+    this.guardLastFetchRateLimited = false;
 
     for (const authAcc of authCandidates.slice(0, 4)) {
       if (!authAcc.token) continue;
@@ -5698,6 +5829,9 @@ export class MigPyEngine {
           }),
           signal: controller.signal,
         });
+        if (res.status === 429) {
+          this.guardLastFetchRateLimited = true;
+        }
         const body = (await res.json()) as Record<string, unknown>;
         if (!res.ok) {
           lastError =
@@ -5729,7 +5863,62 @@ export class MigPyEngine {
             }) || a.username.localeCompare(b.username)
           );
 
+        const prevStateKey = JSON.stringify({
+          room: this.guardAccount?.activeRoom ?? null,
+          joined: this.guardAccount ? Array.from(this.guardAccount.joinedRooms) : [],
+          users: this.guardRoomUsers.map((u) => u.username),
+          targets: this.guardTargets,
+          filters: this.guardFilters,
+        });
+
         const presentLowerSet = new Set(participants.map((p) => p.username.toLowerCase()));
+        if (this.guardAccount) {
+          const guardLower = this.guardAccount.username.trim().toLowerCase();
+          const wantsRoom = Array.from(this.guardAccount.desiredRooms).some(
+            (r) => r.toLowerCase() === roomId.toLowerCase()
+          );
+          if (wantsRoom && presentLowerSet.has(guardLower)) {
+            this.guardAccount.joinedRooms.add(roomId);
+            if (!this.guardAccount.activeRoom) {
+              this.guardAccount.activeRoom = roomId;
+            }
+          }
+          if (opts?.detectNewcomers && this.guardRosterSeeded) {
+            const filterSet = new Set(this.guardFilters.map((f) => f.toLowerCase()));
+            const targetSet = new Set(this.guardTargets.map((t) => t.toLowerCase()));
+            const newcomers = participants.filter((p) => {
+              const l = p.username.toLowerCase();
+              return l !== guardLower && !this.guardLastRosterLower.has(l);
+            });
+            for (const newcomer of newcomers) {
+              const lowerNew = newcomer.username.toLowerCase();
+              this.addLog({
+                direction: 'recv',
+                accountId: 'guard',
+                username: this.guardAccount.username,
+                channel: 'REST',
+                frameType: 'GUARD_HAS_ENTERED_DETECTED',
+                payload: {
+                  roomId,
+                  sourceAccount: 'fast_list_user',
+                  enteredUser: newcomer.username,
+                  text: `${newcomer.username} has entered`,
+                },
+              });
+              if (
+                this.guardAutoKickOnEnter &&
+                !filterSet.has(lowerNew) &&
+                !targetSet.has(lowerNew)
+              ) {
+                targetSet.add(lowerNew);
+                this.guardTargets = [...this.guardTargets, newcomer.username];
+              }
+            }
+          }
+          this.guardLastRosterLower = new Set(presentLowerSet);
+          this.guardRosterSeeded = true;
+        }
+
         const nowMs = Date.now();
         for (const target of [...this.guardTargets]) {
           const lower = target.toLowerCase();
@@ -5745,7 +5934,18 @@ export class MigPyEngine {
         );
 
         this.processGuardIdenticalUsernames();
-        this.emitNow();
+
+        const nextStateKey = JSON.stringify({
+          room: this.guardAccount?.activeRoom ?? null,
+          joined: this.guardAccount ? Array.from(this.guardAccount.joinedRooms) : [],
+          users: this.guardRoomUsers.map((u) => u.username),
+          targets: this.guardTargets,
+          filters: this.guardFilters,
+        });
+
+        if (!opts?.skipNoChangeEmit || nextStateKey !== prevStateKey) {
+          this.emitNow();
+        }
 
         if (this.guardAccount?.phase === 'ready' && this.guardTargets.length > 0) {
           void this.kickGuardTargets(roomId);
@@ -5761,6 +5961,9 @@ export class MigPyEngine {
       }
     }
 
+    if (opts?.silentError) {
+      return this.getGuardSnapshot();
+    }
     throw new Error(lastError);
   }
 
@@ -5769,6 +5972,7 @@ export class MigPyEngine {
     kickDelayMs?: number;
     targets?: string[];
     filters?: string[];
+    autoKickOnEnter?: boolean;
   }): GuardState {
     const prevTargetSet = new Set(this.guardTargets.map((t) => t.toLowerCase()));
     if (typeof patch.roomId === 'string') {
@@ -5776,6 +5980,9 @@ export class MigPyEngine {
     }
     if (typeof patch.kickDelayMs === 'number' && Number.isFinite(patch.kickDelayMs)) {
       this.guardKickDelayMs = Math.max(0, Math.min(30_000, Math.floor(patch.kickDelayMs)));
+    }
+    if (typeof patch.autoKickOnEnter === 'boolean') {
+      this.guardAutoKickOnEnter = patch.autoKickOnEnter;
     }
     if (Array.isArray(patch.filters)) {
       const seen = new Set<string>();

@@ -206,6 +206,8 @@ export interface GuardState {
   roomUsers: RoomParticipant[];
   targets: string[];
   filters: string[];
+  autoListingUsers?: boolean;
+  autoKickOnEnter: boolean;
 }
 
 export interface MigPyEngineSnapshot {

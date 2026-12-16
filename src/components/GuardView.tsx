@@ -76,6 +76,7 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
     kickDelayMs?: number;
     targets?: string[];
     filters?: string[];
+    autoKickOnEnter?: boolean;
   }) => {
     try {
       await apiRequest('/api/guard/lists', 'POST', patch);
@@ -268,6 +269,7 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
   };
 
   const isReady = guard.loggedIn && guard.phase === 'ready';
+  const isFetchingUsers = busy === 'users' || Boolean(guard.autoListingUsers);
 
   return (
     <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-start">
@@ -438,6 +440,37 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
             </label>
           </div>
 
+          <div
+            className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 ${theme.inputBg} ${theme.inputBorder}`}
+          >
+            <div className="min-w-0">
+              <p className="text-xs font-bold uppercase tracking-wider">Auto Kick</p>
+              <p className={`text-[10px] ${theme.textMuted}`}>
+                Langsung kick username yang has entered
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(guard.autoKickOnEnter)}
+              aria-label="Toggle Auto Kick Has Entered"
+              onClick={() => void pushListsPatch({ autoKickOnEnter: !guard.autoKickOnEnter })}
+              className={`relative inline-flex h-7 w-14 shrink-0 items-center rounded-lg border px-1 text-[10px] font-extrabold uppercase transition-colors ${
+                guard.autoKickOnEnter
+                  ? 'border-rose-400/60 bg-rose-500/20 text-rose-300 justify-end'
+                  : `${theme.cardBorder} ${theme.darkBtn} justify-start`
+              }`}
+            >
+              <span
+                className={`inline-flex h-5 w-6 items-center justify-center rounded ${
+                  guard.autoKickOnEnter ? 'bg-rose-500 text-white' : 'bg-slate-600 text-slate-200'
+                }`}
+              >
+                {guard.autoKickOnEnter ? 'ON' : 'OFF'}
+              </span>
+            </button>
+          </div>
+
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
@@ -461,11 +494,11 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
 
           <button
             type="button"
-            disabled={busy === 'users'}
+            disabled={isFetchingUsers}
             onClick={() => void handleFetchUsers()}
             className={`inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold uppercase tracking-wider whitespace-nowrap disabled:opacity-50 ${theme.darkBtn}`}
           >
-            <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${busy === 'users' ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${isFetchingUsers ? 'animate-spin' : ''}`} />
             <span>LIST USER</span>
           </button>
         </div>
@@ -487,12 +520,12 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
               </div>
               <button
                 type="button"
-                disabled={busy === 'users'}
+                disabled={isFetchingUsers}
                 onClick={() => void handleFetchUsers()}
                 title="Refresh List User"
                 className={`inline-flex h-7 w-7 items-center justify-center rounded ${theme.darkBtn}`}
               >
-                <RefreshCw className={`h-3 w-3 ${busy === 'users' ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`h-3 w-3 ${isFetchingUsers ? 'animate-spin' : ''}`} />
               </button>
             </div>
 

@@ -1,720 +1,718 @@
-import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useMemo, useState } from 'react';
 import {
+  DoorClosed,
+  DoorOpen,
+  Filter,
+  LogIn,
+  LogOut,
   Plus,
   RefreshCw,
-  RotateCw,
-  ShieldCheck,
-  ShieldOff,
+  Shield,
+  Target,
   Trash2,
-  UserCheck,
-  UserX,
-  Zap,
+  Users,
 } from 'lucide-react';
-import type {
-  GuardConfig,
-  GuardRunState,
-  KickMethod,
-  MigPyAccountState,
-  RoomDetails,
-} from '../types';
+import type { GuardState } from '../types';
 import type { UiThemeTokens } from '../lib/themes';
 import { apiRequest } from '../lib/api';
 
 interface GuardViewProps {
   theme: UiThemeTokens;
-  accounts: MigPyAccountState[];
-  rooms: Record<string, RoomDetails>;
-  guardConfig: GuardConfig;
-  guardRun: GuardRunState;
-  roomInput: string;
-  onChangeRoomInput: (next: string) => void;
+  guard: GuardState;
   onNotify: (type: 'success' | 'error', message: string) => void;
 }
 
-type GuardNumericKey = 'scanIntervalMs' | 'rejoinDelayMs' | 'delaySocketMs' | 'loopCount';
-
-const GUARD_NUM_MIN: Record<GuardNumericKey, number> = {
-  scanIntervalMs: 500,
-  rejoinDelayMs: 0,
-  delaySocketMs: 0,
-  loopCount: 1,
+const PHASE_LABEL: Record<string, string> = {
+  disconnected: 'Offline',
+  rest_logging_in: 'Login REST...',
+  udp_hello: 'UDP Hello...',
+  udp_challenge: 'UDP Challenge...',
+  udp_proof: 'UDP Proof...',
+  ready: 'Ready',
+  reconnecting: 'Reconnecting...',
+  error: 'Error',
 };
 
-function clampGuardNum(key: GuardNumericKey, raw: string, fallback: number): number {
-  const trimmed = raw.trim();
-  if (!trimmed) return Math.max(GUARD_NUM_MIN[key], fallback);
-  const parsed = Number(trimmed);
-  if (!Number.isFinite(parsed)) return Math.max(GUARD_NUM_MIN[key], fallback);
-  return Math.max(GUARD_NUM_MIN[key], Math.floor(parsed));
-}
+export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotify }) => {
+  const [usernameInput, setUsernameInput] = useState(guard.username || '');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [roomInput, setRoomInput] = useState(guard.roomId || 'goths');
+  const [kickDelayInput, setKickDelayInput] = useState(String(guard.kickDelayMs ?? 50));
+  const [kickDelayFocused, setKickDelayFocused] = useState(false);
+  const [targetInput, setTargetInput] = useState('');
+  const [filterInput, setFilterInput] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
 
-export const GuardView: React.FC<GuardViewProps> = memo(
-  ({
-    theme,
-    accounts,
-    rooms,
-    guardConfig,
-    guardRun,
-    roomInput,
-    onChangeRoomInput,
-    onNotify,
+  useEffect(() => {
+    if (guard.roomId && guard.roomId !== roomInput) {
+      setRoomInput(guard.roomId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [guard.roomId]);
+
+  useEffect(() => {
+    if (!kickDelayFocused) {
+      setKickDelayInput(String(guard.kickDelayMs ?? 50));
+    }
+  }, [guard.kickDelayMs, kickDelayFocused]);
+
+  useEffect(() => {
+    if (guard.loggedIn && guard.username && !usernameInput) {
+      setUsernameInput(guard.username);
+    }
+  }, [guard.loggedIn, guard.username, usernameInput]);
+
+  const filterSet = useMemo(
+    () => new Set(guard.filters.map((f) => f.toLowerCase())),
+    [guard.filters]
+  );
+  const targetSet = useMemo(
+    () => new Set(guard.targets.map((t) => t.toLowerCase())),
+    [guard.targets]
+  );
+
+  const pushListsPatch = async (patch: {
+    roomId?: string;
+    kickDelayMs?: number;
+    targets?: string[];
+    filters?: string[];
   }) => {
-    const [localCfg, setLocalCfg] = useState<GuardConfig>(guardConfig);
-    const [numDrafts, setNumDrafts] = useState<Record<GuardNumericKey, string>>({
-      scanIntervalMs: String(guardConfig.scanIntervalMs),
-      rejoinDelayMs: String(guardConfig.rejoinDelayMs),
-      delaySocketMs: String(guardConfig.delaySocketMs),
-      loopCount: String(guardConfig.loopCount),
+    try {
+      await apiRequest('/api/guard/lists', 'POST', patch);
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    }
+  };
+
+  const handleLoginGuard = async () => {
+    const username = usernameInput.trim();
+    if (!username || !passwordInput) {
+      onNotify('error', 'Username Guard dan Password Guard wajib diisi.');
+      return;
+    }
+    setBusy('login');
+    try {
+      await apiRequest('/api/guard/login', 'POST', {
+        username,
+        password: passwordInput,
+      });
+      onNotify('success', `Guard "${username}" login.`);
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleLogoutGuard = async () => {
+    setBusy('logout');
+    try {
+      await apiRequest('/api/guard/logout', 'POST');
+      onNotify('success', 'Guard logout.');
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleEnterRoom = async () => {
+    const roomId = roomInput.trim();
+    if (!roomId) {
+      onNotify('error', 'Nama Room wajib diisi.');
+      return;
+    }
+    setBusy('enter');
+    try {
+      await apiRequest('/api/guard/enter', 'POST', { roomId });
+      onNotify('success', `Guard masuk room "${roomId}".`);
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleLeaveRoom = async () => {
+    setBusy('leave');
+    try {
+      await apiRequest('/api/guard/leave', 'POST', { roomId: roomInput.trim() });
+      onNotify('success', 'Guard keluar dari room.');
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleFetchUsers = async () => {
+    const roomId = roomInput.trim();
+    if (!roomId) {
+      onNotify('error', 'Nama Room wajib diisi.');
+      return;
+    }
+    setBusy('users');
+    try {
+      const res = await apiRequest<{ guard: GuardState }>('/api/guard/users', 'POST', { roomId });
+      onNotify('success', `${res.guard.roomUsers.length} user ditemukan di "${roomId}".`);
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleToggleUserTarget = (username: string) => {
+    const lower = username.toLowerCase();
+    if (filterSet.has(lower)) {
+      onNotify('error', `"${username}" ada di List Filter.`);
+      return;
+    }
+    const nextTargets = targetSet.has(lower)
+      ? guard.targets.filter((t) => t.toLowerCase() !== lower)
+      : [...guard.targets, username];
+    void pushListsPatch({ targets: nextTargets });
+  };
+
+  const handleAddTargetManual = (e: React.FormEvent) => {
+    e.preventDefault();
+    const items = targetInput
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (items.length === 0) return;
+
+    const existing = new Set(guard.targets.map((t) => t.toLowerCase()));
+    const next = [...guard.targets];
+    let skippedFiltered = 0;
+
+    for (const item of items) {
+      const lower = item.toLowerCase();
+      if (filterSet.has(lower)) {
+        skippedFiltered += 1;
+        continue;
+      }
+      if (!existing.has(lower)) {
+        existing.add(lower);
+        next.push(item);
+      }
+    }
+
+    setTargetInput('');
+    if (skippedFiltered > 0 && next.length === guard.targets.length) {
+      onNotify('error', 'Username termasuk dalam List Filter.');
+      return;
+    }
+    void pushListsPatch({ targets: next });
+  };
+
+  const handleAddFilterItems = (rawItems: string[]) => {
+    if (rawItems.length === 0) return;
+    const existing = new Set(guard.filters.map((f) => f.toLowerCase()));
+    const nextFilters = [...guard.filters];
+    for (const raw of rawItems) {
+      const clean = raw.trim();
+      const lower = clean.toLowerCase();
+      if (clean && !existing.has(lower)) {
+        existing.add(lower);
+        nextFilters.push(clean);
+      }
+    }
+    const nextTargets = guard.targets.filter((t) => !existing.has(t.toLowerCase()));
+    void pushListsPatch({ filters: nextFilters, targets: nextTargets });
+  };
+
+  const handleAddFilterManual = (e: React.FormEvent) => {
+    e.preventDefault();
+    const items = filterInput
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (items.length === 0) return;
+    setFilterInput('');
+    handleAddFilterItems(items);
+  };
+
+  const handleRemoveTarget = (username: string) => {
+    const lower = username.toLowerCase();
+    void pushListsPatch({
+      targets: guard.targets.filter((t) => t.toLowerCase() !== lower),
     });
-    const focusedFieldRef = useRef<GuardNumericKey | null>(null);
-    const [whitelistInput, setWhitelistInput] = useState('');
-    const [busy, setBusy] = useState<string | null>(null);
-    const [monitorTab, setMonitorTab] = useState<'room' | 'events'>('room');
+  };
 
-    useEffect(() => {
-      setLocalCfg(guardConfig);
-      setNumDrafts((prev) => ({
-        scanIntervalMs:
-          focusedFieldRef.current === 'scanIntervalMs'
-            ? prev.scanIntervalMs
-            : String(guardConfig.scanIntervalMs),
-        rejoinDelayMs:
-          focusedFieldRef.current === 'rejoinDelayMs'
-            ? prev.rejoinDelayMs
-            : String(guardConfig.rejoinDelayMs),
-        delaySocketMs:
-          focusedFieldRef.current === 'delaySocketMs'
-            ? prev.delaySocketMs
-            : String(guardConfig.delaySocketMs),
-        loopCount:
-          focusedFieldRef.current === 'loopCount'
-            ? prev.loopCount
-            : String(guardConfig.loopCount),
-      }));
-    }, [guardConfig]);
+  const handleKickTargets = async () => {
+    if (!isReady) {
+      onNotify('error', 'Guard belum ready.');
+      return;
+    }
+    if (guard.targets.length === 0) {
+      onNotify('error', 'List Target kosong.');
+      return;
+    }
+    setBusy('kick');
+    try {
+      await apiRequest('/api/guard/kick', 'POST', { roomId: roomInput.trim() });
+      onNotify('success', `Mengirim kick ke ${guard.targets.length} target.`);
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
 
-    const cleanRoom = roomInput.trim() || localCfg.roomId.trim();
-    const activeRoomDetails = useMemo(() => {
-      if (!cleanRoom) return undefined;
-      const lower = cleanRoom.toLowerCase();
-      return Object.values(rooms).find((r) => r.roomId.toLowerCase() === lower);
-    }, [rooms, cleanRoom]);
+  const handleRemoveFilter = (username: string) => {
+    const lower = username.toLowerCase();
+    void pushListsPatch({
+      filters: guard.filters.filter((f) => f.toLowerCase() !== lower),
+    });
+  };
 
-    const roomUsers = activeRoomDetails?.users ?? [];
-    const readyAccounts = useMemo(
-      () => accounts.filter((a) => a.phase === 'ready'),
-      [accounts]
-    );
-    const selfSet = useMemo(
-      () => new Set(accounts.map((a) => a.username.toLowerCase())),
-      [accounts]
-    );
-    const whitelistSet = useMemo(
-      () => new Set(localCfg.whitelist.map((w) => w.toLowerCase())),
-      [localCfg.whitelist]
-    );
+  const isReady = guard.loggedIn && guard.phase === 'ready';
 
-    const inRoomCount = useMemo(() => {
-      if (!cleanRoom) return 0;
-      const lower = cleanRoom.toLowerCase();
-      return readyAccounts.filter(
-        (a) =>
-          a.activeRoom?.toLowerCase() === lower ||
-          a.joinedRooms.some((r) => r.toLowerCase() === lower)
-      ).length;
-    }, [readyAccounts, cleanRoom]);
-
-    const intruderList = useMemo(
-      () =>
-        roomUsers.filter((u) => {
-          const lower = u.username.toLowerCase();
-          return !selfSet.has(lower) && !whitelistSet.has(lower);
-        }),
-      [roomUsers, selfSet, whitelistSet]
-    );
-
-    const pushConfigPatch = (patch: Partial<GuardConfig>) => {
-      setLocalCfg((prev) => ({ ...prev, ...patch }));
-      void apiRequest('/api/guard/config', 'POST', patch).catch((err: Error) => {
-        onNotify('error', err.message);
-      });
-    };
-
-    const handleNumericChange = (key: GuardNumericKey, raw: string) => {
-      const digitsOnly = raw.replace(/[^\d]/g, '');
-      setNumDrafts((prev) => ({ ...prev, [key]: digitsOnly }));
-      if (digitsOnly !== '') {
-        const clamped = clampGuardNum(key, digitsOnly, localCfg[key]);
-        pushConfigPatch({ [key]: clamped });
-      }
-    };
-
-    const handleNumericBlur = (key: GuardNumericKey) => {
-      focusedFieldRef.current = null;
-      const clamped = clampGuardNum(key, numDrafts[key], localCfg[key]);
-      setNumDrafts((prev) => ({ ...prev, [key]: String(clamped) }));
-      pushConfigPatch({ [key]: clamped });
-    };
-
-    const handleToggleGuard = async () => {
-      if (guardRun.running) {
-        setBusy('stop');
-        try {
-          await apiRequest('/api/guard/stop', 'POST');
-          onNotify('success', 'Guard dihentikan.');
-        } catch (err) {
-          onNotify('error', (err as Error).message);
-        } finally {
-          setBusy(null);
-        }
-        return;
-      }
-
-      if (!cleanRoom) {
-        onNotify('error', 'Nama Room Guard wajib diisi.');
-        return;
-      }
-      setBusy('start');
-      try {
-        const payload: GuardConfig = {
-          ...localCfg,
-          roomId: cleanRoom,
-          scanIntervalMs: clampGuardNum('scanIntervalMs', numDrafts.scanIntervalMs, localCfg.scanIntervalMs),
-          rejoinDelayMs: clampGuardNum('rejoinDelayMs', numDrafts.rejoinDelayMs, localCfg.rejoinDelayMs),
-          delaySocketMs: clampGuardNum('delaySocketMs', numDrafts.delaySocketMs, localCfg.delaySocketMs),
-          loopCount: clampGuardNum('loopCount', numDrafts.loopCount, localCfg.loopCount),
-        };
-        await apiRequest('/api/guard/start', 'POST', payload);
-        onNotify('success', `Guard aktif menjaga room "${cleanRoom}".`);
-      } catch (err) {
-        onNotify('error', (err as Error).message);
-      } finally {
-        setBusy(null);
-      }
-    };
-
-    const handleScanRoom = async () => {
-      if (!cleanRoom) {
-        onNotify('error', 'Nama Room wajib diisi.');
-        return;
-      }
-      setBusy('scan');
-      try {
-        const res = await apiRequest<{ room: RoomDetails }>('/api/rooms/users', 'POST', {
-          roomId: cleanRoom,
-        });
-        onNotify('success', `${res.room.users.length} user terdeteksi di ${cleanRoom}.`);
-      } catch (err) {
-        onNotify('error', (err as Error).message);
-      } finally {
-        setBusy(null);
-      }
-    };
-
-    const handleAddWhitelist = (rawNames?: string) => {
-      const source = rawNames ?? whitelistInput;
-      const incoming = source
-        .split(/[\n,]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (incoming.length === 0) return;
-
-      const existingLower = new Set(localCfg.whitelist.map((w) => w.toLowerCase()));
-      const merged = [...localCfg.whitelist];
-      for (const name of incoming) {
-        if (!existingLower.has(name.toLowerCase())) {
-          existingLower.add(name.toLowerCase());
-          merged.push(name);
-        }
-      }
-      if (!rawNames) setWhitelistInput('');
-      pushConfigPatch({ whitelist: merged });
-    };
-
-    const handleRemoveWhitelist = (username: string) => {
-      const lower = username.toLowerCase();
-      pushConfigPatch({
-        whitelist: localCfg.whitelist.filter((w) => w.toLowerCase() !== lower),
-      });
-    };
-
-    const handleKickSingleIntruder = async (username: string) => {
-      if (!cleanRoom) return;
-      if (readyAccounts.length === 0) {
-        onNotify('error', 'Belum ada socket yang ready.');
-        return;
-      }
-      setBusy(`kick:${username}`);
-      try {
-        await apiRequest('/api/rooms/message', 'POST', {
-          accountId: 'ALL',
-          roomId: cleanRoom,
-          content: `/kick ${username}`,
-        });
-        onNotify('success', `Perintah kick "${username}" dikirim dari ${readyAccounts.length} socket.`);
-      } catch (err) {
-        onNotify('error', (err as Error).message);
-      } finally {
-        setBusy(null);
-      }
-    };
-
-    return (
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-start">
-        {/* Left Column: Room, Protection Toggles, Timing & Start/Stop */}
-        <div className="space-y-3 lg:col-span-5">
-          <section className={`rounded-xl border p-3.5 sm:p-4 space-y-3 ${theme.cardBg} ${theme.cardBorder}`}>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className={`h-4 w-4 ${guardRun.running ? 'text-emerald-400' : theme.textMuted}`} />
-                <h2 className="text-sm font-bold uppercase tracking-wider">Room Guard</h2>
-              </div>
-              <span
-                className={`font-mono text-[11px] font-bold uppercase ${
-                  guardRun.running ? 'text-emerald-400' : theme.textMuted
-                }`}
-              >
-                {guardRun.running ? 'AKTIF' : 'NONAKTIF'}
-              </span>
-            </div>
-
-            {/* Room Input + Scan */}
-            <div className="space-y-1">
-              <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-                ROOM DIJAGA
-              </span>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={roomInput}
-                  onChange={(e) => {
-                    onChangeRoomInput(e.target.value);
-                    setLocalCfg((prev) => ({ ...prev, roomId: e.target.value }));
-                  }}
-                  onBlur={() => {
-                    const clean = roomInput.trim();
-                    if (clean && clean !== guardConfig.roomId) {
-                      pushConfigPatch({ roomId: clean });
-                    }
-                  }}
-                  placeholder="goths"
-                  className={`h-10 min-w-0 flex-1 rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
-                />
-                <button
-                  type="button"
-                  disabled={busy === 'scan'}
-                  onClick={() => void handleScanRoom()}
-                  className={`inline-flex h-10 items-center gap-1.5 rounded-lg px-3 text-xs font-bold uppercase tracking-wider whitespace-nowrap shrink-0 disabled:opacity-50 ${theme.darkBtn}`}
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${busy === 'scan' ? 'animate-spin' : ''}`} />
-                  <span>SCAN</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Protection Toggles */}
-            <div className={`divide-y ${theme.cardBorder} rounded-lg border ${theme.inputBg} ${theme.inputBorder}`}>
-              <label className="flex cursor-pointer items-center justify-between gap-3 px-3 py-2.5">
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold">Auto Rejoin</p>
-                  <p className={`text-[11px] truncate ${theme.textMuted}`}>
-                    Masuk ulang otomatis jika socket ter-kick
-                  </p>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={localCfg.autoRejoin}
-                  onChange={(e) => pushConfigPatch({ autoRejoin: e.target.checked })}
-                  className="h-4 w-4 shrink-0 accent-[#10B981]"
-                />
-              </label>
-
-              <label className="flex cursor-pointer items-center justify-between gap-3 px-3 py-2.5">
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold">Auto Kick Intruder</p>
-                  <p className={`text-[11px] truncate ${theme.textMuted}`}>
-                    Kick user di luar whitelist &amp; troop
-                  </p>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={localCfg.autoKickIntruder}
-                  onChange={(e) => pushConfigPatch({ autoKickIntruder: e.target.checked })}
-                  className="h-4 w-4 shrink-0 accent-[#10B981]"
-                />
-              </label>
-
-              <label className="flex cursor-pointer items-center justify-between gap-3 px-3 py-2.5">
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold">Counter Vote</p>
-                  <p className={`text-[11px] truncate ${theme.textMuted}`}>
-                    Balas kick saat whitelist/troop divote
-                  </p>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={localCfg.counterVote}
-                  onChange={(e) => pushConfigPatch({ counterVote: e.target.checked })}
-                  className="h-4 w-4 shrink-0 accent-[#10B981]"
-                />
-              </label>
-            </div>
-
-            {/* Timing & Kick Parameters */}
-            <div className="grid grid-cols-2 gap-2">
-              <label className="block space-y-1">
-                <span className={`block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
-                  SCAN INTERVAL (MS)
-                </span>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={numDrafts.scanIntervalMs}
-                  onFocus={() => {
-                    focusedFieldRef.current = 'scanIntervalMs';
-                  }}
-                  onBlur={() => handleNumericBlur('scanIntervalMs')}
-                  onChange={(e) => handleNumericChange('scanIntervalMs', e.target.value)}
-                  className={`h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
-                />
-              </label>
-              <label className="block space-y-1">
-                <span className={`block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
-                  REJOIN DELAY (MS)
-                </span>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={numDrafts.rejoinDelayMs}
-                  onFocus={() => {
-                    focusedFieldRef.current = 'rejoinDelayMs';
-                  }}
-                  onBlur={() => handleNumericBlur('rejoinDelayMs')}
-                  onChange={(e) => handleNumericChange('rejoinDelayMs', e.target.value)}
-                  className={`h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
-                />
-              </label>
-              <label className="block space-y-1">
-                <span className={`block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
-                  DELAY SOCKET (MS)
-                </span>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={numDrafts.delaySocketMs}
-                  onFocus={() => {
-                    focusedFieldRef.current = 'delaySocketMs';
-                  }}
-                  onBlur={() => handleNumericBlur('delaySocketMs')}
-                  onChange={(e) => handleNumericChange('delaySocketMs', e.target.value)}
-                  className={`h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
-                />
-              </label>
-              <label className="block space-y-1">
-                <span className={`block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
-                  LOOP KICK
-                </span>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={numDrafts.loopCount}
-                  onFocus={() => {
-                    focusedFieldRef.current = 'loopCount';
-                  }}
-                  onBlur={() => handleNumericBlur('loopCount')}
-                  onChange={(e) => handleNumericChange('loopCount', e.target.value)}
-                  className={`h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
-                />
-              </label>
-            </div>
-
-            {/* Kick Method */}
-            <div className="space-y-1">
-              <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-                METODE COUNTER KICK
-              </span>
-              <div className={`grid grid-cols-2 gap-1 rounded-lg border p-1 ${theme.inputBg} ${theme.inputBorder}`}>
-                {(
-                  [
-                    { id: 'paralel', label: 'Paralel', Icon: Zap },
-                    { id: 'rotary', label: 'Rotary', Icon: RotateCw },
-                  ] as Array<{ id: KickMethod; label: string; Icon: React.ComponentType<{ className?: string }> }>
-                ).map(({ id, label, Icon }) => {
-                  const active = localCfg.kickMethod === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => pushConfigPatch({ kickMethod: id })}
-                      className={`flex h-9 items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition-colors ${
-                        active
-                          ? 'border border-sky-500/50 bg-sky-500/15 text-sky-400'
-                          : `${theme.textMuted} hover:bg-slate-500/10`
-                      }`}
-                    >
-                      <Icon className="h-3.5 w-3.5" />
-                      <span>{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Start / Stop Guard Button */}
-            <button
-              type="button"
-              disabled={busy === 'start' || busy === 'stop'}
-              onClick={() => void handleToggleGuard()}
-              className={`flex h-11 w-full items-center justify-center gap-2 rounded-lg text-xs font-extrabold uppercase tracking-wider transition-colors disabled:opacity-50 ${
-                guardRun.running ? theme.coralBtn : theme.emeraldBtn
-              }`}
-            >
-              {guardRun.running ? (
-                <>
-                  <ShieldOff className="h-4 w-4" />
-                  <span>STOP GUARD</span>
-                </>
-              ) : (
-                <>
-                  <ShieldCheck className="h-4 w-4" />
-                  <span>AKTIFKAN GUARD</span>
-                </>
-              )}
-            </button>
-          </section>
-
-          {/* Compact Status Strip */}
-          <section className={`rounded-xl border px-3.5 py-2.5 space-y-1 ${theme.cardBg} ${theme.cardBorder}`}>
-            <p className={`text-xs truncate ${theme.textPrimary}`}>{guardRun.statusText}</p>
-            <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] tabular-nums ${theme.textMuted}`}>
-              <span>
-                Socket <strong className={inRoomCount > 0 ? 'text-emerald-400' : theme.textPrimary}>{inRoomCount}/{readyAccounts.length}</strong>
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Scan <strong className={theme.textPrimary}>{guardRun.scansCount}</strong>
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Intruder <strong className={intruderList.length > 0 ? 'text-rose-400' : theme.textPrimary}>{guardRun.intrudersDetected}</strong>
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Kick <strong className="text-amber-400">{guardRun.kicksSent}</strong>
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Rejoin <strong className="text-sky-400">{guardRun.rejoinsCount}</strong>
-              </span>
-            </div>
-          </section>
+  return (
+    <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-start">
+      {/* Left Card: Guard Auth & Room Controls */}
+      <section
+        className={`rounded-xl border p-3.5 sm:p-4 space-y-3 lg:col-span-4 ${theme.cardBg} ${theme.cardBorder}`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Shield className={`h-4 w-4 ${isReady ? 'text-emerald-400' : theme.textMuted}`} />
+            <h2 className="text-sm font-bold uppercase tracking-wider">Guard</h2>
+          </div>
+          <span
+            className={`font-mono text-[11px] font-bold uppercase ${
+              isReady
+                ? 'text-emerald-400'
+                : guard.phase === 'error'
+                  ? 'text-rose-400'
+                  : theme.textMuted
+            }`}
+          >
+            {PHASE_LABEL[guard.phase] || guard.phase}
+          </span>
         </div>
 
-        {/* Right Column: Whitelist + Live Room Monitor & Guard Log */}
-        <div className="space-y-3 lg:col-span-7">
-          {/* Whitelist Manager */}
-          <section className={`rounded-xl border p-3.5 sm:p-4 space-y-2.5 ${theme.cardBg} ${theme.cardBorder}`}>
+        {/* Username & Password Guard */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleLoginGuard();
+          }}
+          className="space-y-2.5"
+        >
+          <label className="block space-y-1">
+            <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+              Username Guard
+            </span>
+            <input
+              type="text"
+              value={usernameInput}
+              onChange={(e) => setUsernameInput(e.target.value)}
+              placeholder="Username guard"
+              autoComplete="username"
+              className={`h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+            />
+          </label>
+
+          <label className="block space-y-1">
+            <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+              Password Guard
+            </span>
+            <input
+              type="password"
+              value={passwordInput}
+              onChange={(e) => setPasswordInput(e.target.value)}
+              placeholder="Password guard"
+              autoComplete="current-password"
+              className={`h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+            />
+          </label>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="submit"
+              disabled={busy === 'login'}
+              className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap disabled:opacity-50 ${theme.emeraldBtn}`}
+            >
+              <LogIn className="h-3.5 w-3.5 shrink-0" />
+              <span>LOGIN GUARD</span>
+            </button>
+            <button
+              type="button"
+              disabled={busy === 'logout' || !guard.loggedIn}
+              onClick={() => void handleLogoutGuard()}
+              className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap disabled:opacity-50 ${theme.coralBtn}`}
+            >
+              <LogOut className="h-3.5 w-3.5 shrink-0" />
+              <span>LOGOUT GUARD</span>
+            </button>
+          </div>
+        </form>
+
+        {/* Compact Status Line */}
+        <div className={`rounded-lg border px-3 py-2 space-y-0.5 ${theme.inputBg} ${theme.inputBorder}`}>
+          <div className={`flex flex-wrap items-center justify-between gap-2 text-xs font-mono ${theme.textMuted}`}>
+            <span className="truncate">
+              User:{' '}
+              <strong className={theme.textPrimary}>
+                {guard.loggedIn ? guard.username : '-'}
+              </strong>
+            </span>
+            <span className="truncate">
+              Room:{' '}
+              <strong className={guard.activeRoom ? 'text-emerald-400' : theme.textPrimary}>
+                {guard.activeRoom || '-'}
+              </strong>
+            </span>
+            <span className="tabular-nums">
+              Ping:{' '}
+              <strong className={theme.textPrimary}>
+                {guard.latencyMs !== null ? `${guard.latencyMs}ms` : '-'}
+              </strong>
+            </span>
+          </div>
+          {guard.lastError && (
+            <p className="text-[11px] text-rose-400 break-words">{guard.lastError}</p>
+          )}
+        </div>
+
+        {/* Room & Delay Kick Textboxes + Enter / Leave / List User */}
+        <div className={`border-t pt-3 space-y-2.5 ${theme.cardBorder}`}>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <label className="block space-y-1 sm:col-span-2">
+              <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+                Room
+              </span>
+              <input
+                type="text"
+                value={roomInput}
+                onChange={(e) => setRoomInput(e.target.value)}
+                onBlur={() => {
+                  const clean = roomInput.trim();
+                  if (clean && clean !== guard.roomId) {
+                    void pushListsPatch({ roomId: clean });
+                  }
+                }}
+                placeholder="goths"
+                className={`h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+              />
+            </label>
+
+            <label className="block space-y-1 sm:col-span-1">
+              <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+                Delay Kick (ms)
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={30000}
+                step={5}
+                value={kickDelayInput}
+                onFocus={() => setKickDelayFocused(true)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setKickDelayInput(val);
+                  const parsed = Number(val);
+                  if (val.trim() !== '' && Number.isFinite(parsed) && parsed >= 0) {
+                    const clamped = Math.min(30_000, Math.floor(parsed));
+                    void pushListsPatch({ kickDelayMs: clamped });
+                  }
+                }}
+                onBlur={() => {
+                  setKickDelayFocused(false);
+                  const parsed = Number(kickDelayInput);
+                  if (!Number.isFinite(parsed) || kickDelayInput.trim() === '') {
+                    setKickDelayInput(String(guard.kickDelayMs ?? 50));
+                    return;
+                  }
+                  const clamped = Math.max(0, Math.min(30_000, Math.floor(parsed)));
+                  setKickDelayInput(String(clamped));
+                  if (clamped !== guard.kickDelayMs) {
+                    void pushListsPatch({ kickDelayMs: clamped });
+                  }
+                }}
+                placeholder="50"
+                className={`h-10 w-full rounded-lg border px-3 text-sm font-mono tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={busy === 'enter' || !isReady}
+              onClick={() => void handleEnterRoom()}
+              className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap disabled:opacity-50 ${theme.limeBtn}`}
+            >
+              <DoorOpen className="h-3.5 w-3.5 shrink-0" />
+              <span>ENTER</span>
+            </button>
+            <button
+              type="button"
+              disabled={busy === 'leave' || !guard.loggedIn}
+              onClick={() => void handleLeaveRoom()}
+              className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap disabled:opacity-50 ${theme.darkBtn}`}
+            >
+              <DoorClosed className="h-3.5 w-3.5 shrink-0" />
+              <span>LEAVE</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            disabled={busy === 'users'}
+            onClick={() => void handleFetchUsers()}
+            className={`inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold uppercase tracking-wider whitespace-nowrap disabled:opacity-50 ${theme.darkBtn}`}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${busy === 'users' ? 'animate-spin' : ''}`} />
+            <span>LIST USER</span>
+          </button>
+        </div>
+      </section>
+
+      {/* Right Card: 3 Listboxes (List User, List Target, List Filter) */}
+      <section
+        className={`rounded-xl border p-3.5 sm:p-4 lg:col-span-8 ${theme.cardBg} ${theme.cardBorder}`}
+      >
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          {/* Listbox 1: LIST USER */}
+          <div className="flex flex-col space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <UserCheck className="h-4 w-4 text-emerald-400" />
-                <h2 className="text-xs font-bold uppercase tracking-wider">
-                  Whitelist Aman ({localCfg.whitelist.length})
-                </h2>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Users className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                <h3 className="text-xs font-bold uppercase tracking-wider truncate">
+                  List User ({guard.roomUsers.length})
+                </h3>
               </div>
-              {localCfg.whitelist.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => pushConfigPatch({ whitelist: [] })}
-                  className={`inline-flex h-7 items-center gap-1 rounded px-2 text-[11px] font-semibold ${theme.darkBtn}`}
-                >
-                  <Trash2 className="h-3 w-3" />
-                  <span>Kosongkan</span>
-                </button>
+              <button
+                type="button"
+                disabled={busy === 'users'}
+                onClick={() => void handleFetchUsers()}
+                title="Refresh List User"
+                className={`inline-flex h-7 w-7 items-center justify-center rounded ${theme.darkBtn}`}
+              >
+                <RefreshCw className={`h-3 w-3 ${busy === 'users' ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+
+            <div
+              role="listbox"
+              aria-label="List User"
+              className={`h-72 overflow-y-auto rounded-lg border divide-y ${theme.cardBorder} ${theme.inputBg}`}
+            >
+              {guard.roomUsers.length === 0 ? (
+                <p className={`px-3 py-8 text-center text-xs ${theme.textMuted}`}>
+                  Kosong. Tekan ENTER atau LIST USER.
+                </p>
+              ) : (
+                guard.roomUsers.map((u) => {
+                  const lower = u.username.toLowerCase();
+                  const isFiltered = filterSet.has(lower);
+                  const isTargeted = targetSet.has(lower);
+                  return (
+                    <div
+                      key={u.username}
+                      role="option"
+                      aria-selected={isTargeted}
+                      className={`flex items-center justify-between gap-1.5 px-2.5 py-2 text-xs ${
+                        isFiltered ? 'opacity-55' : ''
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleToggleUserTarget(u.username)}
+                        title={
+                          isFiltered
+                            ? `${u.username} ada di Filter`
+                            : isTargeted
+                              ? `Hapus ${u.username} dari Target`
+                              : `Masukkan ${u.username} ke Target`
+                        }
+                        className="flex min-w-0 flex-1 items-center justify-between gap-1.5 text-left"
+                      >
+                        <span
+                          className={`truncate font-mono ${
+                            isTargeted ? 'font-bold text-rose-400' : theme.textPrimary
+                          }`}
+                        >
+                          {u.username}
+                        </span>
+                        {isFiltered ? (
+                          <span className="shrink-0 font-mono text-[10px] font-bold text-amber-400">
+                            FILTER
+                          </span>
+                        ) : isTargeted ? (
+                          <span className="shrink-0 font-mono text-[10px] font-bold text-rose-400">
+                            TARGET
+                          </span>
+                        ) : null}
+                      </button>
+                      {!isFiltered && (
+                        <button
+                          type="button"
+                          onClick={() => handleAddFilterItems([u.username])}
+                          title={`Masukkan ${u.username} ke List Filter`}
+                          className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${theme.darkBtn}`}
+                        >
+                          +Filter
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Listbox 2: LIST TARGET */}
+          <div className="flex flex-col space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Target className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                <h3 className="text-xs font-bold uppercase tracking-wider truncate">
+                  List Target ({guard.targets.length})
+                </h3>
+              </div>
+              {guard.targets.length > 0 && (
+                <div className="flex items-center gap-1">
+                  {isReady && (
+                    <button
+                      type="button"
+                      disabled={busy === 'kick'}
+                      onClick={() => void handleKickTargets()}
+                      title="Kick semua List Target"
+                      className={`inline-flex h-7 items-center gap-1 rounded px-2 text-[10px] font-bold uppercase disabled:opacity-50 ${theme.coralBtn}`}
+                    >
+                      <span>Kick</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void pushListsPatch({ targets: [] })}
+                    title="Kosongkan List Target"
+                    className={`inline-flex h-7 items-center gap-1 rounded px-2 text-[10px] font-bold uppercase ${theme.darkBtn}`}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>Clear</span>
+                  </button>
+                </div>
               )}
             </div>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleAddWhitelist();
-              }}
-              className="flex items-center gap-2"
-            >
+            <form onSubmit={handleAddTargetManual} className="flex items-center gap-1.5">
               <input
                 type="text"
-                value={whitelistInput}
-                onChange={(e) => setWhitelistInput(e.target.value)}
-                placeholder="Tambah username aman (pisahkan koma)..."
-                className={`h-10 min-w-0 flex-1 rounded-lg border px-3 text-xs font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                value={targetInput}
+                onChange={(e) => setTargetInput(e.target.value)}
+                placeholder="Tambah target..."
+                className={`h-8 min-w-0 flex-1 rounded-lg border px-2.5 text-xs font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
               <button
                 type="submit"
-                className={`inline-flex h-10 items-center gap-1 rounded-lg px-3.5 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap shrink-0 ${theme.limeBtn}`}
+                title="Tambah ke List Target"
+                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${theme.coralBtn}`}
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>TAMBAH</span>
               </button>
             </form>
 
-            {localCfg.whitelist.length === 0 ? (
-              <p className={`text-xs ${theme.textMuted}`}>
-                Belum ada whitelist manual. Semua akun troop yang login otomatis aman dari auto-kick.
-              </p>
-            ) : (
-              <div className="flex flex-wrap gap-1.5">
-                {localCfg.whitelist.map((name) => (
+            <div
+              role="listbox"
+              aria-label="List Target"
+              className={`h-[248px] overflow-y-auto rounded-lg border divide-y ${theme.cardBorder} ${theme.inputBg}`}
+            >
+              {guard.targets.length === 0 ? (
+                <p className={`px-3 py-8 text-center text-xs ${theme.textMuted}`}>
+                  Belum ada target. Klik user di List User atau tambah manual.
+                </p>
+              ) : (
+                guard.targets.map((name) => (
                   <button
                     key={name}
                     type="button"
-                    onClick={() => handleRemoveWhitelist(name)}
-                    title={`Hapus ${name} dari whitelist`}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-mono text-xs text-emerald-400 hover:bg-emerald-500/20"
+                    role="option"
+                    aria-selected={true}
+                    onClick={() => handleRemoveTarget(name)}
+                    title={`Hapus ${name} dari List Target`}
+                    className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-xs hover:bg-rose-500/10"
                   >
-                    <span>{name}</span>
-                    <span className="text-[11px] opacity-80">×</span>
+                    <span className="truncate font-mono font-medium text-rose-400">{name}</span>
+                    <span className={`shrink-0 text-xs ${theme.textMuted}`}>×</span>
                   </button>
-                ))}
-              </div>
-            )}
-          </section>
+                ))
+              )}
+            </div>
+          </div>
 
-          {/* Live Room Roster & Guard Activity */}
-          <section className={`rounded-xl border p-3.5 sm:p-4 space-y-3 ${theme.cardBg} ${theme.cardBorder}`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className={`inline-flex items-center gap-1 rounded-lg border p-1 ${theme.inputBg} ${theme.inputBorder}`}>
+          {/* Listbox 3: LIST FILTER */}
+          <div className="flex flex-col space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Filter className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                <h3 className="text-xs font-bold uppercase tracking-wider truncate">
+                  List Filter ({guard.filters.length})
+                </h3>
+              </div>
+              {guard.filters.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setMonitorTab('room')}
-                  className={`h-8 rounded-md px-3 text-xs font-bold uppercase tracking-wider transition-colors ${
-                    monitorTab === 'room' ? theme.limeBtn : theme.textMuted
-                  }`}
+                  onClick={() => void pushListsPatch({ filters: [] })}
+                  title="Kosongkan List Filter"
+                  className={`inline-flex h-7 items-center gap-1 rounded px-2 text-[10px] font-bold uppercase ${theme.darkBtn}`}
                 >
-                  User Room ({roomUsers.length})
+                  <Trash2 className="h-3 w-3" />
+                  <span>Clear</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setMonitorTab('events')}
-                  className={`h-8 rounded-md px-3 text-xs font-bold uppercase tracking-wider transition-colors ${
-                    monitorTab === 'events' ? theme.limeBtn : theme.textMuted
-                  }`}
-                >
-                  Log Guard ({guardRun.events.length})
-                </button>
-              </div>
-
-              {monitorTab === 'room' ? (
-                <span className={`font-mono text-xs tabular-nums ${theme.textMuted}`}>
-                  Intruder: <strong className={intruderList.length > 0 ? 'text-rose-400' : theme.textPrimary}>{intruderList.length}</strong>
-                </span>
-              ) : (
-                guardRun.events.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => void apiRequest('/api/guard/events/clear', 'POST')}
-                    className={`inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs ${theme.darkBtn}`}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>Bersihkan</span>
-                  </button>
-                )
               )}
             </div>
 
-            {monitorTab === 'room' ? (
-              <div className={`max-h-72 overflow-y-auto rounded-lg border divide-y ${theme.cardBorder} ${theme.inputBg}`}>
-                {roomUsers.length === 0 ? (
-                  <p className={`px-3 py-8 text-center text-xs ${theme.textMuted}`}>
-                    Belum ada data user room. Tekan SCAN atau aktifkan Guard.
-                  </p>
-                ) : (
-                  roomUsers.map((u) => {
-                    const lower = u.username.toLowerCase();
-                    const isSelf = selfSet.has(lower);
-                    const isSafe = whitelistSet.has(lower);
-                    const isIntruder = !isSelf && !isSafe;
+            <form onSubmit={handleAddFilterManual} className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={filterInput}
+                onChange={(e) => setFilterInput(e.target.value)}
+                placeholder="Tambah filter..."
+                className={`h-8 min-w-0 flex-1 rounded-lg border px-2.5 text-xs font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+              />
+              <button
+                type="submit"
+                title="Tambah ke List Filter"
+                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${theme.limeBtn}`}
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </form>
 
-                    return (
-                      <div
-                        key={u.username}
-                        className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="truncate font-mono font-medium">{u.username}</span>
-                          <span
-                            className={`text-[10px] font-bold uppercase tracking-wider ${
-                              isSelf
-                                ? 'text-sky-400'
-                                : isSafe
-                                  ? 'text-emerald-400'
-                                  : 'text-rose-400'
-                            }`}
-                          >
-                            {isSelf ? 'TROOP' : isSafe ? 'AMAN' : 'INTRUDER'}
-                          </span>
-                        </div>
-
-                        {isIntruder && (
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleAddWhitelist(u.username)}
-                              title={`Masukkan ${u.username} ke whitelist`}
-                              className={`inline-flex h-7 items-center gap-1 rounded px-2 text-[11px] font-semibold ${theme.darkBtn}`}
-                            >
-                              <UserCheck className="h-3 w-3 text-emerald-400" />
-                              <span>Aman</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busy === `kick:${u.username}`}
-                              onClick={() => void handleKickSingleIntruder(u.username)}
-                              title={`Kick ${u.username} sekarang`}
-                              className={`inline-flex h-7 items-center gap-1 rounded px-2 text-[11px] font-bold disabled:opacity-50 ${theme.coralBtn}`}
-                            >
-                              <UserX className="h-3 w-3" />
-                              <span>Kick</span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            ) : (
-              <div className={`max-h-72 overflow-y-auto rounded-lg border divide-y ${theme.cardBorder} ${theme.inputBg}`}>
-                {guardRun.events.length === 0 ? (
-                  <p className={`px-3 py-8 text-center text-xs ${theme.textMuted}`}>
-                    Belum ada aktivitas Guard.
-                  </p>
-                ) : (
-                  guardRun.events.map((ev) => (
-                    <div key={ev.id} className="flex items-start gap-2 px-3 py-2 text-xs">
-                      <span className={`font-mono text-[10px] tabular-nums shrink-0 pt-0.5 ${theme.textMuted}`}>
-                        {new Date(ev.timestamp).toLocaleTimeString('id-ID', { hour12: false })}
-                      </span>
-                      <span
-                        className={`font-mono text-[10px] font-bold uppercase shrink-0 pt-0.5 ${
-                          ev.kind === 'kick'
-                            ? 'text-rose-400'
-                            : ev.kind === 'rejoin'
-                              ? 'text-sky-400'
-                              : ev.kind === 'alert'
-                                ? 'text-amber-400'
-                                : 'text-emerald-400'
-                        }`}
-                      >
-                        {ev.kind}
-                      </span>
-                      <span className="break-words">{ev.message}</span>
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-          </section>
+            <div
+              role="listbox"
+              aria-label="List Filter"
+              className={`h-[248px] overflow-y-auto rounded-lg border divide-y ${theme.cardBorder} ${theme.inputBg}`}
+            >
+              {guard.filters.length === 0 ? (
+                <p className={`px-3 py-8 text-center text-xs ${theme.textMuted}`}>
+                  Belum ada filter. Username di sini dikecualikan dari target.
+                </p>
+              ) : (
+                guard.filters.map((name) => (
+                  <button
+                    key={name}
+                    type="button"
+                    role="option"
+                    aria-selected={true}
+                    onClick={() => handleRemoveFilter(name)}
+                    title={`Hapus ${name} dari List Filter`}
+                    className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-xs hover:bg-amber-500/10"
+                  >
+                    <span className="truncate font-mono font-medium text-amber-400">{name}</span>
+                    <span className={`shrink-0 text-xs ${theme.textMuted}`}>×</span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
         </div>
-      </div>
-    );
-  }
-);
+      </section>
+    </div>
+  );
+});

@@ -6,9 +6,7 @@ import type {
   FlatTransferRow,
   FloodMode,
   FloodRunState,
-  GuardConfig,
-  GuardEventEntry,
-  GuardRunState,
+  GuardState,
   MigPyAccountProfile,
   MigPyAccountState,
   MigPyEndpointConfig,
@@ -474,36 +472,20 @@ export class MigPyEngine {
   private floodRunId = 0;
   private floodAbortCallbacks = new Set<() => void>();
 
-  private guardConfig: GuardConfig = {
-    roomId: 'goths',
-    autoRejoin: true,
-    autoKickIntruder: true,
-    counterVote: true,
-    scanIntervalMs: 2000,
-    rejoinDelayMs: 300,
-    kickMethod: 'paralel',
-    delaySocketMs: 4,
-    loopCount: 1,
-    whitelist: [],
-  };
-  private guardRun: GuardRunState = {
-    running: false,
-    roomId: '',
-    startedAt: null,
-    scansCount: 0,
-    intrudersDetected: 0,
-    kicksSent: 0,
-    rejoinsCount: 0,
-    lastIntruders: [],
-    statusText: 'Guard nonaktif.',
-    events: [],
-  };
-  private guardScanTimer: ReturnType<typeof setInterval> | null = null;
-  private guardRunId = 0;
-  private guardScanInFlight = false;
+  private guardAccount: InternalAccount | null = null;
+  private guardRoomId = 'goths';
+  private guardKickDelayMs = 50;
+  private guardRoomUsers: RoomParticipant[] = [];
+  private guardTargets: string[] = [];
+  private guardFilters: string[] = [];
+  private guardKnownIdenticalTemplates = new Set<string>();
+  private guardKickAttemptedAtByUser = new Map<string, number>();
+  private guardAutoScanInFlight = false;
+  private guardPendingAutoRescan = false;
   private guardKickInFlight = false;
-  private guardLastKickAtByUser = new Map<string, number>();
-  private guardRejoinTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private guardPendingKick = false;
+  private guardPendingForceKick = false;
+  private guardVerifyTimer: ReturnType<typeof setTimeout> | null = null;
 
   public subscribe(listener: (snapshot: MigPyEngineSnapshot) => void): () => void {
     this.listeners.add(listener);
@@ -654,15 +636,7 @@ export class MigPyEngine {
         rows: this.flatRun.rows.map((r) => ({ ...r })),
       },
       floodRun: { ...this.floodRun },
-      guardConfig: {
-        ...this.guardConfig,
-        whitelist: [...this.guardConfig.whitelist],
-      },
-      guardRun: {
-        ...this.guardRun,
-        lastIntruders: [...this.guardRun.lastIntruders],
-        events: [...this.guardRun.events],
-      },
+      guard: this.getGuardSnapshot(),
       logs: [...this.logs],
     };
   }
@@ -1018,7 +992,7 @@ export class MigPyEngine {
   }
 
   public async refreshAccountToken(accountId: string): Promise<void> {
-    const acc = this.accounts.get(accountId);
+    const acc = accountId === 'guard' ? this.guardAccount : this.accounts.get(accountId);
     if (!acc) throw new Error('Akun tidak ditemukan.');
     if (!acc.refreshToken) throw new Error('Refresh token tidak tersedia.');
 
@@ -1480,7 +1454,10 @@ export class MigPyEngine {
         const isNotInRoom = /KICK_TARGET_NOT_IN_ROOM|USER_NOT_IN_ROOM|NOT_IN_ROOM|NOT_IN_CHANNEL|not in room/i.test(
           msg
         );
-        if (isNotInRoom) {
+        const isTargetAbsentErr =
+          (acc.joinedRooms.size > 0 || Boolean(acc.activeRoom)) &&
+          /KICK_TARGET_NOT_IN_ROOM|TARGET_NOT_IN_ROOM/i.test(msg);
+        if (isTargetAbsentErr) {
           const kickedUser =
             this.extractKnownTargetFromText(msg, acc.activeRoom || this.voteKickConfig.roomId) ||
             (acc.lastKickTarget && acc.lastKickTargetAtMs && Date.now() - acc.lastKickTargetAtMs < 15_000
@@ -1559,9 +1536,56 @@ export class MigPyEngine {
         return;
       }
 
+      const wasAlreadyJoined = acc.joinedRooms.has(roomId);
       acc.joinedRooms.add(roomId);
       acc.desiredRooms.add(roomId);
       acc.activeRoom = roomId;
+
+      if (this.guardAccount && acc === this.guardAccount) {
+        const presentLowerSet = new Set(participants.map((p) => p.username.toLowerCase()));
+        const nowMs = Date.now();
+        for (const target of [...this.guardTargets]) {
+          const lower = target.toLowerCase();
+          const attemptedAt = this.guardKickAttemptedAtByUser.get(lower);
+          if (attemptedAt !== undefined && nowMs - attemptedAt >= 350 && !presentLowerSet.has(lower)) {
+            this.markTargetKicked(target, roomId);
+          }
+        }
+        if (participants.length > 0) {
+          const targetSet = new Set(this.guardTargets.map((t) => t.toLowerCase()));
+          this.guardRoomUsers = participants.filter(
+            (p) => !targetSet.has(p.username.toLowerCase())
+          );
+          this.processGuardIdenticalUsernames();
+        }
+        if (acc.phase === 'ready' && this.guardTargets.length > 0) {
+          void this.kickGuardTargets(roomId);
+        } else if (wasAlreadyJoined && acc.phase === 'ready' && participants.length > 0) {
+          void this.triggerGuardAutoListUser(roomId);
+        }
+      } else if (
+        this.guardAccount &&
+        this.guardAccount.phase === 'ready' &&
+        participants.length > 0
+      ) {
+        const guardRoom = (
+          this.guardAccount.activeRoom ||
+          Array.from(this.guardAccount.joinedRooms)[0] ||
+          this.guardRoomId
+        ).trim().toLowerCase();
+        if (guardRoom && roomLowerState === guardRoom) {
+          const knownSet = new Set<string>([
+            this.guardAccount.username.toLowerCase(),
+            ...this.guardRoomUsers.map((u) => u.username.toLowerCase()),
+            ...this.guardTargets.map((t) => t.toLowerCase()),
+            ...this.guardFilters.map((f) => f.toLowerCase()),
+          ]);
+          const newcomer = participants.find((p) => !knownSet.has(p.username.toLowerCase()));
+          if (newcomer) {
+            void this.triggerGuardAutoListUser(roomId, newcomer.username);
+          }
+        }
+      }
 
       if (acc.pendingJoin && acc.pendingJoin.roomId.toLowerCase() === roomLowerState) {
         clearTimeout(acc.pendingJoin.timeoutTimer);
@@ -1606,6 +1630,7 @@ export class MigPyEngine {
       const wireBuf = sub[2] instanceof Buffer ? sub[2] : Buffer.alloc(0);
       const wireSub = parseProtobufMap(wireBuf);
       const extractedStrings = this.extractStringsFromProtobuf(roomEvBuf);
+      const allEnvStrings = this.extractAllEnvelopeStrings(env, raw);
       const directTxt =
         wireSub[5] instanceof Buffer
           ? wireSub[5].toString('utf8')
@@ -1616,45 +1641,43 @@ export class MigPyEngine {
               : sub[5] instanceof Buffer
                 ? sub[5].toString('utf8')
                 : '';
-      const txt = (directTxt || extractedStrings.filter((s) => s !== roomId).join(' ')).trim();
+      const rawTxt = (directTxt || extractedStrings.filter((s) => s !== roomId).join(' ')).trim();
+      const txt = this.cleanNoticeText(rawTxt);
+      const combinedRoomEvText = this.cleanNoticeText(
+        [rawTxt, ...extractedStrings.filter((s) => s !== roomId), ...allEnvStrings.filter((s) => s !== roomId)]
+          .filter(Boolean)
+          .join(' ')
+      );
       const sender =
         wireSub[6] instanceof Buffer
-          ? wireSub[6].toString('utf8').trim()
+          ? this.cleanNoticeText(wireSub[6].toString('utf8'))
           : sub[3] instanceof Buffer
-            ? sub[3].toString('utf8').trim()
+            ? this.cleanNoticeText(sub[3].toString('utf8'))
             : 'room';
 
-      if (txt) {
-        const isKickNotice = /\b(has been kicked|was kicked|kicked from|telah dikick|telah dikeluarkan|terkick)\b/i.test(
-          txt
-        );
+      const eventNoticeText = combinedRoomEvText || txt;
+      if (eventNoticeText) {
+        const isKickNotice = this.isRoomKickedNotice(eventNoticeText);
         if (isKickNotice) {
-          const matchedTarget = this.extractKnownTargetFromText(txt, roomId);
+          const matchedTarget = this.extractKickedTargetFromNotice(eventNoticeText, roomId);
           if (matchedTarget) {
             this.markTargetKicked(matchedTarget, roomId);
           }
-          if (this.guardRun.running && this.guardConfig.autoRejoin) {
-            const kickedSelf = Array.from(this.accounts.values()).find((a) =>
-              new RegExp(`\\b${a.username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(txt)
-            );
-            if (kickedSelf && roomId.toLowerCase() === this.guardRun.roomId.toLowerCase()) {
-              kickedSelf.joinedRooms.delete(roomId);
-              if (kickedSelf.activeRoom?.toLowerCase() === roomId.toLowerCase()) {
-                kickedSelf.activeRoom = null;
-              }
-              this.scheduleGuardRejoin(kickedSelf, this.guardRun.roomId, this.guardRunId, 'Terdeteksi dikick');
-            }
-          }
         } else {
-          if (
-            this.guardRun.running &&
-            this.guardConfig.autoKickIntruder &&
-            roomId.toLowerCase() === this.guardRun.roomId.toLowerCase() &&
-            /\b(has joined|joined the room|entered the room|masuk ke room)\b/i.test(txt)
-          ) {
-            void this.runGuardScanCycle(this.guardRunId);
+          const hasEnteredMatch = this.isRoomEnteredNotice(eventNoticeText, sender);
+          const isNonChatEnterFrame =
+            wireBuf.length === 0 &&
+            !this.parseVoteKickAnnouncement(eventNoticeText, roomId) &&
+            !/\b(leave|left|exit|typing|error|fail|kicked)\b/i.test(eventNoticeText) &&
+            Boolean(
+              sender &&
+              sender.toLowerCase() !== 'room' &&
+              sender.toLowerCase() !== acc.username.toLowerCase()
+            );
+          if (this.guardAccount && (hasEnteredMatch || isNonChatEnterFrame)) {
+            this.handleGuardUserEnteredNotice(acc, roomId, eventNoticeText, sender);
           }
-          const parsedVote = this.parseVoteKickAnnouncement(txt, roomId);
+          const parsedVote = this.parseVoteKickAnnouncement(eventNoticeText, roomId);
           if (parsedVote) {
             const packetTsMs = this.extractPacketTimestampMs(env, jsonEv, [sub, wireSub]);
             this.handleDetectedServerVoteKick({
@@ -1664,7 +1687,7 @@ export class MigPyEngine {
               baseDurationMs: parsedVote.durationMs,
               packetTsMs,
               detectedPerfMs,
-              eventText: txt,
+              eventText: eventNoticeText,
             });
           }
         }
@@ -1672,7 +1695,7 @@ export class MigPyEngine {
           roomId,
           action: isKickNotice ? 'kicked' : 'message',
           username: sender || 'room',
-          text: txt,
+          text: txt || eventNoticeText,
           receivedBy: acc.username,
         });
       }
@@ -1700,7 +1723,23 @@ export class MigPyEngine {
       const evtName = sub[1] instanceof Buffer ? sub[1].toString('utf8').replace(/\0/g, '').trim() : '';
       const errName = sub[2] instanceof Buffer ? sub[2].toString('utf8').replace(/\0/g, '').trim() : '';
       const appStrings = this.extractStringsFromProtobuf(appBuf);
-      const combinedAppText = appStrings.join(' ').trim();
+      const allAppStrings = Array.from(new Set([...appStrings, ...this.extractAllEnvelopeStrings(env, raw)]));
+      const combinedAppText = this.cleanNoticeText(allAppStrings.join(' '));
+      const appRoomHint = acc.activeRoom || this.guardRoomId || this.voteKickConfig.roomId;
+      if (
+        !errName &&
+        this.guardAccount &&
+        !/\b(leave|left|exit|kick|join_self)\b/i.test(evtName) &&
+        (this.isRoomEnteredNotice(`${evtName} ${combinedAppText}`) ||
+          /(enter|join|member_add|presence)/i.test(evtName))
+      ) {
+        this.handleGuardUserEnteredNotice(
+          acc,
+          appRoomHint,
+          `${evtName} ${combinedAppText}`.trim(),
+          ''
+        );
+      }
       const parsedVote = !errName
         ? this.parseVoteKickAnnouncement(combinedAppText, acc.activeRoom || this.voteKickConfig.roomId)
         : null;
@@ -1738,7 +1777,10 @@ export class MigPyEngine {
           acc.lastErrorCode = errName;
           acc.lastError = errName;
         }
-        if (isNotInRoom) {
+        const isTargetAbsentErr =
+          (acc.joinedRooms.size > 0 || Boolean(acc.activeRoom)) &&
+          /KICK_TARGET_NOT_IN_ROOM|TARGET_NOT_IN_ROOM/i.test(errName);
+        if (isTargetAbsentErr) {
           const kickedUser =
             this.extractKnownTargetFromText(errName, acc.activeRoom || this.voteKickConfig.roomId) ||
             (acc.lastKickTarget && acc.lastKickTargetAtMs && Date.now() - acc.lastKickTargetAtMs < 15_000
@@ -1762,13 +1804,13 @@ export class MigPyEngine {
           receivedBy: acc.username,
         });
         this.emitNow();
-      } else if (evtName.toLowerCase().includes('kick')) {
+      } else if (evtName.toLowerCase().includes('kick') || this.isRoomKickedNotice(combinedAppText)) {
         const cand3 = sub[3] instanceof Buffer ? sub[3].toString('utf8').replace(/\0/g, '').trim() : '';
         const cand4 = sub[4] instanceof Buffer ? sub[4].toString('utf8').replace(/\0/g, '').trim() : '';
         const matched =
-          this.findMatchingConfiguredOrRoomUser(cand3, acc.activeRoom || undefined) ||
-          this.findMatchingConfiguredOrRoomUser(cand4, acc.activeRoom || undefined) ||
-          this.extractKnownTargetFromText(evtName, acc.activeRoom || undefined);
+          this.findKickedTargetMatch(cand3, acc.activeRoom || undefined) ||
+          this.findKickedTargetMatch(cand4, acc.activeRoom || undefined) ||
+          this.extractKickedTargetFromNotice(combinedAppText || evtName, acc.activeRoom || undefined);
         if (matched) {
           this.markTargetKicked(matched, acc.activeRoom || undefined);
         }
@@ -1880,9 +1922,33 @@ export class MigPyEngine {
     const extraJson = extraBuf.length > 0 ? decodeAppEventJson(extraBuf) : null;
     if (extraJson) {
       this.handleAppJsonEvent(acc, extraJson, env, detectedPerfMs);
-    } else if (extraBuf.length > 0 && opcode >= 0x80) {
-      const extraStrings = this.extractStringsFromProtobuf(extraBuf);
-      const extraText = extraStrings.join(' ').trim();
+    } else {
+      const extraStrings = extraBuf.length > 0 ? this.extractStringsFromProtobuf(extraBuf) : [];
+      const allExtraStrings = Array.from(
+        new Set([...extraStrings, ...this.extractAllEnvelopeStrings(env, raw)])
+      );
+      const extraText = this.cleanNoticeText(allExtraStrings.join(' '));
+      if (extraText && this.isRoomKickedNotice(extraText)) {
+        const matchedKick = this.extractKickedTargetFromNotice(
+          extraText,
+          acc.activeRoom || this.guardRoomId
+        );
+        if (matchedKick) {
+          this.markTargetKicked(matchedKick, acc.activeRoom || this.guardRoomId);
+        }
+      } else if (
+        this.guardAccount &&
+        ((extraText && this.isRoomEnteredNotice(extraText)) ||
+          ((opcode === 134 || opcode === 135 || opcode === 136) &&
+            !/\b(leave|left|exit|kick|typing|error|fail)\b/i.test(extraText)))
+      ) {
+        this.handleGuardUserEnteredNotice(
+          acc,
+          acc.activeRoom || this.guardRoomId,
+          extraText || opName,
+          ''
+        );
+      }
       const parsedVote = extraText
         ? this.parseVoteKickAnnouncement(extraText, acc.activeRoom || this.voteKickConfig.roomId)
         : null;
@@ -1918,24 +1984,58 @@ export class MigPyEngine {
     detectedPerfMs = getPerfNow()
   ): boolean {
     let triggeredVoteTimer = false;
-    const eventName = typeof ev.event === 'string' ? ev.event : '';
+    const eventName =
+      typeof ev.event === 'string'
+        ? ev.event
+        : typeof ev.type === 'string'
+          ? ev.type
+          : typeof ev.name === 'string'
+            ? ev.name
+            : '';
     const data = (ev.data && typeof ev.data === 'object' ? ev.data : {}) as Record<string, unknown>;
     const errCode = typeof ev.error === 'string' ? ev.error : typeof data.error === 'string' ? data.error : '';
-    const action = typeof data.action === 'string' ? data.action.toLowerCase() : '';
+    const action =
+      typeof data.action === 'string'
+        ? data.action.toLowerCase()
+        : typeof ev.action === 'string'
+          ? ev.action.toLowerCase()
+          : typeof data.type === 'string'
+            ? data.type.toLowerCase()
+            : typeof data.event === 'string'
+              ? data.event.toLowerCase()
+              : '';
     const roomId =
       typeof data.roomId === 'string' && data.roomId.trim()
         ? data.roomId.trim()
-        : acc.activeRoom || this.voteKickConfig.roomId;
+        : typeof ev.roomId === 'string' && ev.roomId.trim()
+          ? ev.roomId.trim()
+          : acc.activeRoom || this.voteKickConfig.roomId;
 
     const statusLower = typeof data.status === 'string' ? data.status.toLowerCase() : '';
-    const evMsgText =
+    const evMsgTextRaw =
       typeof data.message === 'string'
         ? data.message
         : typeof data.text === 'string'
           ? data.text
-          : typeof ev.message === 'string'
-            ? ev.message
-            : '';
+          : typeof data.body === 'string'
+            ? data.body
+            : typeof data.content === 'string'
+              ? data.content
+              : typeof data.msg === 'string'
+                ? data.msg
+                : typeof ev.message === 'string'
+                  ? ev.message
+                  : typeof ev.text === 'string'
+                    ? ev.text
+                    : typeof ev.body === 'string'
+                      ? ev.body
+                      : typeof ev.msg === 'string'
+                        ? ev.msg
+                        : '';
+    const evMsgText = this.cleanNoticeText(evMsgTextRaw);
+    const jsonAllStrings = this.cleanNoticeText(
+      [evMsgText, ...this.collectJsonStrings(ev)].filter(Boolean).join(' ')
+    );
     const isVoteJsonEvent =
       !errCode &&
       (eventName.toLowerCase().includes('vote') || action.includes('vote') || Boolean(this.parseVoteKickAnnouncement(evMsgText, roomId))) &&
@@ -1971,49 +2071,60 @@ export class MigPyEngine {
       triggeredVoteTimer = true;
     }
 
-    if ((eventName === 'room' && action === 'kicked') || eventName === 'kicked') {
+    const eventNameLower = eventName.toLowerCase();
+    const isLeaveOrKickAction = /join_self|leave|left|exit|kick/i.test(action) || /leave|left|exit|kick/i.test(eventNameLower);
+    if (
+      !errCode &&
+      !isLeaveOrKickAction &&
+      this.guardAccount &&
+      (((/room|presence|member|user/i.test(eventNameLower) &&
+        /(enter|join|add)/i.test(action)) ||
+        /(enter|join|member_add)/i.test(eventNameLower) ||
+        (jsonAllStrings && this.isRoomEnteredNotice(jsonAllStrings))))
+    ) {
+      const enterActor =
+        (typeof data.username === 'string' && data.username) ||
+        (typeof data.user === 'string' && data.user) ||
+        (typeof ev.username === 'string' && ev.username) ||
+        '';
+      this.handleGuardUserEnteredNotice(acc, roomId, jsonAllStrings || enterActor, enterActor);
+    }
+
+    const isKickJsonEvent =
+      !errCode &&
+      !isVoteJsonEvent &&
+      ((eventNameLower === 'room' && (action === 'kicked' || action === 'kick' || action === 'user_kicked')) ||
+        /(^|\.|_)(kicked|user_kicked|kick_result)$/.test(eventNameLower) ||
+        (jsonAllStrings ? this.isRoomKickedNotice(jsonAllStrings) : false));
+
+    if (isKickJsonEvent) {
       const rawTarget =
+        (typeof data.kickedUser === 'string' && data.kickedUser) ||
+        (typeof data.victim === 'string' && data.victim) ||
         (typeof data.target === 'string' && data.target) ||
         (typeof data.username === 'string' && data.username) ||
-        (typeof data.kickedUser === 'string' && data.kickedUser) ||
         (typeof data.user === 'string' && data.user) ||
         (typeof ev.target === 'string' && ev.target) ||
         (typeof ev.username === 'string' && ev.username) ||
         '';
-      const msgText =
-        typeof data.message === 'string'
-          ? data.message
-          : typeof data.text === 'string'
-            ? data.text
-            : '';
+      const guardLower = this.guardAccount?.username.trim().toLowerCase() ?? '';
+      const rawTrim = rawTarget.trim();
+      const matchedFromField =
+        rawTrim && rawTrim.toLowerCase() !== guardLower
+          ? rawTrim
+          : '';
       const matched =
-        rawTarget.trim() ||
-        this.extractKnownTargetFromText(msgText, roomId) ||
+        matchedFromField ||
+        this.extractKickedTargetFromNotice(jsonAllStrings || evMsgText, roomId) ||
         '';
       if (matched) {
         this.markTargetKicked(matched, roomId);
-        if (
-          this.guardRun.running &&
-          this.guardConfig.autoRejoin &&
-          roomId.toLowerCase() === this.guardRun.roomId.toLowerCase()
-        ) {
-          const selfAcc = Array.from(this.accounts.values()).find(
-            (a) => a.username.toLowerCase() === matched.toLowerCase()
-          );
-          if (selfAcc) {
-            selfAcc.joinedRooms.delete(roomId);
-            if (selfAcc.activeRoom?.toLowerCase() === roomId.toLowerCase()) {
-              selfAcc.activeRoom = null;
-            }
-            this.scheduleGuardRejoin(selfAcc, this.guardRun.roomId, this.guardRunId, 'Event kicked');
-          }
-        }
       }
       this.addRoomEvent({
         roomId,
         action: 'kicked',
         username: matched || acc.username,
-        text: msgText || `${matched || 'User'} telah dikick dari room ${roomId}.`,
+        text: evMsgText || `${matched || 'User'} telah dikick dari room ${roomId}.`,
         receivedBy: acc.username,
       });
     }
@@ -2040,7 +2151,10 @@ export class MigPyEngine {
         acc.lastErrorCode = errCode;
         acc.lastError = typeof data.message === 'string' ? `${errCode}: ${data.message}` : errCode;
       }
-      if (isNotInRoom) {
+      const isTargetAbsentErr =
+        (acc.joinedRooms.size > 0 || Boolean(acc.activeRoom)) &&
+        /KICK_TARGET_NOT_IN_ROOM|TARGET_NOT_IN_ROOM/i.test(errCode);
+      if (isTargetAbsentErr) {
         const msgText = typeof data.message === 'string' ? data.message : '';
         const rawTarget =
           (typeof data.target === 'string' && data.target.trim()) ||
@@ -2784,9 +2898,6 @@ export class MigPyEngine {
         ? `Semua socket leave ${roomId} (${this.floodRun.sentCount} terkirim).`
         : `Semua socket leave room (${this.floodRun.sentCount} terkirim).`;
     }
-    if (this.guardRun.running) {
-      this.stopGuard(true);
-    }
     this.resetDuelState({ clearAllRooms: true, roomIdLower: roomLower });
     this.emitNow();
 
@@ -3344,23 +3455,60 @@ export class MigPyEngine {
     const clean = usernameRaw.trim();
     if (!clean) return false;
     const lower = clean.toLowerCase();
-    for (const acc of this.accounts.values()) {
-      if (acc.username.toLowerCase() === lower) {
-        return false;
-      }
+    if (this.guardAccount && this.guardAccount.username.toLowerCase() === lower) {
+      return false;
     }
-    const configuredCanonical = this.voteKickConfig.targets.find((t) => t.toLowerCase() === lower);
-    const canonical = configuredCanonical || this.kickedTargets.get(lower) || clean;
-    const isNew = !this.kickedTargets.has(lower);
-    this.kickedTargets.set(lower, canonical);
+
+    const isOwnTroop = Array.from(this.accounts.values()).some(
+      (acc) => acc.username.toLowerCase() === lower
+    );
+
+    const guardTargetMatch = this.guardTargets.find((t) => t.toLowerCase() === lower);
+    const wasGuardKickAttempt = this.guardKickAttemptedAtByUser.has(lower);
+
+    let movedToGuardFilter = false;
+    if (guardTargetMatch || wasGuardKickAttempt) {
+      const filterName = guardTargetMatch || clean;
+      this.guardTargets = this.guardTargets.filter((t) => t.toLowerCase() !== lower);
+      this.guardRoomUsers = this.guardRoomUsers.filter((u) => u.username.toLowerCase() !== lower);
+      if (!this.guardFilters.some((f) => f.toLowerCase() === lower)) {
+        this.guardFilters = [...this.guardFilters, filterName];
+      }
+      this.guardKickAttemptedAtByUser.delete(lower);
+      movedToGuardFilter = true;
+      this.addLog({
+        direction: 'recv',
+        accountId: 'guard',
+        username: this.guardAccount?.username || 'guard',
+        channel: 'APP_FRAME',
+        frameType: 'GUARD_KICKED_TO_FILTER',
+        payload: {
+          username: filterName,
+          roomId: roomId || this.guardRoomId,
+        },
+      });
+    }
+
+    let isNew = false;
+    if (!isOwnTroop) {
+      const configuredCanonical =
+        this.voteKickConfig.targets.find((t) => t.toLowerCase() === lower) ||
+        guardTargetMatch;
+      const canonical = configuredCanonical || this.kickedTargets.get(lower) || clean;
+      isNew = !this.kickedTargets.has(lower);
+      this.kickedTargets.set(lower, canonical);
+    }
     if (roomId) {
       const attempted = this.kickAttemptedByRoom.get(roomId.trim().toLowerCase());
       attempted?.delete(lower);
     }
-    if (isNew) {
+
+    if (movedToGuardFilter) {
+      this.emitNow();
+    } else if (isNew) {
       this.scheduleEmit();
     }
-    return isNew;
+    return isNew || movedToGuardFilter;
   }
 
   public clearKickedTargets(username?: string): string[] {
@@ -3393,12 +3541,19 @@ export class MigPyEngine {
     set.add(cleanTarget.toLowerCase());
   }
 
-  private findMatchingConfiguredOrRoomUser(candidate: string, roomId?: string): string | null {
+  private findKickedTargetMatch(candidate: string, roomId?: string): string | null {
     const clean = candidate.trim();
     if (!clean) return null;
     const lower = clean.toLowerCase();
+    if (this.guardAccount && this.guardAccount.username.toLowerCase() === lower) {
+      return null;
+    }
+    const fromGuardTargets = this.guardTargets.find((t) => t.toLowerCase() === lower);
+    if (fromGuardTargets) return fromGuardTargets;
     const fromTargets = this.voteKickConfig.targets.find((t) => t.toLowerCase() === lower);
     if (fromTargets) return fromTargets;
+    const fromGuardRoom = this.guardRoomUsers.find((u) => u.username.toLowerCase() === lower);
+    if (fromGuardRoom) return fromGuardRoom.username;
     if (roomId) {
       const room = Array.from(this.rooms.values()).find(
         (r) => r.roomId.toLowerCase() === roomId.trim().toLowerCase()
@@ -3409,38 +3564,90 @@ export class MigPyEngine {
     return null;
   }
 
-  private extractKnownTargetFromText(text: string, roomId?: string): string | null {
-    const clean = text.trim();
+  private findMatchingConfiguredOrRoomUser(candidate: string, roomId?: string): string | null {
+    const clean = candidate.trim();
     if (!clean) return null;
-    const pool = new Map<string, string>();
+    const lower = clean.toLowerCase();
+    const fromTargets = this.voteKickConfig.targets.find((t) => t.toLowerCase() === lower);
+    if (fromTargets) return fromTargets;
+    const fromGuardTargets = this.guardTargets.find((t) => t.toLowerCase() === lower);
+    if (fromGuardTargets) return fromGuardTargets;
+    const fromGuardRoom = this.guardRoomUsers.find((u) => u.username.toLowerCase() === lower);
+    if (fromGuardRoom) return fromGuardRoom.username;
+    if (roomId) {
+      const room = Array.from(this.rooms.values()).find(
+        (r) => r.roomId.toLowerCase() === roomId.trim().toLowerCase()
+      );
+      const fromRoom = room?.users.find((u) => u.username.toLowerCase() === lower);
+      if (fromRoom) return fromRoom.username;
+    }
+    return null;
+  }
+
+  private extractKnownTargetFromText(
+    text: string,
+    roomId?: string,
+    excludeGuardSelf = false
+  ): string | null {
+    const clean = this.cleanNoticeText(text);
+    if (!clean) return null;
+    const guardSelfLower = excludeGuardSelf
+      ? this.guardAccount?.username.trim().toLowerCase() ?? ''
+      : '';
+
+    const priorityPool = new Map<string, string>();
+    for (const t of this.guardTargets) {
+      const low = t.toLowerCase();
+      if (low !== guardSelfLower) priorityPool.set(low, t);
+    }
     for (const t of this.voteKickConfig.targets) {
-      pool.set(t.toLowerCase(), t);
+      const low = t.toLowerCase();
+      if (low !== guardSelfLower && !priorityPool.has(low)) {
+        priorityPool.set(low, t);
+      }
+    }
+
+    const fallbackPool = new Map<string, string>();
+    for (const u of this.guardRoomUsers) {
+      const low = u.username.toLowerCase();
+      if (low !== guardSelfLower && !priorityPool.has(low)) {
+        fallbackPool.set(low, u.username);
+      }
     }
     if (roomId) {
       const room = Array.from(this.rooms.values()).find(
         (r) => r.roomId.toLowerCase() === roomId.trim().toLowerCase()
       );
       for (const u of room?.users ?? []) {
-        if (!pool.has(u.username.toLowerCase())) {
-          pool.set(u.username.toLowerCase(), u.username);
+        const low = u.username.toLowerCase();
+        if (low !== guardSelfLower && !priorityPool.has(low) && !fallbackPool.has(low)) {
+          fallbackPool.set(low, u.username);
         }
       }
     }
-    const sortedCandidates = Array.from(pool.values()).sort((a, b) => b.length - a.length);
+
     const lowerText = clean.toLowerCase();
-    for (const name of sortedCandidates) {
-      const lowerName = name.toLowerCase();
-      let idx = lowerText.indexOf(lowerName);
-      while (idx !== -1) {
-        const before = idx === 0 ? ' ' : lowerText[idx - 1];
-        const after =
-          idx + lowerName.length >= lowerText.length ? ' ' : lowerText[idx + lowerName.length];
-        const boundaryOk = !/[a-z0-9_.-]/i.test(before) && !/[a-z0-9_.-]/i.test(after);
-        if (boundaryOk) return name;
-        idx = lowerText.indexOf(lowerName, idx + 1);
+    const findInCandidates = (candidates: string[]): string | null => {
+      const sorted = [...candidates].sort((a, b) => b.length - a.length);
+      for (const name of sorted) {
+        const lowerName = name.toLowerCase();
+        let idx = lowerText.indexOf(lowerName);
+        while (idx !== -1) {
+          const before = idx === 0 ? ' ' : lowerText[idx - 1];
+          const after =
+            idx + lowerName.length >= lowerText.length ? ' ' : lowerText[idx + lowerName.length];
+          const boundaryOk = !/[a-z0-9_.-]/i.test(before) && !/[a-z0-9_.-]/i.test(after);
+          if (boundaryOk) return name;
+          idx = lowerText.indexOf(lowerName, idx + 1);
+        }
       }
-    }
-    return null;
+      return null;
+    };
+
+    return (
+      findInCandidates(Array.from(priorityPool.values())) ||
+      findInCandidates(Array.from(fallbackPool.values()))
+    );
   }
 
   private detectKickedFromResultPayload(
@@ -3456,17 +3663,20 @@ export class MigPyEngine {
       const errCode = typeof jsonEv.error === 'string' ? jsonEv.error : typeof data.error === 'string' ? data.error : '';
       const isNotInRoom = /KICK_TARGET_NOT_IN_ROOM|USER_NOT_IN_ROOM|NOT_IN_ROOM|not in room/i.test(errCode);
       const rawTarget =
+        (typeof data.kickedUser === 'string' && data.kickedUser.trim()) ||
+        (typeof data.victim === 'string' && data.victim.trim()) ||
         (typeof data.target === 'string' && data.target.trim()) ||
         (typeof data.username === 'string' && data.username.trim()) ||
-        (typeof data.kickedUser === 'string' && data.kickedUser.trim()) ||
         (typeof data.user === 'string' && data.user.trim()) ||
         (typeof jsonEv.target === 'string' && jsonEv.target.trim()) ||
         (typeof jsonEv.username === 'string' && jsonEv.username.trim()) ||
         '';
       if (isNotInRoom || (successFlag !== false && !errCode)) {
+        const guardLower = this.guardAccount?.username.trim().toLowerCase() ?? '';
+        const cleanRaw = rawTarget && rawTarget.toLowerCase() !== guardLower ? rawTarget : '';
         const matched =
-          rawTarget ||
-          this.extractKnownTargetFromText(String(data.message ?? data.text ?? txt), roomId) ||
+          cleanRaw ||
+          this.extractKickedTargetFromNotice(String(data.message ?? data.text ?? txt), roomId) ||
           (isNotInRoom && acc.lastKickTarget && acc.lastKickTargetAtMs && Date.now() - acc.lastKickTargetAtMs < 15_000
             ? acc.lastKickTarget
             : '');
@@ -3477,24 +3687,41 @@ export class MigPyEngine {
       return;
     }
 
-    const combined = [txt, ...strFields].join(' ');
+    const combined = this.cleanNoticeText([txt, ...strFields].join(' '));
     const isNotInRoom = /KICK_TARGET_NOT_IN_ROOM|USER_NOT_IN_ROOM|not in room/i.test(combined);
     const isRejected =
       !isNotInRoom &&
       /\b(fail|failed|gagal|immune|expired|cancel|cancelled|batal|not enough|kurang)\b/i.test(combined);
     if (isRejected) return;
 
+    // 1) First pass: prioritize configured Guard / VoteKick targets (avoid returning early on initiator/roomId)
     for (const s of strFields) {
-      const exact = this.findMatchingConfiguredOrRoomUser(s, roomId);
-      if (exact) {
-        this.markTargetKicked(exact, roomId);
+      const low = s.trim().toLowerCase();
+      if (!low) continue;
+      const gMatch = this.guardTargets.find((t) => t.toLowerCase() === low);
+      if (gMatch) {
+        this.markTargetKicked(gMatch, roomId);
+        return;
+      }
+      const vMatch = this.voteKickConfig.targets.find((t) => t.toLowerCase() === low);
+      if (vMatch) {
+        this.markTargetKicked(vMatch, roomId);
         return;
       }
     }
-    const fromText = this.extractKnownTargetFromText(combined, roomId);
-    if (fromText) {
-      this.markTargetKicked(fromText, roomId);
+
+    // 2) Second pass: extract kicked target from notice wording / room participants (excluding guardAccount)
+    const fromNotice = this.extractKickedTargetFromNotice(combined, roomId);
+    if (fromNotice) {
+      this.markTargetKicked(fromNotice, roomId);
       return;
+    }
+
+    for (const s of strFields) {
+      const exact = this.findKickedTargetMatch(s, roomId);
+      if (exact && this.markTargetKicked(exact, roomId)) {
+        return;
+      }
     }
     if (
       (isNotInRoom || /\b(kicked|terkick|dikeluarkan|success|berhasil)\b/i.test(combined)) &&
@@ -3548,7 +3775,6 @@ export class MigPyEngine {
       this.voteKickConfig.whitelist = Array.from(
         new Set(patch.whitelist.map((t) => String(t).trim()).filter(Boolean))
       );
-      this.guardConfig.whitelist = [...this.voteKickConfig.whitelist];
     }
     if (this.voteTimer.running) {
       this.scheduleVoteTimerChecks();
@@ -3801,34 +4027,98 @@ export class MigPyEngine {
     return Buffer.alloc(0);
   }
 
+  private extractPrintableUtf8Strings(buf: Buffer): string[] {
+    if (!buf || buf.length === 0) return [];
+    const rawStr = buf
+      .toString('utf8')
+      .replace(/\x1b\[[0-9;]*m/g, ' ')
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffd]+/g, '\n');
+    return rawStr
+      .split('\n')
+      .map((s) => s.replace(/\s+/g, ' ').trim())
+      .filter((s) => s.length >= 3 && /[a-zA-Z0-9]/.test(s));
+  }
+
+  private extractAllEnvelopeStrings(
+    env: Record<number, bigint | Buffer>,
+    raw: Buffer
+  ): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (s: string) => {
+      const clean = this.cleanNoticeText(s);
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        out.push(clean);
+      }
+    };
+    for (const [k, v] of Object.entries(env)) {
+      const fieldNum = Number(k);
+      if (fieldNum >= 10 && v instanceof Buffer && v.length > 0) {
+        for (const s of this.extractStringsFromProtobuf(v)) add(s);
+        for (const s of this.extractPrintableUtf8Strings(v)) add(s);
+      }
+    }
+    for (const s of this.extractPrintableUtf8Strings(raw)) add(s);
+    return out;
+  }
+
+  private collectJsonStrings(val: unknown, depth = 0): string[] {
+    if (depth > 5 || val === null || val === undefined) return [];
+    if (typeof val === 'string') return val.trim() ? [val.trim()] : [];
+    if (Array.isArray(val)) {
+      const out: string[] = [];
+      for (const item of val.slice(0, 30)) {
+        out.push(...this.collectJsonStrings(item, depth + 1));
+      }
+      return out;
+    }
+    if (typeof val === 'object') {
+      const out: string[] = [];
+      for (const v of Object.values(val as Record<string, unknown>).slice(0, 40)) {
+        out.push(...this.collectJsonStrings(v, depth + 1));
+      }
+      return out;
+    }
+    return [];
+  }
+
   private extractStringsFromProtobuf(buf: Buffer, depth = 0): string[] {
-    if (!buf || buf.length === 0 || depth > 3) return [];
+    if (!buf || buf.length === 0 || depth > 6) return [];
     const results: string[] = [];
     const entries = decodeProtobufEntries(buf);
     if (entries.length === 0) {
-      const rawText = buf.toString('utf8').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim();
-      if (rawText && /[a-zA-Z0-9]/.test(rawText) && !rawText.includes('\ufffd')) {
+      const rawText = buf
+        .toString('utf8')
+        .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffd]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (rawText && /[a-zA-Z0-9]/.test(rawText)) {
         results.push(rawText);
       }
       return results;
     }
     for (const entry of entries) {
       if (entry.wireType === 2 && entry.bytes && entry.bytes.length > 0) {
-        if (depth < 3) {
+        const rawUtf8 = entry.bytes.toString('utf8');
+        const hasBinaryBytes = /[\x00-\x08\x0e-\x1f\ufffd]/.test(rawUtf8);
+        if (depth < 6) {
           const nested = decodeProtobufEntries(entry.bytes);
           if (nested.length > 0 && nested.some((n) => n.fieldNumber >= 1 && n.fieldNumber <= 32)) {
             const subStrings = this.extractStringsFromProtobuf(entry.bytes, depth + 1);
             if (subStrings.length > 0) {
               results.push(...subStrings);
-              continue;
+              if (hasBinaryBytes) {
+                continue;
+              }
             }
           }
         }
-        const txt = entry.bytes
-          .toString('utf8')
-          .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
+        const txt = rawUtf8
+          .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffd]/g, ' ')
+          .replace(/\s+/g, ' ')
           .trim();
-        if (txt.length >= 2 && /[a-zA-Z0-9]/.test(txt) && !txt.includes('\ufffd')) {
+        if (txt.length >= 2 && /[a-zA-Z0-9]/.test(txt)) {
           results.push(txt);
         }
       }
@@ -3973,8 +4263,6 @@ export class MigPyEngine {
       eventText: params.eventText,
       detectedAtPerfMs: params.detectedPerfMs,
     });
-
-    this.handleGuardVoteAlert(params.roomId, params.target);
   }
 
   public async runVoteKick(
@@ -4661,103 +4949,743 @@ export class MigPyEngine {
     return { ...this.floodRun };
   }
 
-  private addGuardEvent(kind: GuardEventEntry['kind'], message: string): void {
-    const entry: GuardEventEntry = {
-      id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
-      timestamp: nowIso(),
-      kind,
-      message,
+  public getGuardSnapshot(): GuardState {
+    const acc = this.guardAccount;
+    return {
+      loggedIn: Boolean(acc && acc.token),
+      username: acc?.username ?? '',
+      phase: acc?.phase ?? 'disconnected',
+      activeRoom: acc?.activeRoom ?? null,
+      joinedRooms: acc ? Array.from(acc.joinedRooms) : [],
+      latencyMs: acc?.latencyMs ?? null,
+      lastError: acc?.lastError ?? null,
+      roomId: this.guardRoomId,
+      kickDelayMs: this.guardKickDelayMs,
+      roomUsers: [...this.guardRoomUsers],
+      targets: [...this.guardTargets],
+      filters: [...this.guardFilters],
     };
-    this.guardRun.events.unshift(entry);
-    if (this.guardRun.events.length > 60) {
-      this.guardRun.events.length = 60;
-    }
   }
 
-  public clearGuardEvents(): GuardRunState {
-    this.guardRun.events = [];
+  private createGuardInternalAccount(username: string, password: string): InternalAccount {
+    return {
+      id: 'guard',
+      slotIndex: null,
+      username,
+      password,
+      invisible: false,
+      phase: 'disconnected',
+      token: null,
+      tokenType: 'Bearer',
+      refreshToken: null,
+      tokenExpiresAtMs: null,
+      loginCookies: {},
+      loginHeaders: {},
+      refreshTimer: null,
+      udpSocket: null,
+      udpSessionId: null,
+      userId: username,
+      sessionKey: null,
+      clientNonce: crypto.randomBytes(16),
+      sequence: 1,
+      authRetryCount: 0,
+      reconnectAttempt: 0,
+      autoReconnect: true,
+      manualDisconnect: false,
+      authTimer: null,
+      reconnectTimer: null,
+      heartbeatTimer: null,
+      watchdogTimer: null,
+      lastIncomingAtMs: null,
+      lastPingSentPerfMs: null,
+      lastPingSentAt: null,
+      lastPongAt: null,
+      latencyMs: null,
+      joinedRooms: new Set(),
+      desiredRooms: new Set(),
+      activeRoom: null,
+      joinQueue: [],
+      pendingJoin: null,
+      joinDelayTimer: null,
+      leaveDelayTimer: null,
+      joinGeneration: 0,
+      cooldownUntilByRoom: new Map(),
+      leftCooldownUntilByRoom: new Map(),
+      balance: 0,
+      lastError: null,
+      lastErrorCode: null,
+      profile: null,
+      messagesSent: 0,
+      kicksSent: 0,
+      connectedAt: null,
+    };
+  }
+
+  public async loginGuard(usernameRaw: string, password: string): Promise<GuardState> {
+    const username = usernameRaw.trim();
+    if (!username || !password) {
+      throw new Error('Username Guard dan Password Guard wajib diisi.');
+    }
+
+    if (this.guardAccount) {
+      this.logoutGuard(true);
+    }
+
+    const acc = this.createGuardInternalAccount(username, password);
+    acc.phase = 'rest_logging_in';
+    this.guardAccount = acc;
     this.emitNow();
-    return { ...this.guardRun, lastIntruders: [...this.guardRun.lastIntruders], events: [] };
-  }
 
-  public updateGuardConfig(patch: Partial<GuardConfig>): GuardConfig {
-    if (typeof patch.roomId === 'string') {
-      this.guardConfig.roomId = patch.roomId.trim();
-    }
-    if (typeof patch.autoRejoin === 'boolean') {
-      this.guardConfig.autoRejoin = patch.autoRejoin;
-    }
-    if (typeof patch.autoKickIntruder === 'boolean') {
-      this.guardConfig.autoKickIntruder = patch.autoKickIntruder;
-    }
-    if (typeof patch.counterVote === 'boolean') {
-      this.guardConfig.counterVote = patch.counterVote;
-    }
-    if (typeof patch.scanIntervalMs === 'number' && Number.isFinite(patch.scanIntervalMs)) {
-      this.guardConfig.scanIntervalMs = Math.max(500, Math.min(60_000, Math.floor(patch.scanIntervalMs)));
-    }
-    if (typeof patch.rejoinDelayMs === 'number' && Number.isFinite(patch.rejoinDelayMs)) {
-      this.guardConfig.rejoinDelayMs = Math.max(0, Math.min(30_000, Math.floor(patch.rejoinDelayMs)));
-    }
-    if (patch.kickMethod === 'rotary' || patch.kickMethod === 'paralel') {
-      this.guardConfig.kickMethod = patch.kickMethod;
-    }
-    if (typeof patch.delaySocketMs === 'number' && Number.isFinite(patch.delaySocketMs)) {
-      this.guardConfig.delaySocketMs = Math.max(0, Math.min(10_000, Math.floor(patch.delaySocketMs)));
-    }
-    if (typeof patch.loopCount === 'number' && Number.isFinite(patch.loopCount)) {
-      this.guardConfig.loopCount = Math.max(1, Math.min(50, Math.floor(patch.loopCount)));
-    }
-    if (Array.isArray(patch.whitelist)) {
-      const clean = Array.from(
-        new Set(patch.whitelist.map((t) => String(t).trim()).filter(Boolean))
-      );
-      this.guardConfig.whitelist = clean;
-      this.voteKickConfig.whitelist = [...clean];
-    }
+    this.addLog({
+      direction: 'rest',
+      accountId: 'guard',
+      username,
+      channel: 'REST',
+      frameType: 'POST /v1/login (Guard)',
+      payload: {
+        url: `${this.config.restBaseUrl}/v1/login`,
+        username,
+        password,
+        invisible: false,
+      },
+    });
 
-    if (this.guardRun.running) {
-      if (this.guardScanTimer) {
-        clearInterval(this.guardScanTimer);
+    try {
+      const res = await this.restLoginCall(username, password, false);
+      if (this.guardAccount !== acc) {
+        return this.getGuardSnapshot();
       }
-      const activeRunId = this.guardRunId;
-      this.guardScanTimer = setInterval(() => {
-        void this.runGuardScanCycle(activeRunId);
-      }, this.guardConfig.scanIntervalMs);
-    }
+      acc.username = res.confirmedUser;
+      acc.userId = res.confirmedUser;
+      acc.token = res.token;
+      acc.tokenType = res.tokenType;
+      acc.refreshToken = res.refreshToken;
+      acc.tokenExpiresAtMs = Date.now() + res.expiresIn * 1000;
+      acc.loginCookies = res.cookies;
+      acc.loginHeaders = res.headers;
+      acc.balance = res.balance;
+      acc.lastError = null;
+      acc.lastErrorCode = null;
 
-    this.scheduleEmit();
-    return { ...this.guardConfig, whitelist: [...this.guardConfig.whitelist] };
+      this.addLog({
+        direction: 'recv',
+        accountId: 'guard',
+        username: acc.username,
+        channel: 'REST',
+        frameType: 'Guard login success',
+        payload: {
+          username: acc.username,
+          balance: acc.balance,
+          expiresIn: res.expiresIn,
+          token: '[REDACTED]',
+        },
+      });
+
+      this.scheduleTokenRefresh(acc, res.expiresIn);
+      this.startUdpHandshake(acc, 0);
+      this.emitNow();
+      return this.getGuardSnapshot();
+    } catch (err) {
+      const typedErr = err as Error & { code?: string };
+      acc.phase = 'error';
+      acc.lastError = typedErr.message;
+      acc.lastErrorCode = typedErr.code || 'REST_LOGIN_FAILED';
+      acc.token = null;
+      acc.refreshToken = null;
+      acc.loginCookies = {};
+      acc.loginHeaders = {};
+      this.emitNow();
+      throw err;
+    }
   }
 
-  private buildGuardSafeSet(): Set<string> {
-    const safe = new Set<string>();
-    for (const acc of this.accounts.values()) {
-      safe.add(acc.username.toLowerCase());
+  public logoutGuard(suppressEmit = false): GuardState {
+    if (this.guardVerifyTimer) {
+      clearTimeout(this.guardVerifyTimer);
+      this.guardVerifyTimer = null;
     }
-    for (const w of this.guardConfig.whitelist) {
-      safe.add(w.toLowerCase());
+    this.guardPendingAutoRescan = false;
+    this.guardPendingKick = false;
+    const acc = this.guardAccount;
+    if (acc) {
+      acc.manualDisconnect = true;
+      acc.autoReconnect = false;
+      const roomsToLeave = new Set<string>([
+        ...acc.joinedRooms,
+        ...acc.desiredRooms,
+        ...(acc.activeRoom ? [acc.activeRoom] : []),
+        ...(acc.pendingJoin?.roomId ? [acc.pendingJoin.roomId] : []),
+      ]);
+      if (acc.phase === 'ready' && acc.udpSocket && acc.udpSessionId && acc.sessionKey) {
+        for (const rm of roomsToLeave) {
+          try {
+            const leaveBody = encodeRoomRefBody(rm);
+            this.sendAuthenticatedFrame({
+              acc,
+              opcode: MIGPY_OPCODES.OP_LEAVE,
+              bodyFieldNumber: 21,
+              bodyBytes: leaveBody,
+              reliable: true,
+              roomId: rm,
+              frameType: 'OP_LEAVE',
+              logPayload: { roomId: rm, role: 'guard_logout' },
+            });
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (acc.refreshTimer) {
+        clearTimeout(acc.refreshTimer);
+        acc.refreshTimer = null;
+      }
+      this.closeUdpSocketOnly(acc);
+      acc.token = null;
+      acc.refreshToken = null;
+      acc.tokenExpiresAtMs = null;
+      acc.loginCookies = {};
+      acc.loginHeaders = {};
+      acc.joinedRooms.clear();
+      acc.desiredRooms.clear();
+      acc.activeRoom = null;
+      acc.phase = 'disconnected';
     }
-    for (const w of this.voteKickConfig.whitelist) {
-      safe.add(w.toLowerCase());
+    this.guardAccount = null;
+    this.guardRoomUsers = [];
+    this.guardTargets = [];
+    this.guardKnownIdenticalTemplates.clear();
+    this.guardKickAttemptedAtByUser.clear();
+    if (!suppressEmit) {
+      this.emitNow();
     }
-    return safe;
+    return this.getGuardSnapshot();
   }
 
-  private async fetchRoomDetailsForGuard(roomId: string): Promise<RoomDetails | null> {
-    const cleanRoom = roomId.trim();
-    if (!cleanRoom) return null;
-    const tokenAccounts = Array.from(this.accounts.values()).filter((a) => Boolean(a.token));
-    if (tokenAccounts.length === 0) return null;
+  public async enterGuardRoom(roomIdRaw: string): Promise<GuardState> {
+    const roomId = roomIdRaw.trim();
+    if (!roomId) throw new Error('Nama Room wajib diisi.');
+    this.guardRoomId = roomId;
 
-    const url = `${this.config.restBaseUrl}/v1/rooms/${encodeURIComponent(cleanRoom)}/users`;
-    const maxTries = Math.min(4, tokenAccounts.length);
+    const acc = this.guardAccount;
+    if (!acc || !acc.token) {
+      throw new Error('Login Guard terlebih dahulu.');
+    }
+    if (acc.phase !== 'ready') {
+      throw new Error(`Socket Guard belum ready (status: ${acc.phase}).`);
+    }
 
-    for (let idx = 0; idx < maxTries; idx++) {
-      const authAcc = tokenAccounts[idx];
-      if (!authAcc?.token) continue;
+    if (this.guardVerifyTimer) {
+      clearTimeout(this.guardVerifyTimer);
+      this.guardVerifyTimer = null;
+    }
+    this.guardPendingAutoRescan = false;
+    this.guardPendingKick = false;
+
+    const roomLower = roomId.toLowerCase();
+    acc.joinGeneration += 1;
+    const gen = acc.joinGeneration;
+    acc.leftCooldownUntilByRoom.delete(roomLower);
+    acc.desiredRooms.add(roomId);
+    acc.lastError = null;
+    this.guardRoomUsers = [];
+    this.guardTargets = [];
+    this.guardKnownIdenticalTemplates.clear();
+    this.guardKickAttemptedAtByUser.clear();
+    this.emitNow();
+
+    const ok = await this.sendJoinAttemptWait(acc, roomId, gen, 4000);
+    if (!ok && acc.joinGeneration === gen && acc.phase === 'ready') {
+      this.enqueueJoinRoom(acc, roomId, 0);
+    }
+
+    // Also fetch room roster via REST so LIST USER populates reliably
+    try {
+      await this.fetchGuardRoomUsers(roomId);
+    } catch {
+      // ignore if room list REST returns non-200 immediately
+    }
+
+    this.emitNow();
+    return this.getGuardSnapshot();
+  }
+
+  public leaveGuardRoom(roomIdRaw?: string): GuardState {
+    if (this.guardVerifyTimer) {
+      clearTimeout(this.guardVerifyTimer);
+      this.guardVerifyTimer = null;
+    }
+    this.guardPendingAutoRescan = false;
+    this.guardPendingKick = false;
+    const acc = this.guardAccount;
+    if (typeof roomIdRaw === 'string' && roomIdRaw.trim()) {
+      this.guardRoomId = roomIdRaw.trim();
+    }
+    if (!acc || !acc.token) {
+      throw new Error('Login Guard terlebih dahulu.');
+    }
+
+    const roomsToLeave = new Set<string>([
+      ...acc.joinedRooms,
+      ...acc.desiredRooms,
+      ...(acc.activeRoom ? [acc.activeRoom] : []),
+      ...(acc.pendingJoin?.roomId ? [acc.pendingJoin.roomId] : []),
+    ]);
+    if (roomIdRaw?.trim()) {
+      roomsToLeave.add(roomIdRaw.trim());
+    } else if (this.guardRoomId.trim()) {
+      roomsToLeave.add(this.guardRoomId.trim());
+    }
+
+    acc.joinGeneration += 1;
+    if (acc.pendingJoin) {
+      clearTimeout(acc.pendingJoin.timeoutTimer);
+      acc.pendingJoin.resolve(false);
+      acc.pendingJoin = null;
+    }
+    acc.joinQueue = [];
+    const cooldownUntil = Date.now() + 8000;
+    for (const r of roomsToLeave) {
+      acc.leftCooldownUntilByRoom.set(r.toLowerCase(), cooldownUntil);
+    }
+
+    if (acc.phase === 'ready' && acc.udpSocket && acc.udpSessionId && acc.sessionKey) {
+      for (const r of roomsToLeave) {
+        try {
+          const leaveBody = encodeRoomRefBody(r);
+          this.sendAuthenticatedFrame({
+            acc,
+            opcode: MIGPY_OPCODES.OP_LEAVE,
+            bodyFieldNumber: 21,
+            bodyBytes: leaveBody,
+            reliable: true,
+            roomId: r,
+            frameType: 'OP_LEAVE',
+            logPayload: { roomId: r, role: 'guard_leave' },
+          });
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    acc.joinedRooms.clear();
+    acc.desiredRooms.clear();
+    acc.activeRoom = null;
+    this.guardRoomUsers = [];
+    this.guardTargets = [];
+    this.guardKnownIdenticalTemplates.clear();
+    this.guardKickAttemptedAtByUser.clear();
+    this.emitNow();
+    return this.getGuardSnapshot();
+  }
+
+  private normalizeGuardIdenticalTemplate(username: string): string | null {
+    const clean = username.trim().toLowerCase();
+    if (!clean || !/\d/.test(clean)) return null;
+    return clean.replace(/\d+/g, '{N}');
+  }
+
+  private cleanNoticeText(text: string): string {
+    return text.replace(/\x1b\[[0-9;]*m/g, '').replace(/\0/g, '').replace(/\s+/g, ' ').trim();
+  }
+
+  private isRoomKickedNotice(text: string): boolean {
+    const clean = this.cleanNoticeText(text);
+    if (!clean) return false;
+    if (this.parseVoteKickAnnouncement(clean)) return false;
+    if (/\b(fail|failed|gagal|cannot|unable|denied|permission|not\s+allowed)\b/i.test(clean)) {
+      return false;
+    }
+    return (
+      /\b(has\s+been\s+kicked|was\s+kicked|is\s+kicked|kicked\s+from|kicked\s+by|kicked\s+out|has\s+been\s+booted|was\s+booted|telah\s+dikick|telah\s+dikeluarkan|terkick)\b/i.test(
+        clean
+      ) || /(?:^|\s)[a-z0-9_.-]{2,32}\s+kicked\b/i.test(clean)
+    );
+  }
+
+  private extractKickedTargetFromNotice(text: string, roomId?: string): string | null {
+    const clean = this.cleanNoticeText(text);
+    if (!clean) return null;
+    const mTargetFirst = clean.match(
+      /(?:^|\s|\]|\*)([a-z0-9_.-]{2,32})\s+(?:has\s+been\s+kicked|was\s+kicked|is\s+kicked|kicked\s+from|kicked\s+by|kicked\s+out|has\s+been\s+booted|was\s+booted|telah\s+dikick|telah\s+dikeluarkan|terkick)\b/i
+    );
+    if (mTargetFirst?.[1]) {
+      const matched = this.findKickedTargetMatch(mTargetFirst[1], roomId);
+      if (matched) return matched;
+    }
+    const mActorKickedTarget = clean.match(/\bkicked\s+([a-z0-9_.-]{2,32})\b/i);
+    if (
+      mActorKickedTarget?.[1] &&
+      !/^(?:from|by|out|the|a|an|room)$/i.test(mActorKickedTarget[1])
+    ) {
+      const matched = this.findKickedTargetMatch(mActorKickedTarget[1], roomId);
+      if (matched) return matched;
+    }
+    return this.extractKnownTargetFromText(clean, roomId, true);
+  }
+
+  private isRoomEnteredNotice(text: string, sender = ''): boolean {
+    const clean = this.cleanNoticeText(text);
+    if (!clean) return false;
+    if (/\b(has\s+been\s+kicked|was\s+kicked|is\s+kicked|kicked\s+from|telah\s+dikick)\b/i.test(clean)) {
+      return false;
+    }
+    if (
+      /\b(has\s+entered|entered\s+(?:the\s+)?room|has\s+joined|joined\s+(?:the\s+)?room|masuk\s+(?:ke\s+)?room|telah\s+masuk)\b/i.test(
+        clean
+      )
+    ) {
+      return true;
+    }
+    if (/^[a-z0-9_.-]{2,32}(?:\s*[\[(][^\])]{1,16}[\])])?\s+(?:has\s+)?(?:entered|joined)\b/i.test(clean)) {
+      return true;
+    }
+    const senderLower = sender.trim().toLowerCase();
+    if (
+      (senderLower === 'room' || senderLower === 'system' || senderLower === 'server') &&
+      /\b(entered|joined|masuk)\b/i.test(clean)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private extractEnteredUsername(text: string, sender = ''): string | null {
+    const clean = this.cleanNoticeText(text).replace(
+      /\s*[\[(][^\])\n]{1,16}[\])]\s*(?=(?:has\s+entered|entered\s+(?:the\s+)?room|has\s+joined|joined\s+(?:the\s+)?room|masuk\s+(?:ke\s+)?room|telah\s+masuk)\b)/i,
+      ' '
+    );
+    const match = clean.match(
+      /(?:^|\s|\]|\*)([a-z0-9_.-]{2,32})\s+(?:has\s+entered|entered\s+(?:the\s+)?room|has\s+joined|joined\s+(?:the\s+)?room|masuk\s+(?:ke\s+)?room|telah\s+masuk)\b/i
+    );
+    if (match?.[1]) return match[1].trim();
+    const senderClean = sender.trim();
+    if (
+      senderClean &&
+      senderClean.toLowerCase() !== 'room' &&
+      senderClean.toLowerCase() !== 'system' &&
+      senderClean.toLowerCase() !== 'server' &&
+      /^[a-z0-9_.-]{2,32}$/i.test(senderClean)
+    ) {
+      return senderClean;
+    }
+    return null;
+  }
+
+  private handleGuardUserEnteredNotice(
+    sourceAcc: InternalAccount,
+    roomId: string,
+    text: string,
+    sender: string
+  ): void {
+    const guardAcc = this.guardAccount;
+    if (this.destroyed || !guardAcc || guardAcc.phase !== 'ready') return;
+
+    const inRoom =
+      Boolean(guardAcc.activeRoom) ||
+      guardAcc.joinedRooms.size > 0 ||
+      guardAcc.desiredRooms.size > 0;
+    if (!inRoom) return;
+
+    const guardRoom = (
+      guardAcc.activeRoom ||
+      Array.from(guardAcc.joinedRooms)[0] ||
+      Array.from(guardAcc.desiredRooms)[0] ||
+      this.guardRoomId
+    ).trim();
+    if (!guardRoom) return;
+
+    const incomingRoomLower = roomId.trim().toLowerCase();
+    // Allow troop socket if room matches, is unknown/system/room, or troop socket is in guardRoom
+    if (
+      sourceAcc !== guardAcc &&
+      incomingRoomLower &&
+      incomingRoomLower !== 'unknown' &&
+      incomingRoomLower !== 'system' &&
+      incomingRoomLower !== 'room' &&
+      incomingRoomLower !== guardRoom.toLowerCase()
+    ) {
+      const sourceInGuardRoom =
+        sourceAcc.activeRoom?.toLowerCase() === guardRoom.toLowerCase() ||
+        Array.from(sourceAcc.joinedRooms).some((r) => r.toLowerCase() === guardRoom.toLowerCase());
+      if (!sourceInGuardRoom || Array.from(this.rooms.keys()).some((r) => r.toLowerCase() === incomingRoomLower)) {
+        return;
+      }
+    }
+
+    const guardLower = guardAcc.username.trim().toLowerCase();
+    const senderLower = sender.trim().toLowerCase();
+    const cleanText = this.cleanNoticeText(text);
+    const textLower = cleanText.toLowerCase();
+    const enteredActor = this.extractEnteredUsername(cleanText, sender);
+    const actorLower = enteredActor?.toLowerCase() ?? '';
+
+    if (
+      (actorLower && actorLower === guardLower) ||
+      (!actorLower && (senderLower === guardLower || textLower === guardLower || textLower.startsWith(`${guardLower} `)))
+    ) {
+      return;
+    }
+
+    this.addLog({
+      direction: 'recv',
+      accountId: 'guard',
+      username: guardAcc.username,
+      channel: 'APP_FRAME',
+      frameType: 'GUARD_HAS_ENTERED_DETECTED',
+      payload: {
+        roomId: guardRoom,
+        sourceAccount: sourceAcc.username,
+        enteredUser: enteredActor || undefined,
+        text: cleanText,
+      },
+    });
+
+    void this.triggerGuardAutoListUser(guardRoom, enteredActor);
+  }
+
+  private guardPendingEnteredHint: string | null = null;
+
+  private async triggerGuardAutoListUser(
+    roomId: string,
+    enteredHint?: string | null
+  ): Promise<void> {
+    if (enteredHint) {
+      this.guardPendingEnteredHint = enteredHint;
+    }
+    if (this.guardAutoScanInFlight) {
+      this.guardPendingAutoRescan = true;
+      return;
+    }
+    this.guardAutoScanInFlight = true;
+    try {
+      while (!this.destroyed && this.guardAccount && this.guardAccount.phase === 'ready') {
+        this.guardPendingAutoRescan = false;
+        const hint = this.guardPendingEnteredHint;
+        this.guardPendingEnteredHint = null;
+        const activeRoom = (
+          this.guardAccount.activeRoom ||
+          Array.from(this.guardAccount.joinedRooms)[0] ||
+          Array.from(this.guardAccount.desiredRooms)[0] ||
+          roomId ||
+          this.guardRoomId
+        ).trim();
+        if (!activeRoom) break;
+        try {
+          await this.fetchGuardRoomUsers(activeRoom);
+          if (hint && !this.destroyed && this.guardAccount?.phase === 'ready') {
+            const hintLower = hint.toLowerCase();
+            const knownAlready =
+              this.guardRoomUsers.some((u) => u.username.toLowerCase() === hintLower) ||
+              this.guardTargets.some((t) => t.toLowerCase() === hintLower) ||
+              this.guardFilters.some((f) => f.toLowerCase() === hintLower);
+            if (!knownAlready) {
+              await waitPreciseMs(
+                250,
+                () => this.destroyed || !this.guardAccount || this.guardAccount.phase !== 'ready'
+              );
+              if (!this.destroyed && this.guardAccount?.phase === 'ready') {
+                await this.fetchGuardRoomUsers(activeRoom);
+              }
+            }
+          }
+        } catch {
+          // ignore transient REST fetch failure during auto-scan
+        }
+        if (!this.guardPendingAutoRescan) break;
+      }
+    } finally {
+      this.guardAutoScanInFlight = false;
+    }
+  }
+
+  private processGuardIdenticalUsernames(): string[] {
+    const filterSet = new Set(this.guardFilters.map((f) => f.toLowerCase()));
+    const guardSelfLower = this.guardAccount?.username.trim().toLowerCase() ?? '';
+    const existingTargetSet = new Set(this.guardTargets.map((t) => t.toLowerCase()));
+
+    const templateCounts = new Map<string, number>();
+    const addCount = (uname: string) => {
+      const lower = uname.trim().toLowerCase();
+      if (!lower || lower === guardSelfLower) return;
+      const tpl = this.normalizeGuardIdenticalTemplate(uname);
+      if (!tpl) return;
+      templateCounts.set(tpl, (templateCounts.get(tpl) ?? 0) + 1);
+    };
+
+    for (const u of this.guardRoomUsers) {
+      addCount(u.username);
+    }
+    for (const t of this.guardTargets) {
+      addCount(t);
+    }
+
+    for (const [tpl, count] of templateCounts.entries()) {
+      if (count >= 2) {
+        this.guardKnownIdenticalTemplates.add(tpl);
+      }
+    }
+
+    const newlyTargeted: string[] = [];
+    const remainingUsers: RoomParticipant[] = [];
+    const nextTargets = [...this.guardTargets];
+
+    for (const u of this.guardRoomUsers) {
+      const lower = u.username.trim().toLowerCase();
+      if (!lower) continue;
+      if (existingTargetSet.has(lower)) {
+        continue;
+      }
+      if (lower !== guardSelfLower && !filterSet.has(lower)) {
+        const tpl = this.normalizeGuardIdenticalTemplate(u.username);
+        const isIdentical =
+          Boolean(tpl) &&
+          ((templateCounts.get(tpl!) ?? 0) >= 2 || this.guardKnownIdenticalTemplates.has(tpl!));
+        if (isIdentical) {
+          existingTargetSet.add(lower);
+          nextTargets.push(u.username);
+          newlyTargeted.push(u.username);
+          continue;
+        }
+      }
+      remainingUsers.push(u);
+    }
+
+    this.guardRoomUsers = remainingUsers;
+    this.guardTargets = nextTargets;
+    return newlyTargeted;
+  }
+
+  public async kickGuardTargets(roomIdRaw?: string, force = false): Promise<GuardState> {
+    const acc = this.guardAccount;
+    if (!acc || !acc.token || acc.phase !== 'ready') {
+      return this.getGuardSnapshot();
+    }
+
+    const joinedRoom = (acc.activeRoom || Array.from(acc.joinedRooms)[0] || '').trim();
+    const roomId = (joinedRoom || roomIdRaw || this.guardRoomId).trim();
+    if (!roomId) return this.getGuardSnapshot();
+    if (!joinedRoom && !force) {
+      return this.getGuardSnapshot();
+    }
+
+    if (force) {
+      this.guardKickAttemptedAtByUser.clear();
+    }
+
+    if (this.guardKickInFlight) {
+      this.guardPendingKick = true;
+      if (force) {
+        this.guardPendingForceKick = true;
+      }
+      return this.getGuardSnapshot();
+    }
+
+    this.guardKickInFlight = true;
+    try {
+      let forceCurrent = force;
+      while (!this.destroyed && this.guardAccount === acc && acc.phase === 'ready') {
+        this.guardPendingKick = false;
+        this.guardPendingForceKick = false;
+        const filterSet = new Set(this.guardFilters.map((f) => f.toLowerCase()));
+        const guardSelfLower = acc.username.trim().toLowerCase();
+        const snapshotTargets = [...this.guardTargets];
+        const retryCooldownMs = Math.max(800, Math.min(10_000, Math.floor(this.guardKickDelayMs)));
+        const nowMs = Date.now();
+        const dueTargets = snapshotTargets.filter((target) => {
+          const lower = target.trim().toLowerCase();
+          if (!lower || lower === guardSelfLower || filterSet.has(lower)) return false;
+          if (forceCurrent) return true;
+          const lastAttemptAt = this.guardKickAttemptedAtByUser.get(lower) ?? 0;
+          return nowMs - lastAttemptAt >= retryCooldownMs;
+        });
+
+        for (let i = 0; i < dueTargets.length; i++) {
+          if (this.destroyed || this.guardAccount !== acc || acc.phase !== 'ready') break;
+          const target = dueTargets[i];
+          const lower = target.trim().toLowerCase();
+          if (!this.guardTargets.some((t) => t.toLowerCase() === lower)) continue;
+
+          try {
+            this.guardKickAttemptedAtByUser.set(lower, Date.now());
+            this.recordKickAttempt(acc, roomId, target);
+            const kickBody = encodeKickCommandBody({
+              roomId,
+              initiator: acc.userId || acc.username,
+              target,
+              reason: 'Guard',
+            });
+            this.sendAuthenticatedFrame({
+              acc,
+              opcode: MIGPY_OPCODES.OP_KICK,
+              bodyFieldNumber: 20,
+              bodyBytes: kickBody,
+              reliable: true,
+              roomId,
+              frameType: 'OP_KICK',
+              logPayload: { roomId, target, role: 'guard' },
+            });
+            acc.kicksSent += 1;
+          } catch (err) {
+            acc.lastError = (err as Error).message;
+          }
+
+          const kickDelayMs = Math.max(0, Math.min(30_000, Math.floor(this.guardKickDelayMs)));
+          if (kickDelayMs > 0 && i < dueTargets.length - 1) {
+            await waitPreciseMs(
+              kickDelayMs,
+              () => this.destroyed || this.guardAccount !== acc || acc.phase !== 'ready'
+            );
+          }
+        }
+
+        forceCurrent = this.guardPendingForceKick;
+        if (!this.guardPendingKick) break;
+      }
+
+      if (!this.destroyed && this.guardAccount === acc && acc.phase === 'ready' && this.guardTargets.length > 0) {
+        if (this.guardVerifyTimer) {
+          clearTimeout(this.guardVerifyTimer);
+        }
+        const verifyDelayMs = Math.max(950, Math.min(2500, Math.floor(this.guardKickDelayMs) + 700));
+        this.guardVerifyTimer = setTimeout(() => {
+          this.guardVerifyTimer = null;
+          if (this.destroyed || this.guardAccount !== acc || acc.phase !== 'ready') return;
+          if (this.guardTargets.length === 0) return;
+          void this.fetchGuardRoomUsers(roomId).catch(() => {});
+        }, verifyDelayMs);
+      }
+    } finally {
+      this.guardKickInFlight = false;
+    }
+
+    this.emitNow();
+    return this.getGuardSnapshot();
+  }
+
+  public async fetchGuardRoomUsers(roomIdRaw?: string): Promise<GuardState> {
+    const roomId = (roomIdRaw ?? this.guardRoomId).trim();
+    if (!roomId) throw new Error('Nama Room wajib diisi.');
+    this.guardRoomId = roomId;
+
+    const authCandidates: InternalAccount[] = [];
+    if (this.guardAccount?.token) {
+      authCandidates.push(this.guardAccount);
+    }
+    for (const a of this.accounts.values()) {
+      if (a.token) authCandidates.push(a);
+    }
+    if (authCandidates.length === 0) {
+      throw new Error('Login Guard terlebih dahulu untuk mengambil list user.');
+    }
+
+    const url = `${this.config.restBaseUrl}/v1/rooms/${encodeURIComponent(roomId)}/users`;
+    let lastError = `Gagal mengambil user room "${roomId}".`;
+
+    for (const authAcc of authCandidates.slice(0, 4)) {
+      if (!authAcc.token) continue;
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4500);
+      const timer = setTimeout(() => controller.abort(), 10_000);
       try {
         const res = await fetch(url, {
           method: 'GET',
@@ -4770,19 +5698,20 @@ export class MigPyEngine {
           }),
           signal: controller.signal,
         });
-        if (res.status === 429) {
-          await sleep(300);
+        const body = (await res.json()) as Record<string, unknown>;
+        if (!res.ok) {
+          lastError =
+            typeof body.message === 'string' && body.message.trim()
+              ? body.message.trim()
+              : `HTTP ${res.status} saat mengambil user room.`;
           continue;
         }
-        if (!res.ok) continue;
-        const body = (await res.json()) as Record<string, unknown>;
         const rawData = body.data;
         const rawUsers = Array.isArray(rawData)
           ? rawData
           : rawData && typeof rawData === 'object' && Array.isArray((rawData as Record<string, unknown>).users)
             ? ((rawData as Record<string, unknown>).users as unknown[])
             : [];
-
         const participants: RoomParticipant[] = rawUsers
           .filter((u): u is Record<string, unknown> => Boolean(u && typeof u === 'object'))
           .map((u) => ({
@@ -4800,357 +5729,110 @@ export class MigPyEngine {
             }) || a.username.localeCompare(b.username)
           );
 
-        const details: RoomDetails = {
-          roomId: cleanRoom,
-          roomName: cleanRoom,
-          owner: '',
-          description: '',
-          users: participants,
-          updatedAt: nowIso(),
-          queriedBy: authAcc.username,
-        };
-        this.rooms.set(cleanRoom, details);
-        return details;
-      } catch {
-        // try next token
+        const presentLowerSet = new Set(participants.map((p) => p.username.toLowerCase()));
+        const nowMs = Date.now();
+        for (const target of [...this.guardTargets]) {
+          const lower = target.toLowerCase();
+          const attemptedAt = this.guardKickAttemptedAtByUser.get(lower);
+          if (attemptedAt !== undefined && nowMs - attemptedAt >= 350 && !presentLowerSet.has(lower)) {
+            this.markTargetKicked(target, roomId);
+          }
+        }
+
+        const activeTargetSet = new Set(this.guardTargets.map((t) => t.toLowerCase()));
+        this.guardRoomUsers = participants.filter(
+          (p) => !activeTargetSet.has(p.username.toLowerCase())
+        );
+
+        this.processGuardIdenticalUsernames();
+        this.emitNow();
+
+        if (this.guardAccount?.phase === 'ready' && this.guardTargets.length > 0) {
+          void this.kickGuardTargets(roomId);
+        }
+
+        return this.getGuardSnapshot();
+      } catch (err) {
+        lastError = err instanceof Error && err.name === 'AbortError'
+          ? 'Timeout mengambil list user room.'
+          : (err as Error).message;
       } finally {
         clearTimeout(timer);
       }
     }
-    return null;
+
+    throw new Error(lastError);
   }
 
-  private scheduleGuardRejoin(
-    acc: InternalAccount,
-    roomId: string,
-    runId: number,
-    reason: string
-  ): void {
-    if (
-      this.destroyed ||
-      !this.guardRun.running ||
-      this.guardRunId !== runId ||
-      !this.guardConfig.autoRejoin ||
-      acc.manualDisconnect ||
-      acc.phase !== 'ready'
-    ) {
-      return;
+  public updateGuardLists(patch: {
+    roomId?: string;
+    kickDelayMs?: number;
+    targets?: string[];
+    filters?: string[];
+  }): GuardState {
+    const prevTargetSet = new Set(this.guardTargets.map((t) => t.toLowerCase()));
+    if (typeof patch.roomId === 'string') {
+      this.guardRoomId = patch.roomId.trim();
     }
-    if (this.guardRejoinTimers.has(acc.id)) return;
-
-    const delayMs = Math.max(0, this.guardConfig.rejoinDelayMs);
-    const timer = setTimeout(() => {
-      this.guardRejoinTimers.delete(acc.id);
-      if (
-        this.destroyed ||
-        !this.guardRun.running ||
-        this.guardRunId !== runId ||
-        !this.guardConfig.autoRejoin ||
-        acc.manualDisconnect ||
-        acc.phase !== 'ready'
-      ) {
-        return;
+    if (typeof patch.kickDelayMs === 'number' && Number.isFinite(patch.kickDelayMs)) {
+      this.guardKickDelayMs = Math.max(0, Math.min(30_000, Math.floor(patch.kickDelayMs)));
+    }
+    if (Array.isArray(patch.filters)) {
+      const seen = new Set<string>();
+      const cleanFilters: string[] = [];
+      for (const item of patch.filters) {
+        const trimmed = String(item).trim();
+        const lower = trimmed.toLowerCase();
+        if (trimmed && !seen.has(lower)) {
+          seen.add(lower);
+          cleanFilters.push(trimmed);
+        }
       }
-      try {
-        acc.leftCooldownUntilByRoom.delete(roomId.toLowerCase());
-        acc.desiredRooms.add(roomId);
-        this.enqueueJoinRoom(acc, roomId, 0);
-        this.guardRun.rejoinsCount += 1;
-        this.addGuardEvent('rejoin', `${acc.username} rejoin ${roomId} (${reason}).`);
-        this.scheduleEmit();
-      } catch {
-        // ignore individual socket rejoin failure
+      this.guardFilters = cleanFilters;
+      if (cleanFilters.length === 0) {
+        this.guardKnownIdenticalTemplates.clear();
       }
-    }, delayMs);
-
-    this.guardRejoinTimers.set(acc.id, timer);
-  }
-
-  private handleGuardVoteAlert(roomId: string, target: string | null): void {
-    if (!this.guardRun.running || !this.guardConfig.counterVote || this.destroyed) return;
-    const guardRoomLower = this.guardRun.roomId.trim().toLowerCase();
-    const incomingLower = roomId.trim().toLowerCase();
-    if (guardRoomLower && incomingLower && incomingLower !== 'unknown' && incomingLower !== 'system' && guardRoomLower !== incomingLower) {
-      return;
     }
-    if (!target) return;
-    const safeSet = this.buildGuardSafeSet();
-    if (safeSet.has(target.toLowerCase())) {
-      this.addGuardEvent('alert', `Vote kick terdeteksi ke "${target}". Memicu scan & counter-kick intruder!`);
-      this.guardRun.statusText = `Counter-vote aktif: lindungi ${target} di ${this.guardRun.roomId}...`;
-      this.scheduleEmit();
-      void this.runGuardScanCycle(this.guardRunId, true);
-    }
-  }
-
-  private async executeGuardKick(
-    roomId: string,
-    intruders: string[],
-    runId: number,
-    forceImmediate = false
-  ): Promise<void> {
-    if (
-      this.destroyed ||
-      !this.guardRun.running ||
-      this.guardRunId !== runId ||
-      this.guardKickInFlight ||
-      intruders.length === 0
-    ) {
-      return;
-    }
-    const readyAccounts = this.getSortedReadyAccountsForFlood();
-    if (readyAccounts.length === 0) return;
-
-    const nowMs = Date.now();
-    const eligible = forceImmediate
-      ? intruders
-      : intruders.filter((u) => {
-          const lastAt = this.guardLastKickAtByUser.get(u.toLowerCase()) ?? 0;
-          return nowMs - lastAt >= Math.max(1200, this.guardConfig.scanIntervalMs - 200);
-        });
-    if (eligible.length === 0) return;
-
-    this.guardKickInFlight = true;
-    try {
-      const loops = Math.max(1, this.guardConfig.loopCount);
-      const delaySocketMs = Math.max(0, this.guardConfig.delaySocketMs);
-      const method = this.guardConfig.kickMethod;
-
-      for (const target of eligible) {
-        this.guardLastKickAtByUser.set(target.toLowerCase(), Date.now());
+    if (Array.isArray(patch.targets)) {
+      const seen = new Set<string>();
+      const cleanTargets: string[] = [];
+      for (const item of patch.targets) {
+        const trimmed = String(item).trim();
+        const lower = trimmed.toLowerCase();
+        if (trimmed && !seen.has(lower)) {
+          seen.add(lower);
+          cleanTargets.push(trimmed);
+        }
       }
-      this.guardRun.intrudersDetected += eligible.length;
-      this.addGuardEvent(
-        'kick',
-        `Auto-kick ${eligible.length} intruder (${eligible.slice(0, 4).join(', ')}${eligible.length > 4 ? '...' : ''}) via ${method.toUpperCase()}.`
+      this.guardTargets = cleanTargets;
+      const targetSet = new Set(this.guardTargets.map((t) => t.toLowerCase()));
+      this.guardRoomUsers = this.guardRoomUsers.filter(
+        (u) => !targetSet.has(u.username.toLowerCase())
       );
-      this.guardRun.statusText = `Mengeluarkan ${eligible.length} intruder dari ${roomId}...`;
-      this.scheduleEmit();
-
-      const isCancelled = () =>
-        this.destroyed || !this.guardRun.running || this.guardRunId !== runId;
-
-      for (let loop = 1; loop <= loops; loop++) {
-        if (isCancelled()) break;
-        if (method === 'paralel') {
-          await Promise.all(
-            eligible.map(async (target) => {
-              if (isCancelled()) return;
-              if (delaySocketMs > 0) {
-                for (let sockIdx = 0; sockIdx < readyAccounts.length; sockIdx++) {
-                  if (isCancelled()) break;
-                  const acc = readyAccounts[sockIdx];
-                  const stepStartNs = process.hrtime.bigint();
-                  try {
-                    this.sendKickCommand({ accountId: acc.id, roomId, target, reason: 'RoomGuard' });
-                    this.guardRun.kicksSent += 1;
-                  } catch {
-                    // ignore per-socket error
-                  }
-                  if (sockIdx < readyAccounts.length - 1 && !isCancelled()) {
-                    await waitPreciseMs(delaySocketMs, isCancelled, stepStartNs);
-                  }
-                }
-              } else {
-                for (const acc of readyAccounts) {
-                  if (isCancelled()) break;
-                  try {
-                    this.sendKickCommand({ accountId: acc.id, roomId, target, reason: 'RoomGuard' });
-                    this.guardRun.kicksSent += 1;
-                  } catch {
-                    // ignore per-socket error
-                  }
-                }
-              }
-            })
-          );
-        } else {
-          for (let tIdx = 0; tIdx < eligible.length; tIdx++) {
-            if (isCancelled()) break;
-            const target = eligible[tIdx];
-            for (let sockIdx = 0; sockIdx < readyAccounts.length; sockIdx++) {
-              if (isCancelled()) break;
-              const acc = readyAccounts[(sockIdx + tIdx + loop - 1) % readyAccounts.length];
-              const stepStartNs = process.hrtime.bigint();
-              try {
-                this.sendKickCommand({ accountId: acc.id, roomId, target, reason: 'RoomGuard' });
-                this.guardRun.kicksSent += 1;
-              } catch {
-                // ignore
-              }
-              if (sockIdx < readyAccounts.length - 1 && delaySocketMs > 0 && !isCancelled()) {
-                await waitPreciseMs(delaySocketMs, isCancelled, stepStartNs);
-              }
-            }
-          }
+      for (const t of cleanTargets) {
+        if (!prevTargetSet.has(t.toLowerCase())) {
+          this.guardKickAttemptedAtByUser.delete(t.toLowerCase());
         }
       }
-      this.scheduleEmit();
-    } finally {
-      this.guardKickInFlight = false;
     }
-  }
-
-  private async runGuardScanCycle(runId: number, forceKick = false): Promise<void> {
+    if (this.guardFilters.length > 0 && this.guardTargets.length > 0) {
+      const filterSet = new Set(this.guardFilters.map((f) => f.toLowerCase()));
+      this.guardTargets = this.guardTargets.filter((t) => !filterSet.has(t.toLowerCase()));
+    }
+    const addedNewTarget =
+      Array.isArray(patch.targets) &&
+      this.guardTargets.some((t) => !prevTargetSet.has(t.toLowerCase()));
     if (
-      this.destroyed ||
-      !this.guardRun.running ||
-      this.guardRunId !== runId ||
-      this.guardScanInFlight
+      addedNewTarget &&
+      this.guardAccount?.phase === 'ready' &&
+      (this.guardAccount.activeRoom || this.guardAccount.joinedRooms.size > 0)
     ) {
-      return;
+      void this.kickGuardTargets(
+        this.guardAccount.activeRoom || Array.from(this.guardAccount.joinedRooms)[0] || this.guardRoomId
+      );
     }
-    const roomId = this.guardRun.roomId.trim();
-    if (!roomId) return;
-
-    this.guardScanInFlight = true;
-    try {
-      const details = await this.fetchRoomDetailsForGuard(roomId);
-      if (this.destroyed || !this.guardRun.running || this.guardRunId !== runId) return;
-
-      this.guardRun.scansCount += 1;
-      const roomLower = roomId.toLowerCase();
-      const readyAccounts = this.getSortedReadyAccountsForFlood();
-
-      if (details) {
-        const presentSet = new Set(details.users.map((u) => u.username.toLowerCase()));
-        for (const acc of readyAccounts) {
-          const inRoster = presentSet.has(acc.username.toLowerCase());
-          if (inRoster) {
-            acc.joinedRooms.add(roomId);
-            if (!acc.activeRoom) acc.activeRoom = roomId;
-          } else {
-            for (const r of Array.from(acc.joinedRooms)) {
-              if (r.toLowerCase() === roomLower) acc.joinedRooms.delete(r);
-            }
-            if (acc.activeRoom?.toLowerCase() === roomLower) {
-              acc.activeRoom = null;
-            }
-            if (this.guardConfig.autoRejoin && !acc.pendingJoin) {
-              this.scheduleGuardRejoin(acc, roomId, runId, 'Tidak ada di room');
-            }
-          }
-        }
-
-        const safeSet = this.buildGuardSafeSet();
-        const intruders = details.users
-          .map((u) => u.username)
-          .filter((uname) => !safeSet.has(uname.toLowerCase()));
-        this.guardRun.lastIntruders = intruders;
-
-        if (intruders.length > 0 && (this.guardConfig.autoKickIntruder || forceKick)) {
-          await this.executeGuardKick(roomId, intruders, runId, forceKick);
-        } else {
-          this.guardRun.statusText =
-            intruders.length > 0
-              ? `Guard memantau ${roomId}: ${intruders.length} non-whitelist terdeteksi.`
-              : `Guard aktif di ${roomId}: room aman (${details.users.length} user).`;
-        }
-      } else if (this.guardConfig.autoRejoin) {
-        for (const acc of readyAccounts) {
-          const isJoined = Array.from(acc.joinedRooms).some((r) => r.toLowerCase() === roomLower);
-          if (!isJoined && !acc.pendingJoin) {
-            this.scheduleGuardRejoin(acc, roomId, runId, 'Socket belum masuk');
-          }
-        }
-      }
-
-      this.scheduleEmit();
-    } finally {
-      this.guardScanInFlight = false;
-    }
-  }
-
-  public async startGuard(override?: Partial<GuardConfig>): Promise<GuardRunState> {
-    if (override) {
-      this.updateGuardConfig(override);
-    }
-    const roomId = this.guardConfig.roomId.trim();
-    if (!roomId) {
-      throw new Error('Nama Room Guard wajib diisi.');
-    }
-    const readyAccounts = this.getSortedReadyAccountsForFlood();
-    if (readyAccounts.length === 0) {
-      throw new Error('Socket Ready: 0. Login akun di SETTING terlebih dahulu.');
-    }
-
-    if (this.guardScanTimer) {
-      clearInterval(this.guardScanTimer);
-      this.guardScanTimer = null;
-    }
-    for (const timer of this.guardRejoinTimers.values()) {
-      clearTimeout(timer);
-    }
-    this.guardRejoinTimers.clear();
-    this.guardLastKickAtByUser.clear();
-
-    const myRunId = ++this.guardRunId;
-    const roomLower = roomId.toLowerCase();
-
-    this.guardRun = {
-      running: true,
-      roomId,
-      startedAt: nowIso(),
-      scansCount: 0,
-      intrudersDetected: 0,
-      kicksSent: 0,
-      rejoinsCount: 0,
-      lastIntruders: [],
-      statusText: `Guard aktif di ${roomId} (${readyAccounts.length} socket)...`,
-      events: [],
-    };
-    this.addGuardEvent('info', `Guard mulai menjaga room ${roomId} (${readyAccounts.length} socket).`);
-
-    // Ensure all ready sockets enter the guarded room cleanly
-    readyAccounts.forEach((acc, idx) => {
-      acc.leftCooldownUntilByRoom.delete(roomLower);
-      acc.desiredRooms.add(roomId);
-      const alreadyIn = Array.from(acc.joinedRooms).some((r) => r.toLowerCase() === roomLower);
-      if (!alreadyIn) {
-        this.enqueueJoinRoom(acc, roomId, readyAccounts.length > 1 ? idx * 60 : 0);
-      }
-    });
-
-    this.guardScanTimer = setInterval(() => {
-      void this.runGuardScanCycle(myRunId);
-    }, this.guardConfig.scanIntervalMs);
-
     this.emitNow();
-    void this.runGuardScanCycle(myRunId);
-
-    return {
-      ...this.guardRun,
-      lastIntruders: [...this.guardRun.lastIntruders],
-      events: [...this.guardRun.events],
-    };
-  }
-
-  public stopGuard(silent = false): GuardRunState {
-    const wasRunning = this.guardRun.running;
-    this.guardRunId += 1;
-    if (this.guardScanTimer) {
-      clearInterval(this.guardScanTimer);
-      this.guardScanTimer = null;
-    }
-    for (const timer of this.guardRejoinTimers.values()) {
-      clearTimeout(timer);
-    }
-    this.guardRejoinTimers.clear();
-    this.guardRun.running = false;
-    if (wasRunning) {
-      this.guardRun.statusText = `Guard dihentikan (${this.guardRun.kicksSent} kick, ${this.guardRun.rejoinsCount} rejoin).`;
-      this.addGuardEvent('info', 'Guard dihentikan.');
-    } else if (!this.guardRun.statusText) {
-      this.guardRun.statusText = 'Guard nonaktif.';
-    }
-    if (!silent) {
-      this.emitNow();
-    }
-    return {
-      ...this.guardRun,
-      lastIntruders: [...this.guardRun.lastIntruders],
-      events: [...this.guardRun.events],
-    };
+    return this.getGuardSnapshot();
   }
 
   private resetDuelState(opts: { clearAllRooms: boolean; roomIdLower?: string }): void {
@@ -5959,7 +6641,7 @@ export class MigPyEngine {
 
     this.resetDuelState({ clearAllRooms: true });
     this.abortPendingFloodRuns();
-    this.stopGuard(true);
+    this.logoutGuard(true);
 
     let sentLeave = false;
     if (this.accounts.size > 0 && roomsToLeave.size > 0) {
@@ -6017,7 +6699,7 @@ export class MigPyEngine {
     this.voteKickRun.running = false;
     this.clearVoteTimerHandles();
     this.abortPendingFloodRuns();
-    this.stopGuard(true);
+    this.logoutGuard(true);
     if (this.broadcastTimer) {
       clearTimeout(this.broadcastTimer);
       this.broadcastTimer = null;

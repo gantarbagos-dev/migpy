@@ -184,12 +184,7 @@ export default function App() {
           <div className={activeTab === 'guard' ? '' : 'hidden'} aria-hidden={activeTab !== 'guard'}>
             <GuardView
               theme={theme}
-              accounts={snapshot.accounts}
-              rooms={snapshot.rooms}
-              guardConfig={snapshot.guardConfig}
-              guardRun={snapshot.guardRun}
-              roomInput={roomInput}
-              onChangeRoomInput={setRoomInput}
+              guard={snapshot.guard}
               onNotify={notify}
             />
           </div>

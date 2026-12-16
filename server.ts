@@ -6,7 +6,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import WebSocket, { WebSocketServer } from 'ws';
 import { MigPyEngine } from './src/engine/migPyEngine.ts';
-import type { FloodMode, GuardConfig, MigPyEndpointConfig, VoteKickConfig } from './src/types.ts';
+import type { FloodMode, MigPyEndpointConfig, VoteKickConfig } from './src/types.ts';
 
 interface ClientSession {
   id: string;
@@ -490,36 +490,81 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, floodRun, snapshot: engine.getSnapshot() });
   });
 
-  app.post('/api/guard/config', (req: AuthenticatedRequest, res) => {
+  app.post('/api/guard/login', async (req: AuthenticatedRequest, res) => {
     try {
       const engine = getReqEngine(req);
-      const guardConfig = engine.updateGuardConfig((req.body ?? {}) as Partial<GuardConfig>);
-      res.json({ ok: true, guardConfig, snapshot: engine.getSnapshot() });
+      const { username, password } = (req.body ?? {}) as { username?: string; password?: string };
+      const guard = await engine.loginGuard(username ?? '', password ?? '');
+      res.json({ ok: true, guard, snapshot: engine.getSnapshot() });
     } catch (err) {
       res.status(400).json({ ok: false, error: (err as Error).message });
     }
   });
 
-  app.post('/api/guard/start', async (req: AuthenticatedRequest, res) => {
+  app.post('/api/guard/logout', (req: AuthenticatedRequest, res) => {
+    const engine = getReqEngine(req);
+    const guard = engine.logoutGuard();
+    res.json({ ok: true, guard, snapshot: engine.getSnapshot() });
+  });
+
+  app.post('/api/guard/enter', async (req: AuthenticatedRequest, res) => {
     try {
       const engine = getReqEngine(req);
-      const guardRun = await engine.startGuard((req.body ?? {}) as Partial<GuardConfig>);
-      res.json({ ok: true, guardRun, snapshot: engine.getSnapshot() });
+      const { roomId } = (req.body ?? {}) as { roomId?: string };
+      const guard = await engine.enterGuardRoom(roomId ?? '');
+      res.json({ ok: true, guard, snapshot: engine.getSnapshot() });
     } catch (err) {
       res.status(400).json({ ok: false, error: (err as Error).message });
     }
   });
 
-  app.post('/api/guard/stop', (req: AuthenticatedRequest, res) => {
-    const engine = getReqEngine(req);
-    const guardRun = engine.stopGuard();
-    res.json({ ok: true, guardRun, snapshot: engine.getSnapshot() });
+  app.post('/api/guard/leave', (req: AuthenticatedRequest, res) => {
+    try {
+      const engine = getReqEngine(req);
+      const { roomId } = (req.body ?? {}) as { roomId?: string };
+      const guard = engine.leaveGuardRoom(roomId);
+      res.json({ ok: true, guard, snapshot: engine.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: (err as Error).message });
+    }
   });
 
-  app.post('/api/guard/events/clear', (req: AuthenticatedRequest, res) => {
-    const engine = getReqEngine(req);
-    const guardRun = engine.clearGuardEvents();
-    res.json({ ok: true, guardRun, snapshot: engine.getSnapshot() });
+  app.post('/api/guard/users', async (req: AuthenticatedRequest, res) => {
+    try {
+      const engine = getReqEngine(req);
+      const { roomId } = (req.body ?? {}) as { roomId?: string };
+      const guard = await engine.fetchGuardRoomUsers(roomId);
+      res.json({ ok: true, guard, snapshot: engine.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/guard/lists', (req: AuthenticatedRequest, res) => {
+    try {
+      const engine = getReqEngine(req);
+      const { roomId, kickDelayMs, targets, filters } = (req.body ?? {}) as {
+        roomId?: string;
+        kickDelayMs?: number;
+        targets?: string[];
+        filters?: string[];
+      };
+      const guard = engine.updateGuardLists({ roomId, kickDelayMs, targets, filters });
+      res.json({ ok: true, guard, snapshot: engine.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/guard/kick', async (req: AuthenticatedRequest, res) => {
+    try {
+      const engine = getReqEngine(req);
+      const { roomId } = (req.body ?? {}) as { roomId?: string };
+      const guard = await engine.kickGuardTargets(roomId, true);
+      res.json({ ok: true, guard, snapshot: engine.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: (err as Error).message });
+    }
   });
 
   app.post('/api/bank/login', async (req: AuthenticatedRequest, res) => {
@@ -750,7 +795,12 @@ async function startServer(): Promise<void> {
       }
       if (now - session.lastActivityAt >= IDLE_SESSION_TTL_MS) {
         const snap = session.engine.getSnapshot();
-        if (!snap.voteKickRun.running && !snap.flatRun.running && !snap.floodRun.running && !snap.guardRun.running) {
+        if (
+          !snap.voteKickRun.running &&
+          !snap.flatRun.running &&
+          !snap.floodRun.running &&
+          !(snap.guard.loggedIn && snap.guard.phase === 'ready')
+        ) {
           void destroySession(session.id);
         }
       }
@@ -760,13 +810,24 @@ async function startServer(): Promise<void> {
 
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false, ws: false },
-      appType: 'spa',
+    let viteInstance: Awaited<ReturnType<(typeof import('vite'))['createServer']>> | null = null;
+    const viteReadyPromise = (async () => {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true, hmr: false, ws: false },
+        appType: 'spa',
+      });
+      viteInstance = vite;
+      return vite;
+    })();
+
+    viteReadyPromise.catch((err) => {
+      console.error('Failed to initialize Vite middleware:', err);
     });
+
     app.get('/@vite/client', async (_req, res, next) => {
       try {
+        const vite = viteInstance ?? (await viteReadyPromise);
         const transformed = await vite.transformRequest('/@vite/client');
         if (!transformed?.code) {
           next();
@@ -788,7 +849,15 @@ async function startServer(): Promise<void> {
         next();
       }
     });
-    app.use(vite.middlewares);
+
+    app.use(async (req, res, next) => {
+      try {
+        const vite = viteInstance ?? (await viteReadyPromise);
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
+    });
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     if (fs.existsSync(distDir)) {
@@ -811,9 +880,22 @@ async function startServer(): Promise<void> {
     void shutdownAll().finally(() => process.exit(0));
   });
 
-  const port = Number(process.env.PORT || 3000);
-  server.listen(port, '0.0.0.0', () => {
-    console.log(`MigPy Client Console listening on http://0.0.0.0:${port}`);
+  const portArgIdx = process.argv.indexOf('--port');
+  const cliPort = portArgIdx !== -1 ? Number(process.argv[portArgIdx + 1]) : NaN;
+  const port = Number.isFinite(cliPort) && cliPort > 0 ? cliPort : Number(process.env.PORT || 3000);
+  const hostArgIdx = process.argv.indexOf('--host');
+  const host =
+    hostArgIdx !== -1 && process.argv[hostArgIdx + 1]
+      ? process.argv[hostArgIdx + 1]
+      : '0.0.0.0';
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      server.off('error', reject);
+      console.log(`MigPy Client Console listening on http://${host}:${port}`);
+      resolve();
+    });
   });
 }
 

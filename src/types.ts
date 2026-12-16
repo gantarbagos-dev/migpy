@@ -193,37 +193,19 @@ export interface VoteTimerState {
   lastEventText: string | null;
 }
 
-export interface GuardConfig {
+export interface GuardState {
+  loggedIn: boolean;
+  username: string;
+  phase: MigPySessionPhase;
+  activeRoom: string | null;
+  joinedRooms: string[];
+  latencyMs: number | null;
+  lastError: string | null;
   roomId: string;
-  autoRejoin: boolean;
-  autoKickIntruder: boolean;
-  counterVote: boolean;
-  scanIntervalMs: number;
-  rejoinDelayMs: number;
-  kickMethod: KickMethod;
-  delaySocketMs: number;
-  loopCount: number;
-  whitelist: string[];
-}
-
-export interface GuardEventEntry {
-  id: string;
-  timestamp: string;
-  kind: 'info' | 'rejoin' | 'kick' | 'alert';
-  message: string;
-}
-
-export interface GuardRunState {
-  running: boolean;
-  roomId: string;
-  startedAt: string | null;
-  scansCount: number;
-  intrudersDetected: number;
-  kicksSent: number;
-  rejoinsCount: number;
-  lastIntruders: string[];
-  statusText: string;
-  events: GuardEventEntry[];
+  kickDelayMs: number;
+  roomUsers: RoomParticipant[];
+  targets: string[];
+  filters: string[];
 }
 
 export interface MigPyEngineSnapshot {
@@ -241,7 +223,6 @@ export interface MigPyEngineSnapshot {
   bank: BankAccountState;
   flatRun: FlatRunState;
   floodRun: FloodRunState;
-  guardConfig: GuardConfig;
-  guardRun: GuardRunState;
+  guard: GuardState;
   logs: ProtocolLogEntry[];
 }

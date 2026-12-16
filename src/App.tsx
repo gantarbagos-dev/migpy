@@ -23,9 +23,14 @@ function createDefaultSlots(): AccountSlotDraft[] {
   try {
     const saved = localStorage.getItem('migpy_active_slots_v1');
     if (saved) {
-      const parsed = JSON.parse(saved) as AccountSlotDraft[];
-      if (Array.isArray(parsed) && parsed.length === 10) {
-        return parsed;
+      const parsed = JSON.parse(saved) as Array<Partial<AccountSlotDraft>>;
+      if (Array.isArray(parsed) && parsed.length >= 10) {
+        return parsed.map((item, idx) => ({
+          slotIndex: idx + 1,
+          username: typeof item?.username === 'string' ? item.username : '',
+          password: typeof item?.password === 'string' ? item.password : '',
+          invisible: Boolean(item?.invisible),
+        }));
       }
     }
   } catch {

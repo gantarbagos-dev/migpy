@@ -5,6 +5,7 @@ import {
   LogIn,
   LogOut,
   Palette,
+  Plus,
   Save,
   Shield,
   Sun,
@@ -17,6 +18,7 @@ import type {
 } from '../types';
 import { UI_THEMES, type UiThemeTokens } from '../lib/themes';
 import { apiRequest } from '../lib/api';
+import { exportPresetFile } from '../lib/presetFiles';
 import { MenuModal } from './MenuModal';
 
 export interface AccountSlotDraft {
@@ -48,12 +50,74 @@ interface SavedPresetEntry {
 
 const PRESET_STORAGE_KEY = 'migpy_account_presets_v1';
 
+function normalizePresetSlots(raw: unknown): AccountSlotDraft[] {
+  const arr = Array.isArray(raw) ? raw : [];
+  const targetLen = Math.max(10, arr.length);
+  return Array.from({ length: targetLen }, (_, idx) => {
+    const item = (arr[idx] && typeof arr[idx] === 'object'
+      ? arr[idx]
+      : {}) as Partial<AccountSlotDraft>;
+    return {
+      slotIndex: idx + 1,
+      username: typeof item.username === 'string' ? item.username.trim() : '',
+      password: typeof item.password === 'string' ? item.password : '',
+      invisible: Boolean(item.invisible),
+    };
+  });
+}
+
+function appendAccountSlots(
+  current: AccountSlotDraft[],
+  incoming: AccountSlotDraft[]
+): { nextSlots: AccountSlotDraft[]; addedCount: number } {
+  const incomingAccounts = incoming.filter((s) => s.username.trim() || s.password);
+  if (incomingAccounts.length === 0) {
+    return { nextSlots: current, addedCount: 0 };
+  }
+
+  let lastFilledIdx = -1;
+  for (let i = current.length - 1; i >= 0; i--) {
+    if (current[i].username.trim() || current[i].password) {
+      lastFilledIdx = i;
+      break;
+    }
+  }
+
+  const insertAt = lastFilledIdx + 1;
+  const totalLen = Math.max(10, current.length, insertAt + incomingAccounts.length);
+  const nextSlots: AccountSlotDraft[] = Array.from({ length: totalLen }, (_, idx) => {
+    const existing = current[idx];
+    if (idx >= insertAt && idx - insertAt < incomingAccounts.length) {
+      const inc = incomingAccounts[idx - insertAt];
+      return {
+        slotIndex: idx + 1,
+        username: inc.username.trim(),
+        password: inc.password,
+        invisible: Boolean(inc.invisible),
+      };
+    }
+    return existing
+      ? { ...existing, slotIndex: idx + 1 }
+      : { slotIndex: idx + 1, username: '', password: '', invisible: false };
+  });
+
+  return { nextSlots, addedCount: incomingAccounts.length };
+}
+
 function readSavedPresets(): SavedPresetEntry[] {
   try {
     const raw = localStorage.getItem(PRESET_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as SavedPresetEntry[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is Partial<SavedPresetEntry> => Boolean(item && typeof item === 'object'))
+      .map((item) => ({
+        name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : 'preset',
+        format: item.format === 'TXT' ? 'TXT' : 'JSON',
+        slots: normalizePresetSlots(item.slots),
+        updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : new Date().toISOString(),
+      }));
   } catch {
     return [];
   }
@@ -104,14 +168,27 @@ export const SettingView: React.FC<SettingViewProps> = ({
       onNotify('error', 'Angka AWAL dan AKHIR tidak valid.');
       return;
     }
-    const padWidth = startTrim.length > 1 && startTrim.startsWith('0') ? startTrim.length : 0;
+    const padWidth =
+      startTrim.length > 1 && startTrim.startsWith('0')
+        ? startTrim.length
+        : endTrim.length > 1 && endTrim.startsWith('0')
+          ? endTrim.length
+          : 0;
+    const maxIndex = Math.max(1, slots.length - 1);
+    const span = Math.abs(endNum - startNum);
+    const useEvenDistribution = span >= maxIndex;
     const step = startNum <= endNum ? 1 : -1;
+
     const generated = slots.map((slot, idx) => {
-      const num = startNum + idx * step;
-      if ((step > 0 && num > endNum) || (step < 0 && num < endNum)) {
+      const num = useEvenDistribution
+        ? Math.round(startNum + ((endNum - startNum) * idx) / maxIndex)
+        : startNum + idx * step;
+      if (!useEvenDistribution && ((step > 0 && num > endNum) || (step < 0 && num < endNum))) {
         return slot;
       }
-      const numStr = padWidth > 0 ? String(Math.abs(num)).padStart(padWidth, '0') : String(num);
+      const sign = num < 0 ? '-' : '';
+      const absStr = String(Math.abs(num));
+      const numStr = sign + (padWidth > 0 ? absStr.padStart(padWidth, '0') : absStr);
       return {
         ...slot,
         username: `${prefix.trim()}${numStr}${suffix.trim()}`,
@@ -132,15 +209,41 @@ export const SettingView: React.FC<SettingViewProps> = ({
         password: passwordAll,
       }))
     );
-    onNotify('success', 'Password diterapkan ke seluruh 10 slot ID.');
+    onNotify('success', `Password diterapkan ke seluruh ${slots.length} slot ID.`);
+  };
+
+  const handleAddSlot = () => {
+    const nextIdx = slots.length + 1;
+    onChangeSlots([
+      ...slots,
+      {
+        slotIndex: nextIdx,
+        username: '',
+        password: '',
+        invisible: false,
+      },
+    ]);
+  };
+
+  const handleClearAllSlotsToTen = () => {
+    onChangeSlots(
+      Array.from({ length: 10 }, (_, idx) => ({
+        slotIndex: idx + 1,
+        username: '',
+        password: '',
+        invisible: false,
+      }))
+    );
+    onNotify('success', 'Semua slot login dihapus dan direset menjadi 10 slot.');
   };
 
   const handleSavePreset = () => {
-    const cleanName = presetName.trim() || 'poh_1';
+    const cleanName = presetName.trim().replace(/\.(json|txt)$/i, '') || 'poh_1';
+    const clonedSlots = normalizePresetSlots(slots);
     const entry: SavedPresetEntry = {
       name: cleanName,
       format: presetFormat,
-      slots,
+      slots: clonedSlots,
       updatedAt: new Date().toISOString(),
     };
     const nextList = [
@@ -152,21 +255,25 @@ export const SettingView: React.FC<SettingViewProps> = ({
 
     const content =
       presetFormat === 'JSON'
-        ? JSON.stringify(slots, null, 2)
-        : slots
+        ? JSON.stringify(clonedSlots, null, 2)
+        : clonedSlots
             .filter((s) => s.username.trim())
             .map((s) => `${s.username}:${s.password}`)
             .join('\n');
-    const blob = new Blob([content], {
-      type: presetFormat === 'JSON' ? 'application/json' : 'text/plain',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${cleanName}.${presetFormat.toLowerCase()}`;
-    a.click();
-    URL.revokeObjectURL(url);
-    onNotify('success', `Preset "${cleanName}.${presetFormat.toLowerCase()}" tersimpan.`);
+    const filename = `${cleanName}.${presetFormat.toLowerCase()}`;
+    const mime = presetFormat === 'JSON' ? 'application/json' : 'text/plain';
+    const res = exportPresetFile(filename, content, mime, 'migsock');
+
+    if (res.ok) {
+      onNotify(
+        'success',
+        res.savedToAndroid && res.location
+          ? `Preset "${filename}" tersimpan di ${res.location}.`
+          : `Preset "${filename}" tersimpan.`
+      );
+    } else {
+      onNotify('success', `Preset "${cleanName}" tersimpan di browser.`);
+    }
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -174,37 +281,72 @@ export const SettingView: React.FC<SettingViewProps> = ({
     if (!file) return;
     try {
       const text = await file.text();
-      if (file.name.toLowerCase().endsWith('.json') || text.trim().startsWith('[')) {
-        const parsed = JSON.parse(text) as Array<Partial<AccountSlotDraft>>;
-        const merged = slots.map((base, idx) => ({
-          ...base,
-          username: String(parsed[idx]?.username ?? '').trim(),
-          password: String(parsed[idx]?.password ?? ''),
-          invisible: Boolean(parsed[idx]?.invisible),
-        }));
-        onChangeSlots(merged);
+      const trimmed = text.trim();
+      const lowerName = file.name.toLowerCase();
+      const isJson = lowerName.endsWith('.json') || trimmed.startsWith('[') || trimmed.startsWith('{');
+      let merged: AccountSlotDraft[];
+
+      if (isJson) {
+        const parsed = JSON.parse(trimmed) as unknown;
+        const rawSlots = Array.isArray(parsed)
+          ? parsed
+          : parsed && typeof parsed === 'object' && Array.isArray((parsed as { slots?: unknown }).slots)
+            ? (parsed as { slots: unknown[] }).slots
+            : null;
+        if (!rawSlots) {
+          throw new Error('Struktur JSON preset tidak valid.');
+        }
+        merged = normalizePresetSlots(rawSlots);
       } else {
         const lines = text
           .split(/\r?\n/)
           .map((l) => l.trim())
           .filter(Boolean);
-        const merged = slots.map((base, idx) => {
+        const targetLen = Math.max(10, lines.length);
+        merged = Array.from({ length: targetLen }, (_, idx) => {
           const line = lines[idx];
-          if (!line) return { ...base, username: '', password: '' };
+          if (!line) {
+            return { slotIndex: idx + 1, username: '', password: '', invisible: false };
+          }
           const sep = line.includes(':') ? ':' : line.includes('|') ? '|' : ' ';
           const parts = line.split(sep);
           return {
-            ...base,
+            slotIndex: idx + 1,
             username: (parts[0] ?? '').trim(),
-            password: parts.slice(1).join(sep).trim() || base.password,
+            password: parts.length > 1 ? parts.slice(1).join(sep).trim() : '',
+            invisible: false,
           };
         });
-        onChangeSlots(merged);
       }
+
+      const importedName = file.name.replace(/\.(json|txt)$/i, '').trim() || 'imported_preset';
+      const importedFormat: 'JSON' | 'TXT' = isJson ? 'JSON' : 'TXT';
+      const entry: SavedPresetEntry = {
+        name: importedName,
+        format: importedFormat,
+        slots: merged,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextList = [
+        entry,
+        ...savedPresets.filter((p) => p.name.toLowerCase() !== importedName.toLowerCase()),
+      ].slice(0, 20);
+      setSavedPresets(nextList);
+      localStorage.setItem(PRESET_STORAGE_KEY, JSON.stringify(nextList));
+      setPresetName(importedName);
+      setPresetFormat(importedFormat);
+
+      const { nextSlots, addedCount } = appendAccountSlots(slots, merged);
+      onChangeSlots(nextSlots);
       setShowLoadDrawer(false);
-      onNotify('success', `File "${file.name}" dimuat ke tabel akun.`);
+      onNotify(
+        'success',
+        addedCount > 0
+          ? `${addedCount} akun dari "${file.name}" ditambahkan (total ${nextSlots.length} slot).`
+          : `File "${file.name}" tidak memiliki akun untuk ditambahkan.`
+      );
     } catch {
-      onNotify('error', 'Format file tidak valid.');
+      onNotify('error', 'Format file preset tidak valid.');
     } finally {
       e.target.value = '';
     }
@@ -463,10 +605,17 @@ export const SettingView: React.FC<SettingViewProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          onChangeSlots(p.slots);
+                          const { nextSlots, addedCount } = appendAccountSlots(slots, p.slots);
+                          onChangeSlots(nextSlots);
                           setPresetName(p.name);
+                          setPresetFormat(p.format);
                           setShowLoadDrawer(false);
-                          onNotify('success', `Preset "${p.name}" dimuat.`);
+                          onNotify(
+                            'success',
+                            addedCount > 0
+                              ? `${addedCount} akun dari "${p.name}" ditambahkan (total ${nextSlots.length} slot).`
+                              : `Preset "${p.name}" kosong.`
+                          );
                         }}
                         className="flex-1 text-left font-mono text-xs font-semibold hover:text-[#D6F943]"
                       >
@@ -607,6 +756,33 @@ export const SettingView: React.FC<SettingViewProps> = ({
                 </div>
               );
             })}
+          </div>
+
+          {/* Slot List Footer: Slot Count + Tambah Slot (+) + Hapus Semua ke 10 Slot (Sampah) */}
+          <div className={`flex items-center justify-between gap-2 border-t px-3 py-2 sm:px-4 ${theme.cardBorder}`}>
+            <span className={`font-mono text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+              SLOT LOGIN: <strong className={theme.textPrimary}>{slots.length}</strong>
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleAddSlot}
+                aria-label="Tambah slot login socket"
+                title="Tambah slot login socket"
+                className={`inline-flex h-8 w-9 items-center justify-center rounded-lg text-xs font-extrabold transition-colors ${theme.limeBtn}`}
+              >
+                <Plus className="h-4 w-4 stroke-[2.5]" />
+              </button>
+              <button
+                type="button"
+                onClick={handleClearAllSlotsToTen}
+                aria-label="Hapus semua slot login menjadi 10 slot"
+                title="Hapus semua slot menjadi 10 slot"
+                className={`inline-flex h-8 w-9 items-center justify-center rounded-lg transition-colors ${theme.coralBtn}`}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         </section>
 

@@ -30,6 +30,7 @@ import type {
 } from '../types';
 import type { UiThemeTokens } from '../lib/themes';
 import { apiRequest } from '../lib/api';
+import { exportPresetFile } from '../lib/presetFiles';
 import { detectIdenticalTargetGroup } from '../lib/targetDetector';
 
 interface DuelViewProps {
@@ -66,12 +67,95 @@ const NUMERIC_MIN: Record<NumericFieldKey, number> = {
 
 const DUEL_PRESETS_KEY = 'migpy_duel_presets_v1';
 
+function normalizeDuelConfigPatch(raw: Record<string, unknown>): Partial<VoteKickConfig> {
+  const out: Partial<VoteKickConfig> = {};
+  if (typeof raw.roomId === 'string' && raw.roomId.trim()) {
+    out.roomId = raw.roomId.trim();
+  }
+  const numFields = [
+    'timerKickAllMs',
+    'kickLimitPerSec',
+    'delaySocketMs',
+    'delayTargetMs',
+    'delayMs',
+    'loopCount',
+    'socketDelayApply',
+    'targetDelayApply',
+  ] as const;
+  for (const key of numFields) {
+    const val = raw[key];
+    const parsed = typeof val === 'number' ? val : typeof val === 'string' ? Number(val.trim()) : NaN;
+    if (Number.isFinite(parsed)) {
+      const min = key === 'loopCount' || key === 'socketDelayApply' || key === 'targetDelayApply' || key === 'kickLimitPerSec' ? 1 : 0;
+      out[key] = Math.max(min, Math.floor(parsed));
+    }
+  }
+  if (raw.targetOrder === 'ascending' || raw.targetOrder === 'descending' || raw.targetOrder === 'random') {
+    out.targetOrder = raw.targetOrder;
+  }
+  if (raw.kickMethod === 'loop-tail' || raw.kickMethod === 'rotary') {
+    out.kickMethod = raw.kickMethod;
+  }
+  if (Array.isArray(raw.targets)) {
+    out.targets = raw.targets.map((x) => String(x).trim()).filter(Boolean);
+  }
+  if (Array.isArray(raw.whitelist)) {
+    out.whitelist = raw.whitelist.map((x) => String(x).trim()).filter(Boolean);
+  }
+  return out;
+}
+
+function parseDuelPresetContent(
+  text: string,
+  fileName = ''
+): { format: 'JSON' | 'TXT'; config: Partial<VoteKickConfig> } {
+  const trimmed = text.trim();
+  const isJson = fileName.toLowerCase().endsWith('.json') || trimmed.startsWith('{');
+  if (isJson) {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Struktur JSON setelan tidak valid.');
+    }
+    const inner =
+      parsed.config && typeof parsed.config === 'object' && !Array.isArray(parsed.config)
+        ? (parsed.config as Record<string, unknown>)
+        : parsed;
+    return { format: 'JSON', config: normalizeDuelConfigPatch(inner) };
+  }
+
+  const rawMap: Record<string, unknown> = {};
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  for (const line of lines) {
+    const eqIdx = line.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = line.slice(0, eqIdx).trim();
+    const val = line.slice(eqIdx + 1).trim();
+    if (key === 'targets' || key === 'whitelist') {
+      rawMap[key] = val ? val.split(',').map((s) => s.trim()).filter(Boolean) : [];
+    } else {
+      rawMap[key] = val;
+    }
+  }
+  const config = normalizeDuelConfigPatch(rawMap);
+  if (Object.keys(config).length === 0) {
+    throw new Error('File TXT setelan kosong atau tidak dikenali.');
+  }
+  return { format: 'TXT', config };
+}
+
 function loadDuelPresets(): SavedDuelPreset[] {
   try {
     const raw = localStorage.getItem(DUEL_PRESETS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as SavedDuelPreset[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((p): p is Partial<SavedDuelPreset> => Boolean(p && typeof p === 'object'))
+      .map((p) => ({
+        name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : 'kickset1',
+        format: p.format === 'TXT' ? 'TXT' : 'JSON',
+        config: p.config && typeof p.config === 'object' ? normalizeDuelConfigPatch(p.config as Record<string, unknown>) : {},
+      }));
   } catch {
     return [];
   }
@@ -117,6 +201,8 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const focusedFieldRef = useRef<NumericFieldKey | null>(null);
+  const timerFocusedRef = useRef<boolean>(false);
+  timerFocusedRef.current = timerFocused;
   const dirtyFieldsRef = useRef<Set<NumericFieldKey>>(new Set());
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -180,18 +266,20 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
 
   useEffect(() => {
     if (!timerRunning) return;
+    const deadline = performance.now() + countdownMs;
     const id = setInterval(() => {
-      setCountdownMs((prev) => {
-        const next = prev <= 100 ? 0 : prev - 100;
-        if (prev <= 100) setTimerRunning(false);
-        if (!timerFocused) {
-          setTimerDraft(String(next));
-        }
-        return next;
-      });
-    }, 100);
+      const remaining = Math.max(0, Math.round(deadline - performance.now()));
+      setCountdownMs(remaining);
+      if (remaining === 0) {
+        setTimerRunning(false);
+      }
+      if (!timerFocusedRef.current) {
+        setTimerDraft(String(remaining));
+      }
+    }, 50);
     return () => clearInterval(id);
-  }, [timerRunning, timerFocused]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timerRunning]);
 
   useEffect(() => {
     return () => {
@@ -220,6 +308,17 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     () => accounts.filter((a) => a.phase === 'ready').length,
     [accounts]
   );
+  const inRoomCount = useMemo(() => {
+    const targetLower = roomInput.trim().toLowerCase();
+    return accounts.filter((a) => {
+      if (a.phase !== 'ready') return false;
+      if (!targetLower) return a.joinedRooms.length > 0;
+      return (
+        a.joinedRooms.some((r) => r.toLowerCase() === targetLower) ||
+        a.activeRoom?.toLowerCase() === targetLower
+      );
+    }).length;
+  }, [accounts, roomInput]);
   const totalCount = accounts.length;
   const targetSet = useMemo(
     () => new Set(localCfg.targets.map((t) => t.toLowerCase())),
@@ -357,9 +456,21 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     }
     setBusy('enter');
     try {
-      await apiRequest('/api/rooms/join', 'POST', { roomId, accountId: 'ALL' });
+      const res = await apiRequest<{ joined?: number; totalReady?: number }>('/api/rooms/join', 'POST', {
+        roomId,
+        accountId: 'ALL',
+      });
       pushConfigPatch({ roomId });
-      onNotify('success', `Mengirim ENTER ALL ke room "${roomId}".`);
+      const joined = res.joined ?? readyCount;
+      const totalReady = res.totalReady ?? readyCount;
+      if (totalReady > 0 && joined < totalReady) {
+        onNotify(
+          'error',
+          `ENTER ALL: ${joined}/${totalReady} socket masuk room "${roomId}". Beberapa socket belum masuk.`
+        );
+      } else {
+        onNotify('success', `ENTER ALL: semua socket (${joined}/${totalReady}) masuk room "${roomId}".`);
+      }
     } catch (err) {
       onNotify('error', (err as Error).message);
     } finally {
@@ -368,16 +479,28 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
   };
 
   const handleLeaveAll = async () => {
-    const roomId = roomInput.trim();
-    if (!roomId) {
-      onNotify('error', 'Masukkan nama ROOM terlebih dahulu.');
-      return;
-    }
+    const roomId = roomInput.trim() || localCfg.roomId.trim();
     setBusy('leave');
     setLocalCfg((prev) => ({ ...prev, targets: [] }));
     try {
-      await apiRequest('/api/rooms/leave', 'POST', { roomId, accountId: 'ALL' });
-      onNotify('success', `LEAVE ALL room "${roomId}": list user, target & votes dibersihkan.`);
+      const res = await apiRequest<{ remaining?: number; totalReady?: number }>('/api/rooms/leave', 'POST', {
+        roomId,
+        accountId: 'ALL',
+      });
+      const remaining = res.remaining ?? 0;
+      if (remaining > 0) {
+        onNotify(
+          'error',
+          `LEAVE ALL: ${remaining} socket masih terdeteksi di room "${roomId || 'target'}".`
+        );
+      } else {
+        onNotify(
+          'success',
+          roomId
+            ? `LEAVE ALL: semua socket keluar dari room "${roomId}".`
+            : 'LEAVE ALL: semua socket keluar dari room.'
+        );
+      }
     } catch (err) {
       onNotify('error', (err as Error).message);
     } finally {
@@ -470,13 +593,27 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     }
   };
 
+  const applyLoadedDuelPreset = (cfg: Partial<VoteKickConfig>) => {
+    const normalized = normalizeDuelConfigPatch(cfg as Record<string, unknown>);
+    if (normalized.roomId) {
+      onChangeRoomInput(normalized.roomId);
+    }
+    pushConfigPatch(normalized);
+  };
+
   const handleSaveSet = () => {
     const latestCfg = flushDirtyNumericPatch();
-    const name = presetName.trim() || 'kickset1';
+    const cfgToSave: VoteKickConfig = {
+      ...latestCfg,
+      roomId: roomInput.trim() || latestCfg.roomId,
+      targets: [...latestCfg.targets],
+      whitelist: [...latestCfg.whitelist],
+    };
+    const name = presetName.trim().replace(/\.(json|txt)$/i, '') || 'kickset1';
     const entry: SavedDuelPreset = {
       name,
       format: presetFormat,
-      config: latestCfg,
+      config: cfgToSave,
     };
     const next = [
       entry,
@@ -487,20 +624,23 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
 
     const content =
       presetFormat === 'JSON'
-        ? JSON.stringify(latestCfg, null, 2)
-        : Object.entries(latestCfg)
+        ? JSON.stringify(cfgToSave, null, 2)
+        : Object.entries(cfgToSave)
             .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : String(v)}`)
             .join('\n');
-    const blob = new Blob([content], {
-      type: presetFormat === 'JSON' ? 'application/json' : 'text/plain',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${name}.${presetFormat.toLowerCase()}`;
-    a.click();
-    URL.revokeObjectURL(url);
-    onNotify('success', `Setelan "${name}" disimpan.`);
+    const filename = `${name}.${presetFormat.toLowerCase()}`;
+    const mime = presetFormat === 'JSON' ? 'application/json' : 'text/plain';
+    const res = exportPresetFile(filename, content, mime, 'set');
+    if (res.ok) {
+      onNotify(
+        'success',
+        res.savedToAndroid && res.location
+          ? `Setelan "${filename}" disimpan di ${res.location}.`
+          : `Setelan "${filename}" disimpan.`
+      );
+    } else {
+      onNotify('success', `Setelan "${name}" disimpan di browser.`);
+    }
   };
 
   const handleImportSet = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -508,12 +648,26 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     if (!file) return;
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as Partial<VoteKickConfig>;
-      pushConfigPatch(parsed);
+      const { format, config } = parseDuelPresetContent(text, file.name);
+      const importedName = file.name.replace(/\.(json|txt)$/i, '').trim() || 'kickset_import';
+      const entry: SavedDuelPreset = {
+        name: importedName,
+        format,
+        config,
+      };
+      const next = [
+        entry,
+        ...savedPresets.filter((p) => p.name.toLowerCase() !== importedName.toLowerCase()),
+      ].slice(0, 20);
+      setSavedPresets(next);
+      localStorage.setItem(DUEL_PRESETS_KEY, JSON.stringify(next));
+      setPresetName(importedName);
+      setPresetFormat(format);
+      applyLoadedDuelPreset(config);
       setShowLoadSet(false);
       onNotify('success', `Setelan "${file.name}" dimuat.`);
     } catch {
-      onNotify('error', 'File setelan harus berformat JSON yang valid.');
+      onNotify('error', 'Format file setelan harus .json atau .txt yang valid.');
     } finally {
       e.target.value = '';
     }
@@ -795,6 +949,11 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
               <span className={readyCount > 0 ? 'font-bold text-emerald-400' : 'font-bold text-rose-400'}>
                 {readyCount}/{totalCount}
               </span>
+              {' · '}
+              Room:{' '}
+              <span className={inRoomCount > 0 ? 'font-bold text-sky-400' : theme.textMuted}>
+                {inRoomCount}/{readyCount}
+              </span>
             </span>
             <div>
               Votes: <span className="font-bold text-rose-400">{voteKickRun.sent}</span>
@@ -1052,7 +1211,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
             <input
               ref={fileRef}
               type="file"
-              accept=".json"
+              accept=".json,.txt"
               className="hidden"
               onChange={(e) => void handleImportSet(e)}
             />
@@ -1066,28 +1225,45 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                     onClick={() => fileRef.current?.click()}
                     className="text-xs font-bold text-[#D6F943] hover:underline"
                   >
-                    + Import .json
+                    + Import File (.json/.txt)
                   </button>
                 </div>
                 {savedPresets.length === 0 ? (
                   <p className={`text-xs ${theme.textMuted}`}>Belum ada preset duel tersimpan.</p>
                 ) : (
-                  <div className="space-y-1.5 max-h-32 overflow-y-auto">
+                  <div className="space-y-1.5 max-h-36 overflow-y-auto">
                     {savedPresets.map((p) => (
-                      <button
+                      <div
                         key={p.name}
-                        type="button"
-                        onClick={() => {
-                          pushConfigPatch(p.config);
-                          setPresetName(p.name);
-                          setShowLoadSet(false);
-                          onNotify('success', `Setelan "${p.name}" dimuat.`);
-                        }}
-                        className="flex w-full items-center justify-between rounded-lg border border-white/10 px-3 py-2 text-left font-mono text-xs hover:text-[#D6F943]"
+                        className="flex items-center justify-between gap-2 rounded-lg border border-white/10 px-2.5 py-1.5"
                       >
-                        <span>{p.name}.{p.format.toLowerCase()}</span>
-                        <span className="text-[10px] text-slate-400">Muat</span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            applyLoadedDuelPreset(p.config);
+                            setPresetName(p.name);
+                            setPresetFormat(p.format);
+                            setShowLoadSet(false);
+                            onNotify('success', `Setelan "${p.name}" dimuat.`);
+                          }}
+                          className="flex flex-1 items-center justify-between text-left font-mono text-xs hover:text-[#D6F943]"
+                        >
+                          <span>{p.name}.{p.format.toLowerCase()}</span>
+                          <span className="text-[10px] text-slate-400">Muat</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Hapus preset duel ${p.name}`}
+                          onClick={() => {
+                            const filtered = savedPresets.filter((x) => x.name !== p.name);
+                            setSavedPresets(filtered);
+                            localStorage.setItem(DUEL_PRESETS_KEY, JSON.stringify(filtered));
+                          }}
+                          className="p-1 text-slate-400 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     ))}
                   </div>
                 )}

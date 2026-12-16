@@ -308,26 +308,36 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/rooms/join', (req: AuthenticatedRequest, res) => {
+  app.post('/api/rooms/join', async (req: AuthenticatedRequest, res) => {
     try {
       const engine = getReqEngine(req);
       const { roomId, accountId } = (req.body ?? {}) as { roomId?: string; accountId?: string };
-      engine.joinRoom(roomId ?? '', accountId);
-      res.json({ ok: true, snapshot: engine.getSnapshot() });
+      if (!accountId || accountId === 'ALL') {
+        const result = await engine.joinRoomAll(roomId ?? '');
+        res.json({ ok: true, ...result, snapshot: engine.getSnapshot() });
+      } else {
+        engine.joinRoom(roomId ?? '', accountId);
+        res.json({ ok: true, snapshot: engine.getSnapshot() });
+      }
     } catch (err) {
       res.status(400).json({ ok: false, error: (err as Error).message });
     }
   });
 
-  app.post('/api/rooms/leave', (req: AuthenticatedRequest, res) => {
+  app.post('/api/rooms/leave', async (req: AuthenticatedRequest, res) => {
     try {
       const engine = getReqEngine(req);
       const { roomId, accountId } = (req.body ?? {}) as {
         roomId?: string;
         accountId?: string;
       };
-      engine.leaveRoom(roomId ?? '', accountId);
-      res.json({ ok: true, snapshot: engine.getSnapshot() });
+      if (!accountId || accountId === 'ALL') {
+        const result = await engine.leaveRoomAll(roomId ?? '');
+        res.json({ ok: true, ...result, snapshot: engine.getSnapshot() });
+      } else {
+        engine.leaveRoom(roomId ?? '', accountId);
+        res.json({ ok: true, snapshot: engine.getSnapshot() });
+      }
     } catch (err) {
       res.status(400).json({ ok: false, error: (err as Error).message });
     }

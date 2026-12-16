@@ -1,9 +1,10 @@
-import React, { memo, useState } from 'react';
+import React, { memo, useRef, useState } from 'react';
 import {
   Flame,
-  Hash,
+  FolderOpen,
   Plus,
   Repeat,
+  Save,
   Square,
   Trash2,
   Zap,
@@ -11,6 +12,7 @@ import {
 import type { FloodMode, FloodRunState, MigPyAccountState } from '../types';
 import type { UiThemeTokens } from '../lib/themes';
 import { apiRequest } from '../lib/api';
+import { exportPresetFile } from '../lib/presetFiles';
 
 interface FloodViewProps {
   theme: UiThemeTokens;
@@ -22,6 +24,22 @@ interface FloodViewProps {
 }
 
 const INITIAL_TEXTBOX_COUNT = 5;
+const FLOOD_PRESETS_KEY = 'migpy_flood_presets_v1';
+
+interface FloodPresetConfig {
+  roomId: string;
+  delayFlood: string;
+  delayRollflood: string;
+  delayFastroll: string;
+  messages: string[];
+}
+
+interface SavedFloodPreset {
+  name: string;
+  format: 'JSON' | 'TXT';
+  config: FloodPresetConfig;
+  updatedAt: string;
+}
 
 function parseDelayDraft(raw: string, fallback: number): number {
   const trimmed = raw.trim();
@@ -29,6 +47,119 @@ function parseDelayDraft(raw: string, fallback: number): number {
   const parsed = Number(trimmed);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.max(0, Math.floor(parsed));
+}
+
+function normalizeFloodMessages(raw: unknown): string[] {
+  const arr = Array.isArray(raw) ? raw.map((m) => String(m ?? '')) : [];
+  const targetLen = Math.max(INITIAL_TEXTBOX_COUNT, arr.length);
+  return Array.from({ length: targetLen }, (_, idx) => arr[idx] ?? '');
+}
+
+function normalizeFloodPresetConfig(raw: Record<string, unknown>): FloodPresetConfig {
+  const toDelayStr = (primary: unknown, secondary: unknown, fallback: string): string => {
+    const val = primary ?? secondary;
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return String(Math.max(0, Math.floor(val)));
+    }
+    if (typeof val === 'string' && val.trim() !== '' && Number.isFinite(Number(val.trim()))) {
+      return String(Math.max(0, Math.floor(Number(val.trim()))));
+    }
+    return fallback;
+  };
+
+  return {
+    roomId: typeof raw.roomId === 'string' ? raw.roomId.trim() : '',
+    delayFlood: toDelayStr(raw.delayFlood, raw.delayFloodMs, '250'),
+    delayRollflood: toDelayStr(raw.delayRollflood, raw.delayRollfloodMs, '250'),
+    delayFastroll: toDelayStr(raw.delayFastroll, raw.delayFastrollMs, '150'),
+    messages: normalizeFloodMessages(raw.messages),
+  };
+}
+
+function loadFloodPresets(): SavedFloodPreset[] {
+  try {
+    const raw = localStorage.getItem(FLOOD_PRESETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((p): p is Partial<SavedFloodPreset> => Boolean(p && typeof p === 'object'))
+      .map((p) => ({
+        name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : 'floodset1',
+        format: p.format === 'TXT' ? 'TXT' : 'JSON',
+        config:
+          p.config && typeof p.config === 'object'
+            ? normalizeFloodPresetConfig(p.config as unknown as Record<string, unknown>)
+            : normalizeFloodPresetConfig({}),
+        updatedAt: typeof p.updatedAt === 'string' ? p.updatedAt : new Date().toISOString(),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function parseFloodPresetContent(
+  text: string,
+  fileName = ''
+): { format: 'JSON' | 'TXT'; config: FloodPresetConfig } {
+  const trimmed = text.trim();
+  const isJson = fileName.toLowerCase().endsWith('.json') || trimmed.startsWith('{');
+  if (isJson) {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Struktur JSON preset flood tidak valid.');
+    }
+    const inner =
+      parsed.config && typeof parsed.config === 'object' && !Array.isArray(parsed.config)
+        ? (parsed.config as Record<string, unknown>)
+        : parsed;
+    return { format: 'JSON', config: normalizeFloodPresetConfig(inner) };
+  }
+
+  const lines = text.split(/\r?\n/);
+  const rawMap: Record<string, unknown> = {};
+  const indexedMsgs: Array<{ idx: number; val: string }> = [];
+  const plainLines: string[] = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trimEnd();
+    if (!line.trim()) continue;
+    const eqIdx = line.indexOf('=');
+    if (eqIdx > 0) {
+      const key = line.slice(0, eqIdx).trim();
+      const val = line.slice(eqIdx + 1);
+      const msgMatch = /^msg(\d+)$/i.exec(key);
+      if (msgMatch) {
+        const idx = Math.max(0, Number.parseInt(msgMatch[1], 10) - 1);
+        indexedMsgs.push({ idx, val });
+      } else {
+        rawMap[key] = val.trim();
+      }
+    } else {
+      plainLines.push(line.trim());
+    }
+  }
+
+  if (indexedMsgs.length > 0) {
+    const maxIdx = indexedMsgs.reduce((m, item) => Math.max(m, item.idx), INITIAL_TEXTBOX_COUNT - 1);
+    const msgs = Array.from({ length: maxIdx + 1 }, () => '');
+    for (const item of indexedMsgs) {
+      msgs[item.idx] = item.val;
+    }
+    rawMap.messages = msgs;
+  } else if (plainLines.length > 0 && Object.keys(rawMap).length === 0) {
+    rawMap.messages = plainLines;
+  }
+
+  if (
+    Object.keys(rawMap).length === 0 &&
+    indexedMsgs.length === 0 &&
+    plainLines.length === 0
+  ) {
+    throw new Error('File TXT preset flood kosong.');
+  }
+
+  return { format: 'TXT', config: normalizeFloodPresetConfig(rawMap) };
 }
 
 export const FloodView: React.FC<FloodViewProps> = memo(({
@@ -45,7 +176,12 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
   const [delayFlood, setDelayFlood] = useState<string>('250');
   const [delayRollflood, setDelayRollflood] = useState<string>('250');
   const [delayFastroll, setDelayFastroll] = useState<string>('150');
+  const [presetName, setPresetName] = useState<string>('floodset1');
+  const [presetFormat, setPresetFormat] = useState<'JSON' | 'TXT'>('JSON');
+  const [savedPresets, setSavedPresets] = useState<SavedFloodPreset[]>(loadFloodPresets);
+  const [showLoadDrawer, setShowLoadDrawer] = useState<boolean>(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
 
   const readyCount = accounts.filter((a) => a.phase === 'ready').length;
   const totalAccounts = accounts.length;
@@ -73,7 +209,7 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
   const handleStartFlood = async (mode: FloodMode) => {
     const cleanRoom = roomInput.trim();
     if (!cleanRoom) {
-      onNotify('error', 'Nama Room wajib diisi.');
+      onNotify('error', 'Nama Room wajib diisi di tab DUEL.');
       return;
     }
     const cleanMessages = messages.map((m) => m.trim()).filter((m) => m.length > 0);
@@ -110,30 +246,106 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
     }
   };
 
+  const applyFloodPresetConfig = (cfg: FloodPresetConfig) => {
+    if (cfg.roomId) {
+      onChangeRoomInput(cfg.roomId);
+    }
+    setDelayFlood(cfg.delayFlood);
+    setDelayRollflood(cfg.delayRollflood);
+    setDelayFastroll(cfg.delayFastroll);
+    setMessages(normalizeFloodMessages(cfg.messages));
+  };
+
+  const handleSaveFloodPreset = () => {
+    const cleanName = presetName.trim().replace(/\.(json|txt)$/i, '') || 'floodset1';
+    const cfgToSave: FloodPresetConfig = {
+      roomId: roomInput.trim(),
+      delayFlood: String(parseDelayDraft(delayFlood, 250)),
+      delayRollflood: String(parseDelayDraft(delayRollflood, 250)),
+      delayFastroll: String(parseDelayDraft(delayFastroll, 150)),
+      messages: [...messages],
+    };
+    const entry: SavedFloodPreset = {
+      name: cleanName,
+      format: presetFormat,
+      config: cfgToSave,
+      updatedAt: new Date().toISOString(),
+    };
+    const nextList = [
+      entry,
+      ...savedPresets.filter((p) => p.name.toLowerCase() !== cleanName.toLowerCase()),
+    ].slice(0, 20);
+    setSavedPresets(nextList);
+    localStorage.setItem(FLOOD_PRESETS_KEY, JSON.stringify(nextList));
+
+    const content =
+      presetFormat === 'JSON'
+        ? JSON.stringify(cfgToSave, null, 2)
+        : [
+            `roomId=${cfgToSave.roomId}`,
+            `delayFlood=${cfgToSave.delayFlood}`,
+            `delayRollflood=${cfgToSave.delayRollflood}`,
+            `delayFastroll=${cfgToSave.delayFastroll}`,
+            ...cfgToSave.messages.map((msg, idx) => `msg${idx + 1}=${msg}`),
+          ].join('\n');
+    const filename = `${cleanName}.${presetFormat.toLowerCase()}`;
+    const mime = presetFormat === 'JSON' ? 'application/json' : 'text/plain';
+    const res = exportPresetFile(filename, content, mime, 'set');
+    if (res.ok) {
+      onNotify(
+        'success',
+        res.savedToAndroid && res.location
+          ? `Preset flood "${filename}" disimpan di ${res.location}.`
+          : `Preset flood "${filename}" disimpan.`
+      );
+    } else {
+      onNotify('success', `Preset flood "${cleanName}" disimpan di browser.`);
+    }
+  };
+
+  const handleImportFloodFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const { format, config } = parseFloodPresetContent(text, file.name);
+      const importedName = file.name.replace(/\.(json|txt)$/i, '').trim() || 'floodset_import';
+      const entry: SavedFloodPreset = {
+        name: importedName,
+        format,
+        config,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextList = [
+        entry,
+        ...savedPresets.filter((p) => p.name.toLowerCase() !== importedName.toLowerCase()),
+      ].slice(0, 20);
+      setSavedPresets(nextList);
+      localStorage.setItem(FLOOD_PRESETS_KEY, JSON.stringify(nextList));
+      setPresetName(importedName);
+      setPresetFormat(format);
+      applyFloodPresetConfig(config);
+      setShowLoadDrawer(false);
+      onNotify('success', `Preset flood "${file.name}" dimuat.`);
+    } catch {
+      onNotify('error', 'Format file preset flood harus .json atau .txt yang valid.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
   return (
     <div className="mx-auto max-w-4xl space-y-3">
-      {/* Room, Delays & Flood Controls */}
+      {/* Delays & Flood Controls */}
       <section className={`rounded-2xl border p-3.5 sm:p-4 space-y-3 ${theme.cardBg} ${theme.cardBorder}`}>
-        <div className="flex flex-col sm:flex-row sm:items-end gap-2.5">
-          <label className="block flex-1 space-y-1">
-            <span className={`block text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-              NAMA ROOM
-            </span>
-            <div className="relative flex items-center">
-              <Hash className={`pointer-events-none absolute left-3 h-4 w-4 ${theme.textMuted}`} />
-              <input
-                type="text"
-                value={roomInput}
-                onChange={(e) => onChangeRoomInput(e.target.value)}
-                placeholder="contoh: goths"
-                className={`h-10 w-full rounded-xl border pl-9 pr-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
-              />
-            </div>
-          </label>
-
-          <div
-            className={`flex h-10 items-center justify-between sm:justify-end gap-3 rounded-xl border px-3 text-xs font-mono ${theme.inputBg} ${theme.inputBorder}`}
-          >
+        <div
+          className={`flex flex-wrap h-auto min-h-10 items-center justify-between gap-3 rounded-xl border px-3 py-2 text-xs font-mono ${theme.inputBg} ${theme.inputBorder}`}
+        >
+          <span className={theme.textMuted}>
+            Room:{' '}
+            <strong className={theme.textPrimary}>{roomInput.trim() || '-'}</strong>
+          </span>
+          <div className="flex items-center gap-3">
             <span className={theme.textMuted}>
               Socket:{' '}
               <strong className={readyCount > 0 ? 'text-emerald-400' : theme.textPrimary}>
@@ -298,6 +510,110 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
             </div>
           ))}
         </div>
+      </section>
+
+      {/* SAVELOAD Flood Settings */}
+      <section className={`rounded-2xl border p-3.5 sm:p-4 space-y-2.5 ${theme.cardBg} ${theme.cardBorder}`}>
+        <span className={`block text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+          SAVELOAD FLOOD
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            value={presetName}
+            onChange={(e) => setPresetName(e.target.value)}
+            placeholder="floodset1"
+            className={`h-10 min-w-[110px] flex-1 rounded-xl border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+          />
+          <select
+            aria-label="Format preset flood"
+            value={presetFormat}
+            onChange={(e) => setPresetFormat(e.target.value as 'JSON' | 'TXT')}
+            className={`h-10 rounded-xl border px-2.5 text-xs font-bold uppercase outline-none ${theme.inputBg} ${theme.inputBorder}`}
+          >
+            <option value="JSON">JSON</option>
+            <option value="TXT">TXT</option>
+          </select>
+          <button
+            type="button"
+            onClick={handleSaveFloodPreset}
+            className={`inline-flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap shrink-0 ${theme.limeBtn}`}
+          >
+            <Save className="h-3.5 w-3.5" />
+            <span>SAVE FLOOD</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowLoadDrawer((prev) => !prev)}
+            className={`inline-flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold uppercase tracking-wider whitespace-nowrap shrink-0 ${theme.darkBtn}`}
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+            <span>LOAD FLOOD</span>
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".json,.txt"
+            className="hidden"
+            onChange={(e) => void handleImportFloodFile(e)}
+          />
+        </div>
+
+        {showLoadDrawer && (
+          <div className={`space-y-2 rounded-xl border p-3 ${theme.inputBg} ${theme.cardBorder}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold">Preset Pengaturan Flood</span>
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                className="text-xs font-bold text-[#D6F943] hover:underline"
+              >
+                + Import File (.json/.txt)
+              </button>
+            </div>
+            {savedPresets.length === 0 ? (
+              <p className={`text-xs ${theme.textMuted}`}>
+                Belum ada preset flood tersimpan di browser ini.
+              </p>
+            ) : (
+              <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                {savedPresets.map((p) => (
+                  <div
+                    key={p.name}
+                    className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 ${theme.cardBorder}`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        applyFloodPresetConfig(p.config);
+                        setPresetName(p.name);
+                        setPresetFormat(p.format);
+                        setShowLoadDrawer(false);
+                        onNotify('success', `Preset flood "${p.name}" dimuat.`);
+                      }}
+                      className="flex flex-1 items-center justify-between text-left font-mono text-xs hover:text-[#D6F943]"
+                    >
+                      <span>{p.name}.{p.format.toLowerCase()}</span>
+                      <span className="text-[10px] text-slate-400">Muat</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Hapus preset flood ${p.name}`}
+                      onClick={() => {
+                        const filtered = savedPresets.filter((x) => x.name !== p.name);
+                        setSavedPresets(filtered);
+                        localStorage.setItem(FLOOD_PRESETS_KEY, JSON.stringify(filtered));
+                      }}
+                      className="p-1 text-slate-400 hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </section>
     </div>
   );

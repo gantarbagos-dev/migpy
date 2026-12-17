@@ -126,6 +126,14 @@ async function startServer(): Promise<void> {
     };
     session.unsubscribe = engine.subscribe((snapshot) => {
       if (session.destroyed || session.clients.size === 0) return;
+      let hasOpenClient = false;
+      for (const client of session.clients) {
+        if (client.readyState === WebSocket.OPEN) {
+          hasOpenClient = true;
+          break;
+        }
+      }
+      if (!hasOpenClient) return;
       const msg = JSON.stringify({ type: 'snapshot', data: snapshot });
       for (const client of session.clients) {
         if (client.readyState === WebSocket.OPEN) {

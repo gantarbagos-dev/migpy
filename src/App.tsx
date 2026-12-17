@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { memo, useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -20,6 +20,23 @@ import { AnalysModal } from './components/AnalysModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
 type MainTab = 'setting' | 'duel' | 'flood' | 'guard' | 'flat';
+
+const NAV_ITEMS: Array<{
+  id: MainTab;
+  label: string;
+  Icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'setting', label: 'SETTING', Icon: Settings },
+  { id: 'duel', label: 'DUEL', Icon: Swords },
+  { id: 'flood', label: 'FLOOD', Icon: Flame },
+  { id: 'guard', label: 'GUARD', Icon: ShieldCheck },
+  { id: 'flat', label: 'FLAT', Icon: TrendingUp },
+];
+
+const TabFreezeGate = memo<{ active: boolean; children: React.ReactNode }>(
+  ({ children }) => <>{children}</>,
+  (prev, next) => !prev.active && !next.active
+);
 
 function createDefaultSlots(): AccountSlotDraft[] {
   try {
@@ -88,23 +105,14 @@ export default function App() {
     setToast({ type, message });
   }, []);
 
+  const handleOpenAnalys = useCallback(() => setAnalysOpen(true), []);
+  const handleCloseAnalys = useCallback(() => setAnalysOpen(false), []);
+
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(null), 4000);
     return () => clearTimeout(timer);
   }, [toast]);
-
-  const navItems: Array<{
-    id: MainTab;
-    label: string;
-    Icon: React.ComponentType<{ className?: string }>;
-  }> = [
-    { id: 'setting', label: 'SETTING', Icon: Settings },
-    { id: 'duel', label: 'DUEL', Icon: Swords },
-    { id: 'flood', label: 'FLOOD', Icon: Flame },
-    { id: 'guard', label: 'GUARD', Icon: ShieldCheck },
-    { id: 'flat', label: 'FLAT', Icon: TrendingUp },
-  ];
 
   return (
     <div className={`min-h-screen flex flex-col ${theme.pageBg}`}>
@@ -117,7 +125,7 @@ export default function App() {
             aria-label="Navigasi utama"
             className="grid grid-cols-5 gap-1"
           >
-            {navItems.map(({ id, label, Icon }) => {
+            {NAV_ITEMS.map(({ id, label, Icon }) => {
               const active = activeTab === id;
               return (
                 <button
@@ -139,72 +147,82 @@ export default function App() {
         {/* Keep all tab panels mounted so switching tabs preserves all typed inputs and local drafts */}
         <main>
           <div className={activeTab === 'setting' ? '' : 'hidden'} aria-hidden={activeTab !== 'setting'}>
-            <SettingView
-              theme={theme}
-              themeId={themeId}
-              onChangeTheme={handleChangeTheme}
-              config={snapshot.config}
-              accounts={snapshot.accounts}
-              bridgeConnected={bridgeConnected}
-              slots={slots}
-              onChangeSlots={handleChangeSlots}
-              whitelist={snapshot.voteKickConfig.whitelist}
-              onNotify={notify}
-            />
+            <TabFreezeGate active={activeTab === 'setting'}>
+              <SettingView
+                theme={theme}
+                themeId={themeId}
+                onChangeTheme={handleChangeTheme}
+                config={snapshot.config}
+                accounts={snapshot.accounts}
+                bridgeConnected={bridgeConnected}
+                slots={slots}
+                onChangeSlots={handleChangeSlots}
+                whitelist={snapshot.voteKickConfig.whitelist}
+                onNotify={notify}
+              />
+            </TabFreezeGate>
           </div>
 
           <div className={activeTab === 'duel' ? '' : 'hidden'} aria-hidden={activeTab !== 'duel'}>
-            <DuelView
-              theme={theme}
-              accounts={snapshot.accounts}
-              rooms={snapshot.rooms}
-              voteKickConfig={snapshot.voteKickConfig}
-              voteKickRun={snapshot.voteKickRun}
-              voteTimer={snapshot.voteTimer}
-              serverTimeMs={snapshot.serverTimeMs}
-              kickedTargets={snapshot.kickedTargets}
-              roomInput={roomInput}
-              onChangeRoomInput={setRoomInput}
-              onOpenAnalys={() => setAnalysOpen(true)}
-              onNotify={notify}
-            />
+            <TabFreezeGate active={activeTab === 'duel'}>
+              <DuelView
+                theme={theme}
+                accounts={snapshot.accounts}
+                rooms={snapshot.rooms}
+                voteKickConfig={snapshot.voteKickConfig}
+                voteKickRun={snapshot.voteKickRun}
+                voteTimer={snapshot.voteTimer}
+                serverTimeMs={snapshot.serverTimeMs}
+                kickedTargets={snapshot.kickedTargets}
+                roomInput={roomInput}
+                onChangeRoomInput={setRoomInput}
+                onOpenAnalys={handleOpenAnalys}
+                onNotify={notify}
+              />
+            </TabFreezeGate>
           </div>
 
           <div className={activeTab === 'flood' ? '' : 'hidden'} aria-hidden={activeTab !== 'flood'}>
-            <FloodView
-              theme={theme}
-              accounts={snapshot.accounts}
-              floodRun={snapshot.floodRun}
-              roomInput={roomInput}
-              onChangeRoomInput={setRoomInput}
-              onNotify={notify}
-            />
+            <TabFreezeGate active={activeTab === 'flood'}>
+              <FloodView
+                theme={theme}
+                accounts={snapshot.accounts}
+                floodRun={snapshot.floodRun}
+                roomInput={roomInput}
+                onChangeRoomInput={setRoomInput}
+                onNotify={notify}
+              />
+            </TabFreezeGate>
           </div>
 
           <div className={activeTab === 'guard' ? '' : 'hidden'} aria-hidden={activeTab !== 'guard'}>
-            <GuardView
-              theme={theme}
-              guard={snapshot.guard}
-              onNotify={notify}
-            />
+            <TabFreezeGate active={activeTab === 'guard'}>
+              <GuardView
+                theme={theme}
+                guard={snapshot.guard}
+                onNotify={notify}
+              />
+            </TabFreezeGate>
           </div>
 
           <div className={activeTab === 'flat' ? '' : 'hidden'} aria-hidden={activeTab !== 'flat'}>
-            <FlatView
-              theme={theme}
-              bank={snapshot.bank}
-              flatRun={snapshot.flatRun}
-              accounts={snapshot.accounts}
-              slots={slots}
-              onNotify={notify}
-            />
+            <TabFreezeGate active={activeTab === 'flat'}>
+              <FlatView
+                theme={theme}
+                bank={snapshot.bank}
+                flatRun={snapshot.flatRun}
+                accounts={snapshot.accounts}
+                slots={slots}
+                onNotify={notify}
+              />
+            </TabFreezeGate>
           </div>
         </main>
       </div>
 
       <AnalysModal
         open={analysOpen}
-        onClose={() => setAnalysOpen(false)}
+        onClose={handleCloseAnalys}
         theme={theme}
         roomId={roomInput}
         accounts={snapshot.accounts}

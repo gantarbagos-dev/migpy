@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { memo, useMemo, useRef, useState } from 'react';
 import {
   FolderUp,
   KeyRound,
@@ -123,7 +123,7 @@ function readSavedPresets(): SavedPresetEntry[] {
   }
 }
 
-export const SettingView: React.FC<SettingViewProps> = ({
+export const SettingView: React.FC<SettingViewProps> = memo(({
   theme,
   themeId,
   onChangeTheme,
@@ -391,23 +391,41 @@ export const SettingView: React.FC<SettingViewProps> = ({
     }
   };
 
-  const findAccountForSlot = (slot: AccountSlotDraft): MigPyAccountState | undefined => {
-    const bySlot = accounts.find((a) => a.slotIndex === slot.slotIndex);
-    if (bySlot) return bySlot;
-    if (!slot.username.trim()) return undefined;
-    return accounts.find(
-      (a) => a.username.toLowerCase() === slot.username.trim().toLowerCase()
-    );
-  };
+  const { accountBySlot, accountByLowerUsername, readyAccounts, avgPingMs } = useMemo(() => {
+    const bySlot = new Map<number, MigPyAccountState>();
+    const byName = new Map<string, MigPyAccountState>();
+    const ready: MigPyAccountState[] = [];
+    let pingSum = 0;
+    let pingCount = 0;
 
-  const readyAccounts = accounts.filter((a) => a.phase === 'ready');
-  const latencySamples = readyAccounts
-    .map((a) => a.latencyMs)
-    .filter((ms): ms is number => typeof ms === 'number' && Number.isFinite(ms));
-  const avgPingMs =
-    latencySamples.length > 0
-      ? Math.round(latencySamples.reduce((sum, n) => sum + n, 0) / latencySamples.length)
-      : null;
+    for (const acc of accounts) {
+      if (acc.slotIndex !== null && !bySlot.has(acc.slotIndex)) {
+        bySlot.set(acc.slotIndex, acc);
+      }
+      byName.set(acc.username.toLowerCase(), acc);
+      if (acc.phase === 'ready') {
+        ready.push(acc);
+        if (typeof acc.latencyMs === 'number' && Number.isFinite(acc.latencyMs)) {
+          pingSum += acc.latencyMs;
+          pingCount += 1;
+        }
+      }
+    }
+
+    return {
+      accountBySlot: bySlot,
+      accountByLowerUsername: byName,
+      readyAccounts: ready,
+      avgPingMs: pingCount > 0 ? Math.round(pingSum / pingCount) : null,
+    };
+  }, [accounts]);
+
+  const findAccountForSlot = (slot: AccountSlotDraft): MigPyAccountState | undefined => {
+    const bySlot = accountBySlot.get(slot.slotIndex);
+    if (bySlot) return bySlot;
+    const clean = slot.username.trim().toLowerCase();
+    return clean ? accountByLowerUsername.get(clean) : undefined;
+  };
 
   return (
     <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-start">
@@ -676,7 +694,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
           </div>
 
           {/* Account Rows */}
-          <div className={`divide-y ${theme.cardBorder} px-3 py-1 sm:px-4`}>
+          <div className={`divide-y ${theme.cardBorder} px-3 py-1 sm:px-4 migsock-list-opt`}>
             {slots.map((slot) => {
               const liveAcc = findAccountForSlot(slot);
               const phase = liveAcc?.phase ?? 'disconnected';
@@ -827,4 +845,4 @@ export const SettingView: React.FC<SettingViewProps> = ({
       />
     </div>
   );
-};
+});

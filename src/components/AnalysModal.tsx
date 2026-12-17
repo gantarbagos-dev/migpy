@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { memo, useState } from 'react';
 import { BarChart2, MessageSquare, Send, Terminal, Trash2, X } from 'lucide-react';
 import type {
   MigPyAccountState,
@@ -24,7 +24,7 @@ interface AnalysModalProps {
 
 type ModalTab = 'analys' | 'chat' | 'logs';
 
-export const AnalysModal: React.FC<AnalysModalProps> = ({
+export const AnalysModal: React.FC<AnalysModalProps> = memo(({
   open,
   onClose,
   theme,
@@ -248,7 +248,7 @@ export const AnalysModal: React.FC<AnalysModalProps> = ({
                 </button>
               </div>
               <div
-                className={`flex-1 overflow-y-auto rounded-xl border p-3 space-y-2 text-xs ${theme.inputBg} ${theme.cardBorder}`}
+                className={`flex-1 overflow-y-auto rounded-xl border p-3 space-y-2 text-xs migsock-list-opt ${theme.inputBg} ${theme.cardBorder}`}
               >
                 {roomEvents.length === 0 ? (
                   <p className="py-8 text-center text-slate-500">
@@ -325,7 +325,7 @@ export const AnalysModal: React.FC<AnalysModalProps> = ({
                 </button>
               </div>
               <div
-                className={`flex-1 overflow-y-auto rounded-xl border p-3 space-y-2 font-mono text-[11px] ${theme.inputBg} ${theme.cardBorder}`}
+                className={`flex-1 overflow-y-auto rounded-xl border p-3 space-y-2 font-mono text-[11px] migsock-list-opt ${theme.inputBg} ${theme.cardBorder}`}
               >
                 {logs.length === 0 ? (
                   <p className="py-8 text-center font-sans text-slate-500">Belum ada log.</p>
@@ -362,4 +362,4 @@ export const AnalysModal: React.FC<AnalysModalProps> = ({
       </div>
     </div>
   );
-};
+}, (prev, next) => !prev.open && !next.open);

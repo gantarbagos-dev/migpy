@@ -532,7 +532,7 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
             <div
               role="listbox"
               aria-label="List User"
-              className={`h-72 overflow-y-auto rounded-lg border divide-y ${theme.cardBorder} ${theme.inputBg}`}
+              className={`h-72 overflow-y-auto rounded-lg border divide-y migsock-list-opt ${theme.cardBorder} ${theme.inputBg}`}
             >
               {guard.roomUsers.length === 0 ? (
                 <p className={`px-3 py-8 text-center text-xs ${theme.textMuted}`}>
@@ -653,7 +653,7 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
             <div
               role="listbox"
               aria-label="List Target"
-              className={`h-[248px] overflow-y-auto rounded-lg border divide-y ${theme.cardBorder} ${theme.inputBg}`}
+              className={`h-[248px] overflow-y-auto rounded-lg border divide-y migsock-list-opt ${theme.cardBorder} ${theme.inputBg}`}
             >
               {guard.targets.length === 0 ? (
                 <p className={`px-3 py-8 text-center text-xs ${theme.textMuted}`}>
@@ -720,7 +720,7 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
             <div
               role="listbox"
               aria-label="List Filter"
-              className={`h-[248px] overflow-y-auto rounded-lg border divide-y ${theme.cardBorder} ${theme.inputBg}`}
+              className={`h-[248px] overflow-y-auto rounded-lg border divide-y migsock-list-opt ${theme.cardBorder} ${theme.inputBg}`}
             >
               {guard.filters.length === 0 ? (
                 <p className={`px-3 py-8 text-center text-xs ${theme.textMuted}`}>

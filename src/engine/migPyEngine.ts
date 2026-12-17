@@ -359,6 +359,7 @@ export class MigPyEngine {
   private snapshotSeq = 0;
   private listeners = new Set<(snapshot: MigPyEngineSnapshot) => void>();
   private broadcastTimer: ReturnType<typeof setTimeout> | null = null;
+  private fastBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
 
   private config: MigPyEndpointConfig = {
     restBaseUrl: normalizeRestBaseUrl('https://api.migpy.com'),
@@ -492,6 +493,9 @@ export class MigPyEngine {
   private guardLastFetchRateLimited = false;
   private guardLastRosterLower = new Set<string>();
   private guardRosterSeeded = false;
+  private guardLastKickSentPerfMs = 0;
+  private guardRecentEnterKickAtByUser = new Map<string, number>();
+  private guardRecentAutoScanAtByActor = new Map<string, number>();
 
   public subscribe(listener: (snapshot: MigPyEngineSnapshot) => void): () => void {
     this.listeners.add(listener);
@@ -501,11 +505,11 @@ export class MigPyEngine {
     };
   }
 
-  private scheduleEmit(): void {
-    if (this.destroyed || this.broadcastTimer) return;
+  private scheduleEmit(delayMs = 120): void {
+    if (this.destroyed || this.broadcastTimer || this.fastBroadcastTimer) return;
     this.broadcastTimer = setTimeout(() => {
       this.broadcastTimer = null;
-      if (this.destroyed) return;
+      if (this.destroyed || this.listeners.size === 0) return;
       const snap = this.getSnapshot();
       for (const listener of this.listeners) {
         try {
@@ -514,7 +518,28 @@ export class MigPyEngine {
           // ignore
         }
       }
-    }, 350);
+    }, delayMs);
+  }
+
+  private scheduleFastEmit(delayMs = 16): void {
+    if (this.destroyed || this.listeners.size === 0) return;
+    if (this.broadcastTimer) {
+      clearTimeout(this.broadcastTimer);
+      this.broadcastTimer = null;
+    }
+    if (this.fastBroadcastTimer) return;
+    this.fastBroadcastTimer = setTimeout(() => {
+      this.fastBroadcastTimer = null;
+      if (this.destroyed || this.listeners.size === 0) return;
+      const snap = this.getSnapshot();
+      for (const listener of this.listeners) {
+        try {
+          listener(snap);
+        } catch {
+          // ignore
+        }
+      }
+    }, Math.max(0, delayMs));
   }
 
   private emitNow(): void {
@@ -522,7 +547,11 @@ export class MigPyEngine {
       clearTimeout(this.broadcastTimer);
       this.broadcastTimer = null;
     }
-    if (this.destroyed) return;
+    if (this.fastBroadcastTimer) {
+      clearTimeout(this.fastBroadcastTimer);
+      this.fastBroadcastTimer = null;
+    }
+    if (this.destroyed || this.listeners.size === 0) return;
     const snap = this.getSnapshot();
     for (const listener of this.listeners) {
       try {
@@ -1614,7 +1643,7 @@ export class MigPyEngine {
       if (this.floodRun.running) {
         this.scheduleEmit();
       } else {
-        this.emitNow();
+        this.scheduleFastEmit(16);
       }
       return;
     }
@@ -1631,8 +1660,6 @@ export class MigPyEngine {
         sub[1] instanceof Buffer ? sub[1].toString('utf8').replace(/\0/g, '').trim() : acc.activeRoom || 'unknown';
       const wireBuf = sub[2] instanceof Buffer ? sub[2] : Buffer.alloc(0);
       const wireSub = parseProtobufMap(wireBuf);
-      const extractedStrings = this.extractStringsFromProtobuf(roomEvBuf);
-      const allEnvStrings = this.extractAllEnvelopeStrings(env, raw);
       const directTxt =
         wireSub[5] instanceof Buffer
           ? wireSub[5].toString('utf8')
@@ -1643,13 +1670,18 @@ export class MigPyEngine {
               : sub[5] instanceof Buffer
                 ? sub[5].toString('utf8')
                 : '';
+      const extractedStrings = directTxt ? [] : this.extractStringsFromProtobuf(roomEvBuf);
+      const allEnvStrings =
+        directTxt || extractedStrings.length > 0 ? [] : this.extractAllEnvelopeStrings(env, raw);
       const rawTxt = (directTxt || extractedStrings.filter((s) => s !== roomId).join(' ')).trim();
       const txt = this.cleanNoticeText(rawTxt);
-      const combinedRoomEvText = this.cleanNoticeText(
-        [rawTxt, ...extractedStrings.filter((s) => s !== roomId), ...allEnvStrings.filter((s) => s !== roomId)]
-          .filter(Boolean)
-          .join(' ')
-      );
+      const combinedRoomEvText = directTxt
+        ? txt
+        : this.cleanNoticeText(
+            [rawTxt, ...extractedStrings.filter((s) => s !== roomId), ...allEnvStrings.filter((s) => s !== roomId)]
+              .filter(Boolean)
+              .join(' ')
+          );
       const sender =
         wireSub[6] instanceof Buffer
           ? this.cleanNoticeText(wireSub[6].toString('utf8'))
@@ -1665,6 +1697,8 @@ export class MigPyEngine {
           if (matchedTarget) {
             this.markTargetKicked(matchedTarget, roomId, { confirmed: true });
           }
+        } else if (this.guardAccount && this.isRoomLeftNotice(eventNoticeText, sender)) {
+          this.handleGuardUserLeftNotice(acc, roomId, eventNoticeText, sender);
         } else {
           const hasEnteredMatch = this.isRoomEnteredNotice(eventNoticeText, sender);
           const wireContentType = typeof wireSub[3] === 'bigint' ? Number(wireSub[3]) : 1;
@@ -1733,22 +1767,30 @@ export class MigPyEngine {
       const evtName = sub[1] instanceof Buffer ? sub[1].toString('utf8').replace(/\0/g, '').trim() : '';
       const errName = sub[2] instanceof Buffer ? sub[2].toString('utf8').replace(/\0/g, '').trim() : '';
       const appStrings = this.extractStringsFromProtobuf(appBuf);
-      const allAppStrings = Array.from(new Set([...appStrings, ...this.extractAllEnvelopeStrings(env, raw)]));
+      const allAppStrings =
+        appStrings.length > 0
+          ? appStrings
+          : Array.from(new Set([...appStrings, ...this.extractAllEnvelopeStrings(env, raw)]));
       const combinedAppText = this.cleanNoticeText(allAppStrings.join(' '));
       const appRoomHint = acc.activeRoom || this.guardRoomId || this.voteKickConfig.roomId;
-      if (
-        !errName &&
-        this.guardAccount &&
-        !/\b(leave|left|exit|kick|join_self)\b/i.test(evtName) &&
-        (this.isRoomEnteredNotice(`${evtName} ${combinedAppText}`) ||
-          /(enter|join|member_add|presence)/i.test(evtName))
-      ) {
-        this.handleGuardUserEnteredNotice(
-          acc,
-          appRoomHint,
-          `${evtName} ${combinedAppText}`.trim(),
-          ''
-        );
+      if (!errName && this.guardAccount) {
+        if (
+          this.isRoomLeftNotice(`${evtName} ${combinedAppText}`) ||
+          /(leave|left|user_left|member_left|member_remove)/i.test(evtName)
+        ) {
+          this.handleGuardUserLeftNotice(acc, appRoomHint, `${evtName} ${combinedAppText}`.trim(), '');
+        } else if (
+          !/\b(leave|left|exit|kick|join_self)\b/i.test(evtName) &&
+          (this.isRoomEnteredNotice(`${evtName} ${combinedAppText}`) ||
+            /(enter|join|member_add|presence)/i.test(evtName))
+        ) {
+          this.handleGuardUserEnteredNotice(
+            acc,
+            appRoomHint,
+            `${evtName} ${combinedAppText}`.trim(),
+            ''
+          );
+        }
       }
       const parsedVote = !errName
         ? this.parseVoteKickAnnouncement(combinedAppText, acc.activeRoom || this.voteKickConfig.roomId)
@@ -2100,8 +2142,20 @@ export class MigPyEngine {
     }
 
     const eventNameLower = eventName.toLowerCase();
-    const isLeaveOrKickAction = /join_self|leave|left|exit|kick/i.test(action) || /leave|left|exit|kick/i.test(eventNameLower);
-    if (
+    const isLeaveAction =
+      /\b(leave|left|exit|user_left|member_left|member_remove)\b/i.test(action) ||
+      /\b(leave|left|exit|user_left|member_left|member_remove)\b/i.test(eventNameLower) ||
+      (!errCode && Boolean(jsonAllStrings) && this.isRoomLeftNotice(jsonAllStrings));
+    const isLeaveOrKickAction =
+      isLeaveAction || /join_self|kick/i.test(action) || /kick/i.test(eventNameLower);
+    if (!errCode && this.guardAccount && isLeaveAction) {
+      const leftActor =
+        (typeof data.username === 'string' && data.username) ||
+        (typeof data.user === 'string' && data.user) ||
+        (typeof ev.username === 'string' && ev.username) ||
+        '';
+      this.handleGuardUserLeftNotice(acc, roomId, jsonAllStrings || leftActor, leftActor);
+    } else if (
       !errCode &&
       !isLeaveOrKickAction &&
       this.guardAccount &&
@@ -3973,10 +4027,10 @@ export class MigPyEngine {
     if (!this.voteKickRun.running) {
       void this.runVoteKick(undefined, { skipStartDelay: true }).catch((err) => {
         this.voteKickRun.lastResult = `Auto KickAll gagal: ${(err as Error).message}`;
-        this.emitNow();
+        this.scheduleFastEmit(16);
       });
     }
-    this.emitNow();
+    this.scheduleFastEmit(16);
   }
 
   private scheduleVoteTimerChecks(): void {
@@ -4459,7 +4513,7 @@ export class MigPyEngine {
           ? `Menunggu timer ${startDelayMs}ms sebelum ${this.voteKickConfig.kickMethod.toUpperCase()} (${loops} loop)...`
           : `Menjalankan ${this.voteKickConfig.kickMethod.toUpperCase()} OP_KICK (${loops} loop)...`,
     };
-    this.emitNow();
+    this.scheduleFastEmit(0);
 
     try {
       // TIMER KICKALL (MS): exact monotonic delay before first kick (0 extra overhead)
@@ -5248,6 +5302,8 @@ export class MigPyEngine {
     this.guardLastFetchRateLimited = false;
     this.guardLastRosterLower.clear();
     this.guardRosterSeeded = false;
+    this.guardRecentEnterKickAtByUser.clear();
+    this.guardRecentAutoScanAtByActor.clear();
   }
 
   private startGuardRoomWatcher(roomId: string): void {
@@ -5406,6 +5462,8 @@ export class MigPyEngine {
     this.guardKickAttemptedAtByUser.clear();
     this.guardLastRosterLower.clear();
     this.guardRosterSeeded = false;
+    this.guardRecentEnterKickAtByUser.clear();
+    this.guardRecentAutoScanAtByActor.clear();
     this.emitNow();
 
     // Start fast backend LIST USER immediately without waiting for join timeout
@@ -5494,6 +5552,8 @@ export class MigPyEngine {
     this.guardTargets = [];
     this.guardKnownIdenticalTemplates.clear();
     this.guardKickAttemptedAtByUser.clear();
+    this.guardRecentEnterKickAtByUser.clear();
+    this.guardRecentAutoScanAtByActor.clear();
     this.emitNow();
     return this.getGuardSnapshot();
   }
@@ -5600,6 +5660,155 @@ export class MigPyEngine {
     return null;
   }
 
+  private isRoomLeftNotice(text: string, sender = ''): boolean {
+    const clean = this.cleanNoticeText(text);
+    if (!clean) return false;
+    if (this.isRoomKickedNotice(clean)) return false;
+    if (
+      /\b(has\s+left|left\s+(?:the\s+)?room|has\s+exited|exited\s+(?:the\s+)?room|telah\s+keluar|keluar\s+(?:dari\s+)?room|user_left|member_left|room_leave)\b/i.test(
+        clean
+      )
+    ) {
+      return true;
+    }
+    if (/(?:^|\s|\]|\*)[a-z0-9_.-]{2,32}(?:\s*[\[(][^\])]{1,16}[\])])?\s+(?:has\s+)?(?:left|exited)\b/i.test(clean)) {
+      return true;
+    }
+    const senderLower = sender.trim().toLowerCase();
+    if (
+      (senderLower === 'room' || senderLower === 'system' || senderLower === 'server') &&
+      /\b(left|exited|keluar)\b/i.test(clean)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private extractLeftUsername(text: string, sender = ''): string | null {
+    const clean = this.cleanNoticeText(text).replace(
+      /\s*[\[(][^\])\n]{1,16}[\])]\s*(?=(?:has\s+left|left(?:\s+(?:the\s+)?room)?|has\s+exited|exited(?:\s+(?:the\s+)?room)?|telah\s+keluar|keluar(?:\s+(?:dari\s+)?room)?)\b)/i,
+      ' '
+    );
+    const match = clean.match(
+      /(?:^|\s|\]|\*)([a-z0-9_.-]{2,32})\s+(?:has\s+left|left(?:\s+(?:the\s+)?room)?|has\s+exited|exited(?:\s+(?:the\s+)?room)?|telah\s+keluar|keluar(?:\s+(?:dari\s+)?room)?)\b/i
+    );
+    if (match?.[1]) return match[1].trim();
+    const senderClean = sender.trim();
+    if (
+      senderClean &&
+      senderClean.toLowerCase() !== 'room' &&
+      senderClean.toLowerCase() !== 'system' &&
+      senderClean.toLowerCase() !== 'server' &&
+      /^[a-z0-9_.-]{2,32}$/i.test(senderClean)
+    ) {
+      return senderClean;
+    }
+    return null;
+  }
+
+  private handleGuardUserLeftNotice(
+    sourceAcc: InternalAccount,
+    roomId: string,
+    text: string,
+    sender: string
+  ): void {
+    const guardAcc = this.guardAccount;
+    if (this.destroyed || !guardAcc || guardAcc.phase !== 'ready') return;
+    const guardRoom = (
+      guardAcc.activeRoom ||
+      Array.from(guardAcc.joinedRooms)[0] ||
+      Array.from(guardAcc.desiredRooms)[0] ||
+      this.guardRoomId
+    ).trim();
+    if (!guardRoom) return;
+
+    const incomingRoomLower = roomId.trim().toLowerCase();
+    if (
+      sourceAcc !== guardAcc &&
+      incomingRoomLower &&
+      incomingRoomLower !== 'unknown' &&
+      incomingRoomLower !== 'system' &&
+      incomingRoomLower !== 'room' &&
+      incomingRoomLower !== guardRoom.toLowerCase()
+    ) {
+      return;
+    }
+
+    const cleanText = this.cleanNoticeText(text);
+    const leftActor = this.extractLeftUsername(cleanText, sender);
+    if (!leftActor) return;
+    const actorLower = leftActor.toLowerCase();
+    if (actorLower === guardAcc.username.trim().toLowerCase()) return;
+
+    // Reset cooldown & roster cache immediately so fast-roll re-entries trigger instant kick
+    this.guardKickAttemptedAtByUser.delete(actorLower);
+    this.guardRecentEnterKickAtByUser.delete(actorLower);
+    this.guardLastRosterLower.delete(actorLower);
+    const prevLen = this.guardRoomUsers.length;
+    if (prevLen > 0) {
+      this.guardRoomUsers = this.guardRoomUsers.filter(
+        (u) => u.username.toLowerCase() !== actorLower
+      );
+      if (this.guardRoomUsers.length !== prevLen) {
+        this.scheduleFastEmit(20);
+      }
+    }
+  }
+
+  private dispatchGuardKickPacket(
+    acc: InternalAccount,
+    roomId: string,
+    target: string
+  ): boolean {
+    const cleanTarget = target.trim();
+    const lower = cleanTarget.toLowerCase();
+    if (!cleanTarget || acc.phase !== 'ready' || !acc.udpSocket || !acc.udpSessionId || !acc.sessionKey) {
+      return false;
+    }
+    try {
+      this.guardKickAttemptedAtByUser.set(lower, Date.now());
+      this.guardLastKickSentPerfMs = getPerfNow();
+      this.recordKickAttempt(acc, roomId, cleanTarget);
+      const kickBody = encodeKickCommandBody({
+        roomId,
+        initiator: acc.userId || acc.username,
+        target: cleanTarget,
+        reason: 'Guard',
+      });
+      this.sendAuthenticatedFrame({
+        acc,
+        opcode: MIGPY_OPCODES.OP_KICK,
+        bodyFieldNumber: 20,
+        bodyBytes: kickBody,
+        reliable: true,
+        roomId,
+        frameType: 'OP_KICK',
+        logPayload: { roomId, target: cleanTarget, role: 'guard' },
+      });
+      acc.kicksSent += 1;
+      return true;
+    } catch (err) {
+      acc.lastError = (err as Error).message;
+      return false;
+    }
+  }
+
+  private scheduleGuardKickVerify(acc: InternalAccount, roomId: string): void {
+    if (this.destroyed || this.guardAccount !== acc || acc.phase !== 'ready' || this.guardTargets.length === 0) {
+      return;
+    }
+    if (this.guardVerifyTimer) {
+      clearTimeout(this.guardVerifyTimer);
+    }
+    const verifyDelayMs = Math.max(950, Math.min(2500, Math.floor(this.guardKickDelayMs) + 700));
+    this.guardVerifyTimer = setTimeout(() => {
+      this.guardVerifyTimer = null;
+      if (this.destroyed || this.guardAccount !== acc || acc.phase !== 'ready') return;
+      if (this.guardTargets.length === 0) return;
+      void this.fetchGuardRoomUsers(roomId).catch(() => {});
+    }, verifyDelayMs);
+  }
+
   private handleGuardUserEnteredNotice(
     sourceAcc: InternalAccount,
     roomId: string,
@@ -5655,36 +5864,74 @@ export class MigPyEngine {
       return;
     }
 
-    this.addLog({
-      direction: 'recv',
-      accountId: 'guard',
-      username: guardAcc.username,
-      channel: 'APP_FRAME',
-      frameType: 'GUARD_HAS_ENTERED_DETECTED',
-      payload: {
-        roomId: guardRoom,
-        sourceAccount: sourceAcc.username,
-        enteredUser: enteredActor || undefined,
-        text: cleanText,
-      },
-    });
+    const nowPerf = getPerfNow();
+    let kickedImmediately = false;
+    let isFilteredActor = false;
 
+    // 1. ZERO-DELAY KICK-FIRST PATH: dispatch OP_KICK before any logging, snapshot serialization, or REST scan
     if (this.guardAutoKickOnEnter && enteredActor) {
-      const filterSet = new Set(this.guardFilters.map((f) => f.toLowerCase()));
-      const targetSet = new Set(this.guardTargets.map((t) => t.toLowerCase()));
-      if (!filterSet.has(actorLower) && !targetSet.has(actorLower)) {
-        this.guardTargets = [...this.guardTargets, enteredActor];
-        this.guardRoomUsers = this.guardRoomUsers.filter(
-          (u) => u.username.toLowerCase() !== actorLower
-        );
-        this.emitNow();
-      }
-      if (!filterSet.has(actorLower)) {
-        void this.kickGuardTargets(guardRoom);
+      isFilteredActor = this.guardFilters.some((f) => f.toLowerCase() === actorLower);
+      if (!isFilteredActor) {
+        const lastEnterKickPerf = this.guardRecentEnterKickAtByUser.get(actorLower) ?? -1000;
+        const isMultiSocketDup = nowPerf - lastEnterKickPerf < 20;
+
+        if (!this.guardTargets.some((t) => t.toLowerCase() === actorLower)) {
+          this.guardTargets = [...this.guardTargets, enteredActor];
+        }
+        if (this.guardRoomUsers.some((u) => u.username.toLowerCase() === actorLower)) {
+          this.guardRoomUsers = this.guardRoomUsers.filter(
+            (u) => u.username.toLowerCase() !== actorLower
+          );
+        }
+
+        if (!isMultiSocketDup) {
+          // Clear prior cooldown so fast-roll re-entries never wait 800ms
+          this.guardKickAttemptedAtByUser.delete(actorLower);
+          this.guardLastRosterLower.delete(actorLower);
+
+          const kickDelayMs = Math.max(0, Math.min(30_000, Math.floor(this.guardKickDelayMs)));
+          const sinceLastKickPerf = nowPerf - this.guardLastKickSentPerfMs;
+
+          if (kickDelayMs === 0 || sinceLastKickPerf >= kickDelayMs) {
+            this.guardRecentEnterKickAtByUser.set(actorLower, nowPerf);
+            kickedImmediately = this.dispatchGuardKickPacket(guardAcc, guardRoom, enteredActor);
+            if (kickedImmediately) {
+              this.scheduleGuardKickVerify(guardAcc, guardRoom);
+            } else {
+              void this.kickGuardTargets(guardRoom);
+            }
+          } else {
+            this.guardRecentEnterKickAtByUser.set(actorLower, nowPerf);
+            void this.kickGuardTargets(guardRoom);
+          }
+        }
       }
     }
 
-    void this.triggerGuardAutoListUser(guardRoom, enteredActor);
+    // 2. Deduplicate identical log + REST rescan storms when 10+ sockets see the same join packet
+    const scanKey = actorLower || textLower.slice(0, 48);
+    const lastScanPerf = this.guardRecentAutoScanAtByActor.get(scanKey) ?? -1000;
+    const shouldLogAndScan = sourceAcc === guardAcc || nowPerf - lastScanPerf >= 120;
+
+    if (shouldLogAndScan) {
+      this.guardRecentAutoScanAtByActor.set(scanKey, nowPerf);
+      this.addLog({
+        direction: 'recv',
+        accountId: 'guard',
+        username: guardAcc.username,
+        channel: 'APP_FRAME',
+        frameType: 'GUARD_HAS_ENTERED_DETECTED',
+        payload: {
+          roomId: guardRoom,
+          sourceAccount: sourceAcc.username,
+          enteredUser: enteredActor || undefined,
+          text: cleanText,
+        },
+      });
+      void this.triggerGuardAutoListUser(guardRoom, enteredActor);
+    }
+
+    this.scheduleFastEmit(16);
   }
 
   private guardPendingEnteredHint: string | null = null;
@@ -5701,7 +5948,6 @@ export class MigPyEngine {
       return;
     }
     this.guardAutoScanInFlight = true;
-    this.emitNow();
     try {
       while (!this.destroyed && this.guardAccount && this.guardAccount.phase === 'ready') {
         this.guardPendingAutoRescan = false;
@@ -5716,7 +5962,7 @@ export class MigPyEngine {
         ).trim();
         if (!activeRoom) break;
         try {
-          await this.fetchGuardRoomUsers(activeRoom);
+          await this.fetchGuardRoomUsers(activeRoom, { skipNoChangeEmit: true });
           if (hint && !this.destroyed && this.guardAccount?.phase === 'ready') {
             const hintLower = hint.toLowerCase();
             const knownAlready =
@@ -5729,7 +5975,7 @@ export class MigPyEngine {
                 () => this.destroyed || !this.guardAccount || this.guardAccount.phase !== 'ready'
               );
               if (!this.destroyed && this.guardAccount?.phase === 'ready') {
-                await this.fetchGuardRoomUsers(activeRoom);
+                await this.fetchGuardRoomUsers(activeRoom, { skipNoChangeEmit: true });
               }
             }
           }
@@ -5743,7 +5989,7 @@ export class MigPyEngine {
     } finally {
       this.guardAutoScanInFlight = false;
       if (!this.destroyed) {
-        this.emitNow();
+        this.scheduleFastEmit(20);
       }
     }
   }
@@ -5860,29 +6106,7 @@ export class MigPyEngine {
           const lower = target.trim().toLowerCase();
           if (!this.guardTargets.some((t) => t.toLowerCase() === lower)) continue;
 
-          try {
-            this.guardKickAttemptedAtByUser.set(lower, Date.now());
-            this.recordKickAttempt(acc, roomId, target);
-            const kickBody = encodeKickCommandBody({
-              roomId,
-              initiator: acc.userId || acc.username,
-              target,
-              reason: 'Guard',
-            });
-            this.sendAuthenticatedFrame({
-              acc,
-              opcode: MIGPY_OPCODES.OP_KICK,
-              bodyFieldNumber: 20,
-              bodyBytes: kickBody,
-              reliable: true,
-              roomId,
-              frameType: 'OP_KICK',
-              logPayload: { roomId, target, role: 'guard' },
-            });
-            acc.kicksSent += 1;
-          } catch (err) {
-            acc.lastError = (err as Error).message;
-          }
+          this.dispatchGuardKickPacket(acc, roomId, target);
 
           const kickDelayMs = Math.max(0, Math.min(30_000, Math.floor(this.guardKickDelayMs)));
           if (kickDelayMs > 0 && i < dueTargets.length - 1) {
@@ -5897,23 +6121,12 @@ export class MigPyEngine {
         if (!this.guardPendingKick) break;
       }
 
-      if (!this.destroyed && this.guardAccount === acc && acc.phase === 'ready' && this.guardTargets.length > 0) {
-        if (this.guardVerifyTimer) {
-          clearTimeout(this.guardVerifyTimer);
-        }
-        const verifyDelayMs = Math.max(950, Math.min(2500, Math.floor(this.guardKickDelayMs) + 700));
-        this.guardVerifyTimer = setTimeout(() => {
-          this.guardVerifyTimer = null;
-          if (this.destroyed || this.guardAccount !== acc || acc.phase !== 'ready') return;
-          if (this.guardTargets.length === 0) return;
-          void this.fetchGuardRoomUsers(roomId).catch(() => {});
-        }, verifyDelayMs);
-      }
+      this.scheduleGuardKickVerify(acc, roomId);
     } finally {
       this.guardKickInFlight = false;
     }
 
-    this.emitNow();
+    this.scheduleFastEmit(16);
     return this.getGuardSnapshot();
   }
 
@@ -6019,6 +6232,7 @@ export class MigPyEngine {
             });
             for (const newcomer of newcomers) {
               const lowerNew = newcomer.username.toLowerCase();
+              this.guardKickAttemptedAtByUser.delete(lowerNew);
               this.addLog({
                 direction: 'recv',
                 accountId: 'guard',
@@ -6062,7 +6276,7 @@ export class MigPyEngine {
         });
 
         if (!opts?.skipNoChangeEmit || nextStateKey !== prevStateKey) {
-          this.emitNow();
+          this.scheduleFastEmit(16);
         }
 
         if (this.guardAccount?.phase === 'ready' && this.guardTargets.length > 0) {
@@ -7033,6 +7247,10 @@ export class MigPyEngine {
     if (this.broadcastTimer) {
       clearTimeout(this.broadcastTimer);
       this.broadcastTimer = null;
+    }
+    if (this.fastBroadcastTimer) {
+      clearTimeout(this.fastBroadcastTimer);
+      this.fastBroadcastTimer = null;
     }
     if (this.bankRefreshTimer) {
       clearTimeout(this.bankRefreshTimer);

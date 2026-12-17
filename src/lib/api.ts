@@ -229,6 +229,16 @@ export function useMigPyEngine() {
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let rafId: number | null = null;
+    let pendingSnapshot: MigPyEngineSnapshot | null = null;
+
+    const flushPendingSnapshot = () => {
+      rafId = null;
+      if (!active || !pendingSnapshot) return;
+      const next = pendingSnapshot;
+      pendingSnapshot = null;
+      setSnapshot(next);
+    };
 
     const applySnapshot = (next: MigPyEngineSnapshot) => {
       if (!active) return;
@@ -241,7 +251,14 @@ export function useMigPyEngine() {
       }
       lastInstanceIdRef.current = next.engineInstanceId;
       lastSeqRef.current = next.snapshotSeq;
-      setSnapshot(next);
+      pendingSnapshot = next;
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(flushPendingSnapshot);
+        }
+      } else {
+        flushPendingSnapshot();
+      }
     };
 
     snapshotListeners.add(applySnapshot);
@@ -265,7 +282,7 @@ export function useMigPyEngine() {
         token = await ensureSessionToken();
       } catch {
         if (active) {
-          setBridgeConnected(false);
+          setBridgeConnected((prev) => (prev ? false : prev));
           reconnectTimer = setTimeout(() => void connectWs(), 1500);
         }
         return;
@@ -299,7 +316,7 @@ export function useMigPyEngine() {
             return;
           }
           if (parsed.type === 'snapshot' && parsed.data) {
-            setBridgeConnected(true);
+            setBridgeConnected((prev) => (prev ? prev : true));
             applySnapshot(parsed.data);
           }
         } catch {
@@ -316,7 +333,7 @@ export function useMigPyEngine() {
           sessionToken = null;
         }
         if (!active) return;
-        setBridgeConnected(false);
+        setBridgeConnected((prev) => (prev ? false : prev));
         reconnectTimer = setTimeout(() => void connectWs(), 1500);
       };
 
@@ -335,6 +352,9 @@ export function useMigPyEngine() {
       active = false;
       snapshotListeners.delete(applySnapshot);
       sessionTokenListeners.delete(onTokenRotated);
+      if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+      }
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pingTimer) clearInterval(pingTimer);
       try {

@@ -1,6 +1,7 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  KeyRound,
   Landmark,
   LogOut,
   TrendingUp,
@@ -36,6 +37,9 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
   const [bankPin, setBankPin] = useState('');
   const [jumlahFlat, setJumlahFlat] = useState('3');
   const [troopPin, setTroopPin] = useState('');
+  const [pinTarget, setPinTarget] = useState('bank');
+  const [pinPassword, setPinPassword] = useState('');
+  const [newPin, setNewPin] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [clearedOnLogout, setClearedOnLogout] = useState(false);
   const bankUserFocusedRef = useRef(false);
@@ -61,17 +65,26 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
 
   const parsedTargetAmount = Math.max(1, Number.parseInt(jumlahFlat, 10) || 3);
 
-  const { accountByUsername, accountBySlot } = useMemo(() => {
+  const { accountByUsername, accountBySlot, tokenAccounts } = useMemo(() => {
     const byName = new Map<string, MigPyAccountState>();
     const bySlot = new Map<number, MigPyAccountState>();
+    const withToken: MigPyAccountState[] = [];
     for (const acc of accounts) {
       byName.set(acc.username.toLowerCase(), acc);
       if (acc.slotIndex !== null && !bySlot.has(acc.slotIndex)) {
         bySlot.set(acc.slotIndex, acc);
       }
+      if (acc.hasToken) {
+        withToken.push(acc);
+      }
     }
-    return { accountByUsername: byName, accountBySlot: bySlot };
+    return { accountByUsername: byName, accountBySlot: bySlot, tokenAccounts: withToken };
   }, [accounts]);
+
+  const resolvedPinTarget =
+    pinTarget === 'bank' || tokenAccounts.some((acc) => acc.id === pinTarget)
+      ? pinTarget
+      : 'bank';
 
   const displayRows = useMemo(() => {
     if (flatRun.rows.length > 0) {
@@ -211,10 +224,32 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
     }
   };
 
+  const handleSetPin = async () => {
+    if (!pinPassword || !newPin.trim()) {
+      onNotify('error', 'Masukkan password akun dan PIN baru.');
+      return;
+    }
+    setBusy('set_pin');
+    try {
+      await apiRequest('/api/bank/pin', 'POST', {
+        target: resolvedPinTarget,
+        password: pinPassword,
+        newPin: newPin.trim(),
+      });
+      setPinPassword('');
+      setNewPin('');
+      onNotify('success', 'PIN transfer berhasil diperbarui.');
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-start">
-      {/* Left Column: Bank Credentials & Transfer Actions */}
-      <div className="lg:col-span-5">
+      {/* Left Column: Bank Flat, Even Out & Atur PIN Transfer */}
+      <div className="space-y-3 lg:col-span-5">
         <section className={`rounded-xl border p-3.5 sm:p-4 space-y-3 ${theme.cardBg} ${theme.cardBorder}`}>
           <div className="grid grid-cols-2 gap-2.5">
             <label className="block space-y-1">
@@ -231,8 +266,7 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
                   bankUserFocusedRef.current = false;
                 }}
                 onChange={(e) => setBankUsername(e.target.value)}
-                placeholder="Username bank"
-                className={`h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-9 sm:h-10 w-full rounded-lg border px-3 text-xs sm:text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
             <label className="block space-y-1">
@@ -243,8 +277,7 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
                 type="password"
                 value={bankPassword}
                 onChange={(e) => setBankPassword(e.target.value)}
-                placeholder="Password bank"
-                className={`h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-9 sm:h-10 w-full rounded-lg border px-3 text-xs sm:text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
           </div>
@@ -258,8 +291,7 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
                 type="password"
                 value={bankPin}
                 onChange={(e) => setBankPin(e.target.value)}
-                placeholder="PIN transfer"
-                className={`h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-9 sm:h-10 w-full rounded-lg border px-3 text-xs sm:text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
             <label className="block space-y-1">
@@ -271,36 +303,38 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
                 min={1}
                 value={jumlahFlat}
                 onChange={(e) => setJumlahFlat(e.target.value)}
-                className={`h-10 w-full rounded-lg border px-3 text-sm font-mono tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-9 sm:h-10 w-full rounded-lg border px-3 text-xs sm:text-sm font-mono tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
           </div>
 
           {/* Bank Balance & Login/Logout Row */}
-          <div className="space-y-1.5">
-            <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-              SALDO BANK
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="min-w-[44px] font-mono text-lg font-extrabold tabular-nums text-emerald-400">
+          <div className="space-y-2">
+            <div className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 ${theme.inputBg} ${theme.cardBorder}`}>
+              <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+                SALDO BANK
+              </span>
+              <span className="font-mono text-base font-extrabold tabular-nums text-emerald-400">
                 {bank.balance}
-              </div>
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 disabled={busy === 'login_bank'}
                 onClick={() => void handleLoginBank()}
-                className={`inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap disabled:opacity-50 ${theme.limeBtn}`}
+                className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap disabled:opacity-50 ${theme.limeBtn}`}
               >
-                <Landmark className="h-3.5 w-3.5" />
+                <Landmark className="h-3.5 w-3.5 shrink-0" />
                 <span>{busy === 'login_bank' ? 'PROSES...' : 'LOGIN BANK'}</span>
               </button>
               <button
                 type="button"
                 disabled={!bank.loggedIn || busy === 'logout_bank'}
                 onClick={() => void handleLogoutBank()}
-                className={`inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap disabled:opacity-45 ${theme.coralBtn}`}
+                className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap disabled:opacity-45 ${theme.coralBtn}`}
               >
-                <LogOut className="h-3.5 w-3.5" />
+                <LogOut className="h-3.5 w-3.5 shrink-0" />
                 <span>LOGOUT BANK</span>
               </button>
             </div>
@@ -311,7 +345,7 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
             type="button"
             disabled={busy === 'flat' || flatRun.running}
             onClick={() => void handleFlat()}
-            className={`flex h-11 w-full items-center justify-center gap-2 rounded-lg text-xs font-extrabold uppercase tracking-wider transition-colors disabled:opacity-50 ${
+            className={`flex h-10 sm:h-11 w-full items-center justify-center gap-2 rounded-lg text-xs font-extrabold uppercase tracking-wider transition-colors disabled:opacity-50 ${
               bank.loggedIn
                 ? theme.limeBtn
                 : 'bg-[#7F9334] text-[#0B1018] hover:bg-[#8fa63c]'
@@ -322,7 +356,7 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
           </button>
 
           {/* PIN TROOP + EVEN OUT BALANCE TROOP */}
-          <div className={`space-y-2 border-t pt-3 ${theme.cardBorder}`}>
+          <div className={`space-y-2.5 border-t pt-3 ${theme.cardBorder}`}>
             <label className="block space-y-1">
               <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
                 PIN TROOP
@@ -331,15 +365,14 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
                 type="password"
                 value={troopPin}
                 onChange={(e) => setTroopPin(e.target.value)}
-                placeholder="PIN transfer akun troop"
-                className={`h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-9 sm:h-10 w-full rounded-lg border px-3 text-xs sm:text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
             <button
               type="button"
               disabled={busy === 'even_out' || flatRun.running}
               onClick={() => void handleEvenOut()}
-              className={`flex h-11 w-full items-center justify-center gap-2 rounded-lg text-xs font-extrabold uppercase tracking-wider transition-colors disabled:opacity-50 ${theme.emeraldBtn}`}
+              className={`flex h-10 sm:h-11 w-full items-center justify-center gap-2 rounded-lg text-xs font-extrabold uppercase tracking-wider transition-colors disabled:opacity-50 ${theme.emeraldBtn}`}
             >
               <ArrowLeftRight className="h-4 w-4" />
               <span>
@@ -347,6 +380,76 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
               </span>
             </button>
           </div>
+        </section>
+
+        {/* Card 2: Atur PIN Transfer */}
+        <section className={`rounded-xl border p-3.5 sm:p-4 space-y-2.5 ${theme.cardBg} ${theme.cardBorder}`}>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <KeyRound className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              <span className={`text-[11px] font-bold uppercase tracking-wider ${theme.textPrimary}`}>
+                ATUR PIN TRANSFER
+              </span>
+            </div>
+            <span className={`font-mono text-[10px] ${theme.textMuted}`}>
+              /v1/transfer/pin
+            </span>
+          </div>
+
+          <label className="block space-y-1">
+            <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+              AKUN TARGET
+            </span>
+            <select
+              value={resolvedPinTarget}
+              onChange={(e) => setPinTarget(e.target.value)}
+              className={`h-9 sm:h-10 w-full rounded-lg border px-3 text-xs font-medium outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+            >
+              <option value="bank">
+                Akun Bank{bank.username ? ` (${bank.username})` : ''}
+              </option>
+              {tokenAccounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.username}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="block space-y-1">
+              <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+                PASSWORD AKUN
+              </span>
+              <input
+                type="password"
+                value={pinPassword}
+                onChange={(e) => setPinPassword(e.target.value)}
+                className={`h-9 sm:h-10 w-full rounded-lg border px-3 text-xs font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+                PIN BARU
+              </span>
+              <input
+                type="password"
+                value={newPin}
+                onChange={(e) => setNewPin(e.target.value)}
+                className={`h-9 sm:h-10 w-full rounded-lg border px-3 text-xs font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+              />
+            </label>
+          </div>
+
+          <button
+            type="button"
+            disabled={busy === 'set_pin' || flatRun.running}
+            onClick={() => void handleSetPin()}
+            className={`flex h-10 w-full items-center justify-center gap-2 rounded-lg text-xs font-extrabold uppercase tracking-wider transition-colors disabled:opacity-50 ${theme.darkBtn}`}
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            <span>{busy === 'set_pin' ? 'MENYIMPAN PIN...' : 'UPDATE PIN TRANSFER'}</span>
+          </button>
         </section>
       </div>
 

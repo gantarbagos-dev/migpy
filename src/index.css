@@ -34,12 +34,7 @@
 }
 
 .migsock-list-opt {
-  contain: layout style;
-}
-
-.migsock-list-opt > * {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 34px;
+  overflow-anchor: auto;
 }
 
 /* Subtle slim scrollbar for dense telemetry lists */

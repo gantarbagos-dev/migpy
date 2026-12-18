@@ -21,7 +21,6 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ theme, fullW
       <button
         type="button"
         onClick={() => void install()}
-        title="Install aplikasi MIGSOCKNEW ke perangkat"
         className={`inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-500/40 px-3 text-[11px] font-bold uppercase tracking-wider transition-colors ${
           fullWidth ? 'w-full py-3' : 'h-11'
         } ${theme.darkBtn}`}
@@ -38,7 +37,6 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ theme, fullW
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          title="Panduan install MIGSOCKNEW di iOS Safari"
           className={`inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-500/40 px-3 text-[11px] font-bold uppercase tracking-wider transition-colors ${
             fullWidth ? 'w-full py-3' : 'h-11'
           } ${theme.darkBtn}`}

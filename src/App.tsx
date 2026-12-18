@@ -16,7 +16,6 @@ import { DuelView } from './components/DuelView';
 import { FloodView } from './components/FloodView';
 import { FlatView } from './components/FlatView';
 import { GuardView } from './components/GuardView';
-import { AnalysModal } from './components/AnalysModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
 type MainTab = 'setting' | 'duel' | 'flood' | 'guard' | 'flat';
@@ -72,7 +71,6 @@ export default function App() {
   });
   const [slots, setSlots] = useState<AccountSlotDraft[]>(createDefaultSlots);
   const [roomInput, setRoomInput] = useState<string>('goths');
-  const [analysOpen, setAnalysOpen] = useState<boolean>(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const theme = UI_THEMES[themeId];
@@ -104,9 +102,6 @@ export default function App() {
   const notify = useCallback((type: 'success' | 'error', message: string) => {
     setToast({ type, message });
   }, []);
-
-  const handleOpenAnalys = useCallback(() => setAnalysOpen(true), []);
-  const handleCloseAnalys = useCallback(() => setAnalysOpen(false), []);
 
   useEffect(() => {
     if (!toast) return;
@@ -152,12 +147,10 @@ export default function App() {
                 theme={theme}
                 themeId={themeId}
                 onChangeTheme={handleChangeTheme}
-                config={snapshot.config}
                 accounts={snapshot.accounts}
                 bridgeConnected={bridgeConnected}
                 slots={slots}
                 onChangeSlots={handleChangeSlots}
-                whitelist={snapshot.voteKickConfig.whitelist}
                 onNotify={notify}
               />
             </TabFreezeGate>
@@ -176,7 +169,6 @@ export default function App() {
                 kickedTargets={snapshot.kickedTargets}
                 roomInput={roomInput}
                 onChangeRoomInput={setRoomInput}
-                onOpenAnalys={handleOpenAnalys}
                 onNotify={notify}
               />
             </TabFreezeGate>
@@ -219,19 +211,6 @@ export default function App() {
           </div>
         </main>
       </div>
-
-      <AnalysModal
-        open={analysOpen}
-        onClose={handleCloseAnalys}
-        theme={theme}
-        roomId={roomInput}
-        accounts={snapshot.accounts}
-        roomEvents={snapshot.roomEvents}
-        voteKickRun={snapshot.voteKickRun}
-        kickedTargets={snapshot.kickedTargets}
-        logs={snapshot.logs}
-        onNotify={notify}
-      />
 
       {toast && (
         <div

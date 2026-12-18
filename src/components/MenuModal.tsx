@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { KeyRound, Server, Shield, X } from 'lucide-react';
-import type { MigPyAccountState, MigPyEndpointConfig } from '../types';
+import { Server, Shield, X } from 'lucide-react';
+import type { MigPyEndpointConfig } from '../types';
 import type { UiThemeTokens } from '../lib/themes';
 import { apiRequest } from '../lib/api';
 
@@ -9,7 +9,6 @@ interface MenuModalProps {
   onClose: () => void;
   theme: UiThemeTokens;
   config: MigPyEndpointConfig;
-  accounts: MigPyAccountState[];
   whitelist: string[];
   deviceLockEnabled: boolean;
   onToggleDeviceLock: (enabled: boolean) => void;
@@ -21,7 +20,6 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   onClose,
   theme,
   config,
-  accounts,
   whitelist,
   deviceLockEnabled,
   onToggleDeviceLock,
@@ -32,9 +30,6 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   const [udpPort, setUdpPort] = useState(String(config.udpPort));
   const [authTimeoutMs, setAuthTimeoutMs] = useState(String(config.authTimeoutMs));
   const [whitelistText, setWhitelistText] = useState(whitelist.join(', '));
-  const [pinTarget, setPinTarget] = useState<string>('bank');
-  const [pinPassword, setPinPassword] = useState('');
-  const [newPin, setNewPin] = useState('');
   const [busy, setBusy] = useState(false);
 
   if (!open) return null;
@@ -56,28 +51,6 @@ export const MenuModal: React.FC<MenuModalProps> = ({
       await apiRequest('/api/votekick/config', 'POST', { whitelist: cleanedWhitelist });
       onNotify('success', 'Konfigurasi endpoint dan Lock Username disimpan.');
       onClose();
-    } catch (err) {
-      onNotify('error', (err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSetPin = async () => {
-    if (!pinPassword || !newPin.trim()) {
-      onNotify('error', 'Masukkan password akun dan PIN baru.');
-      return;
-    }
-    setBusy(true);
-    try {
-      await apiRequest('/api/bank/pin', 'POST', {
-        target: pinTarget,
-        password: pinPassword,
-        newPin: newPin.trim(),
-      });
-      setPinPassword('');
-      setNewPin('');
-      onNotify('success', 'PIN transfer berhasil diperbarui.');
     } catch (err) {
       onNotify('error', (err as Error).message);
     } finally {
@@ -192,55 +165,9 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                 rows={2}
                 value={whitelistText}
                 onChange={(e) => setWhitelistText(e.target.value)}
-                placeholder="username1, username2 (kebal vote-kick)"
                 className={`w-full rounded-xl border p-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
-          </div>
-
-          <div className="space-y-3 border-t border-white/10 pt-4">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-              <KeyRound className="h-3.5 w-3.5 text-emerald-400" />
-              <span>Atur PIN Transfer (/v1/transfer/pin)</span>
-            </div>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-              <select
-                value={pinTarget}
-                onChange={(e) => setPinTarget(e.target.value)}
-                className={`min-h-[44px] rounded-xl border px-3 text-xs font-medium outline-none ${theme.inputBg} ${theme.inputBorder}`}
-              >
-                <option value="bank">Akun Bank</option>
-                {accounts
-                  .filter((a) => a.hasToken)
-                  .map((acc) => (
-                    <option key={acc.id} value={acc.id}>
-                      {acc.username}
-                    </option>
-                  ))}
-              </select>
-              <input
-                type="password"
-                value={pinPassword}
-                onChange={(e) => setPinPassword(e.target.value)}
-                placeholder="Password akun"
-                className={`min-h-[44px] rounded-xl border px-3 text-xs outline-none ${theme.inputBg} ${theme.inputBorder}`}
-              />
-              <input
-                type="password"
-                value={newPin}
-                onChange={(e) => setNewPin(e.target.value)}
-                placeholder="PIN baru (6 digit)"
-                className={`min-h-[44px] rounded-xl border px-3 text-xs font-mono outline-none ${theme.inputBg} ${theme.inputBorder}`}
-              />
-            </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleSetPin()}
-              className={`min-h-[42px] w-full rounded-xl text-xs font-bold uppercase tracking-wider disabled:opacity-50 ${theme.darkBtn}`}
-            >
-              Update PIN Transfer
-            </button>
           </div>
 
           <div className="flex items-center gap-3 border-t border-white/10 pt-4">

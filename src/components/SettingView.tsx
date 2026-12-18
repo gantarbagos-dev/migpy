@@ -7,19 +7,16 @@ import {
   Palette,
   Plus,
   Save,
-  Shield,
   Sun,
   Trash2,
 } from 'lucide-react';
 import type {
   MigPyAccountState,
-  MigPyEndpointConfig,
   UiThemeId,
 } from '../types';
 import { UI_THEMES, type UiThemeTokens } from '../lib/themes';
 import { apiRequest } from '../lib/api';
 import { exportPresetFile } from '../lib/presetFiles';
-import { MenuModal } from './MenuModal';
 
 export interface AccountSlotDraft {
   slotIndex: number;
@@ -32,12 +29,10 @@ interface SettingViewProps {
   theme: UiThemeTokens;
   themeId: UiThemeId;
   onChangeTheme: (id: UiThemeId) => void;
-  config: MigPyEndpointConfig;
   accounts: MigPyAccountState[];
   bridgeConnected: boolean;
   slots: AccountSlotDraft[];
   onChangeSlots: (next: AccountSlotDraft[]) => void;
-  whitelist: string[];
   onNotify: (type: 'success' | 'error', message: string) => void;
 }
 
@@ -127,12 +122,10 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
   theme,
   themeId,
   onChangeTheme,
-  config,
   accounts,
   bridgeConnected,
   slots,
   onChangeSlots,
-  whitelist,
   onNotify,
 }) => {
   const [prefix, setPrefix] = useState('');
@@ -141,15 +134,11 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
   const [rangeEnd, setRangeEnd] = useState('99');
   const [passwordAll, setPasswordAll] = useState('');
 
-  const [presetName, setPresetName] = useState('poh_1');
+  const [presetName, setPresetName] = useState('');
   const [presetFormat, setPresetFormat] = useState<'JSON' | 'TXT'>('JSON');
   const [savedPresets, setSavedPresets] = useState<SavedPresetEntry[]>(readSavedPresets);
   const [showLoadDrawer, setShowLoadDrawer] = useState(false);
 
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [deviceLockEnabled, setDeviceLockEnabled] = useState<boolean>(
-    () => localStorage.getItem('migpy_device_lock') === '1'
-  );
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -429,35 +418,24 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
 
   return (
     <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-start">
-      {/* Left Column: Compact Theme + Lock Bar, Generator & SaveLoad */}
+      {/* Left Column: Compact Theme Selector, Generator & SaveLoad */}
       <div className="space-y-3 lg:col-span-5">
-        {/* Merged Compact Card: Theme UI & Kelola Lock Menu */}
+        {/* Compact Card: Theme UI */}
         <section className={`rounded-xl border p-3 ${theme.cardBg} ${theme.cardBorder}`}>
-          <div className="grid grid-cols-[1fr_auto] items-center gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <Palette className="h-4 w-4 shrink-0 text-rose-400" />
-              <select
-                aria-label="Pilih tema UI"
-                value={themeId}
-                onChange={(e) => onChangeTheme(e.target.value as UiThemeId)}
-                className={`h-9 w-full min-w-0 rounded-lg border px-2.5 text-xs sm:text-sm font-medium outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
-              >
-                {Object.values(UI_THEMES).map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <button
-              type="button"
-              onClick={() => setMenuOpen(true)}
-              title="Kelola Lock Username, Device & Endpoint"
-              className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-[11px] font-bold uppercase tracking-wider whitespace-nowrap shrink-0 transition-colors ${theme.limeBtn}`}
+          <div className="flex items-center gap-2 min-w-0">
+            <Palette className="h-4 w-4 shrink-0 text-rose-400" />
+            <select
+              aria-label="Pilih tema UI"
+              value={themeId}
+              onChange={(e) => onChangeTheme(e.target.value as UiThemeId)}
+              className={`h-9 w-full min-w-0 rounded-lg border px-2.5 text-xs sm:text-sm font-medium outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
             >
-              <Shield className="h-3.5 w-3.5" />
-              <span>MENU LOCK</span>
-            </button>
+              {Object.values(UI_THEMES).map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
           </div>
         </section>
 
@@ -472,7 +450,6 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
                 type="text"
                 value={prefix}
                 onChange={(e) => setPrefix(e.target.value)}
-                placeholder="contoh: multy."
                 className={`h-9 w-full rounded-xl border px-3 text-xs sm:text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
@@ -484,7 +461,6 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
                 type="text"
                 value={suffix}
                 onChange={(e) => setSuffix(e.target.value)}
-                placeholder="contoh: .multy"
                 className={`h-9 w-full rounded-xl border px-3 text-xs sm:text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
@@ -535,7 +511,6 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
                 autoComplete="new-password"
                 value={passwordAll}
                 onChange={(e) => setPasswordAll(e.target.value)}
-                placeholder="Password semua ID"
                 className={`h-9 flex-1 min-w-0 rounded-xl border px-3 text-xs sm:text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
               <button
@@ -560,7 +535,6 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
               type="text"
               value={presetName}
               onChange={(e) => setPresetName(e.target.value)}
-              placeholder="poh_1"
               className={`h-9 min-w-[96px] flex-1 rounded-xl border px-3 text-xs sm:text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
             />
             <select
@@ -743,7 +717,6 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
                     aria-label={`Username slot ${slot.slotIndex}`}
                     value={slot.username}
                     onChange={(e) => updateSlotField(slot.slotIndex, { username: e.target.value })}
-                    placeholder={`kicker_pahpoh${slot.slotIndex}`}
                     className={`h-8 sm:h-9 w-full min-w-0 rounded-lg border px-2.5 text-xs font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
                   />
                   <input
@@ -752,7 +725,6 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
                     aria-label={`Password slot ${slot.slotIndex}`}
                     value={slot.password}
                     onChange={(e) => updateSlotField(slot.slotIndex, { password: e.target.value })}
-                    placeholder={`Pass ${slot.slotIndex}`}
                     className={`h-8 sm:h-9 w-full min-w-0 rounded-lg border px-2.5 text-xs font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
                   />
                   <span
@@ -786,7 +758,6 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
                 type="button"
                 onClick={handleAddSlot}
                 aria-label="Tambah slot login socket"
-                title="Tambah slot login socket"
                 className={`inline-flex h-8 w-9 items-center justify-center rounded-lg text-xs font-extrabold transition-colors ${theme.limeBtn}`}
               >
                 <Plus className="h-4 w-4 stroke-[2.5]" />
@@ -795,7 +766,6 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
                 type="button"
                 onClick={handleClearAllSlotsToTen}
                 aria-label="Hapus semua slot login menjadi 10 slot"
-                title="Hapus semua slot menjadi 10 slot"
                 className={`inline-flex h-8 w-9 items-center justify-center rounded-lg transition-colors ${theme.coralBtn}`}
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -828,21 +798,6 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
           </div>
         </section>
       </div>
-
-      <MenuModal
-        open={menuOpen}
-        onClose={() => setMenuOpen(false)}
-        theme={theme}
-        config={config}
-        accounts={accounts}
-        whitelist={whitelist}
-        deviceLockEnabled={deviceLockEnabled}
-        onToggleDeviceLock={(enabled) => {
-          setDeviceLockEnabled(enabled);
-          localStorage.setItem('migpy_device_lock', enabled ? '1' : '0');
-        }}
-        onNotify={onNotify}
-      />
     </div>
   );
 });

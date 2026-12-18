@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DoorClosed,
   DoorOpen,
@@ -37,18 +37,31 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
   const [usernameInput, setUsernameInput] = useState(guard.username || '');
   const [passwordInput, setPasswordInput] = useState('');
   const [roomInput, setRoomInput] = useState(guard.roomId || 'goths');
+  const [roomFocused, setRoomFocused] = useState(false);
   const [kickDelayInput, setKickDelayInput] = useState(String(guard.kickDelayMs ?? 50));
   const [kickDelayFocused, setKickDelayFocused] = useState(false);
+  const [localTargets, setLocalTargets] = useState<string[]>(guard.targets);
+  const [localFilters, setLocalFilters] = useState<string[]>(guard.filters);
+  const [localAutoKick, setLocalAutoKick] = useState<boolean>(Boolean(guard.autoKickOnEnter));
   const [targetInput, setTargetInput] = useState('');
   const [filterInput, setFilterInput] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
 
+  const listMutationSeqRef = useRef(0);
+  const pendingListEpochRef = useRef<{
+    targets?: number;
+    filters?: number;
+    autoKickOnEnter?: number;
+  }>({});
+  const latestGuardRef = useRef(guard);
+  latestGuardRef.current = guard;
+
   useEffect(() => {
-    if (guard.roomId && guard.roomId !== roomInput) {
+    if (!roomFocused && guard.roomId && guard.roomId !== roomInput) {
       setRoomInput(guard.roomId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [guard.roomId]);
+  }, [guard.roomId, roomFocused]);
 
   useEffect(() => {
     if (!kickDelayFocused) {
@@ -62,13 +75,30 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
     }
   }, [guard.loggedIn, guard.username, usernameInput]);
 
+  useEffect(() => {
+    if (!pendingListEpochRef.current.targets) {
+      setLocalTargets(guard.targets);
+    }
+    if (!pendingListEpochRef.current.filters) {
+      setLocalFilters(guard.filters);
+    }
+    if (!pendingListEpochRef.current.autoKickOnEnter) {
+      setLocalAutoKick(Boolean(guard.autoKickOnEnter));
+    }
+  }, [guard.targets, guard.filters, guard.autoKickOnEnter]);
+
   const filterSet = useMemo(
-    () => new Set(guard.filters.map((f) => f.toLowerCase())),
-    [guard.filters]
+    () => new Set(localFilters.map((f) => f.toLowerCase())),
+    [localFilters]
   );
   const targetSet = useMemo(
-    () => new Set(guard.targets.map((t) => t.toLowerCase())),
-    [guard.targets]
+    () => new Set(localTargets.map((t) => t.toLowerCase())),
+    [localTargets]
+  );
+
+  const visibleRoomUsers = useMemo(
+    () => guard.roomUsers.filter((u) => !targetSet.has(u.username.toLowerCase())),
+    [guard.roomUsers, targetSet]
   );
 
   const pushListsPatch = async (patch: {
@@ -78,9 +108,39 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
     filters?: string[];
     autoKickOnEnter?: boolean;
   }) => {
+    const seq = ++listMutationSeqRef.current;
+    if (patch.targets !== undefined) {
+      pendingListEpochRef.current.targets = seq;
+      setLocalTargets(patch.targets);
+    }
+    if (patch.filters !== undefined) {
+      pendingListEpochRef.current.filters = seq;
+      setLocalFilters(patch.filters);
+    }
+    if (patch.autoKickOnEnter !== undefined) {
+      pendingListEpochRef.current.autoKickOnEnter = seq;
+      setLocalAutoKick(patch.autoKickOnEnter);
+    }
     try {
       await apiRequest('/api/guard/lists', 'POST', patch);
+      if (pendingListEpochRef.current.targets === seq) delete pendingListEpochRef.current.targets;
+      if (pendingListEpochRef.current.filters === seq) delete pendingListEpochRef.current.filters;
+      if (pendingListEpochRef.current.autoKickOnEnter === seq) {
+        delete pendingListEpochRef.current.autoKickOnEnter;
+      }
     } catch (err) {
+      if (pendingListEpochRef.current.targets === seq) {
+        delete pendingListEpochRef.current.targets;
+        setLocalTargets(latestGuardRef.current.targets);
+      }
+      if (pendingListEpochRef.current.filters === seq) {
+        delete pendingListEpochRef.current.filters;
+        setLocalFilters(latestGuardRef.current.filters);
+      }
+      if (pendingListEpochRef.current.autoKickOnEnter === seq) {
+        delete pendingListEpochRef.current.autoKickOnEnter;
+        setLocalAutoKick(Boolean(latestGuardRef.current.autoKickOnEnter));
+      }
       onNotify('error', (err as Error).message);
     }
   };
@@ -170,8 +230,8 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
       return;
     }
     const nextTargets = targetSet.has(lower)
-      ? guard.targets.filter((t) => t.toLowerCase() !== lower)
-      : [...guard.targets, username];
+      ? localTargets.filter((t) => t.toLowerCase() !== lower)
+      : [...localTargets, username];
     void pushListsPatch({ targets: nextTargets });
   };
 
@@ -183,8 +243,8 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
       .filter(Boolean);
     if (items.length === 0) return;
 
-    const existing = new Set(guard.targets.map((t) => t.toLowerCase()));
-    const next = [...guard.targets];
+    const existing = new Set(localTargets.map((t) => t.toLowerCase()));
+    const next = [...localTargets];
     let skippedFiltered = 0;
 
     for (const item of items) {
@@ -200,7 +260,7 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
     }
 
     setTargetInput('');
-    if (skippedFiltered > 0 && next.length === guard.targets.length) {
+    if (skippedFiltered > 0 && next.length === localTargets.length) {
       onNotify('error', 'Username termasuk dalam List Filter.');
       return;
     }
@@ -209,8 +269,8 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
 
   const handleAddFilterItems = (rawItems: string[]) => {
     if (rawItems.length === 0) return;
-    const existing = new Set(guard.filters.map((f) => f.toLowerCase()));
-    const nextFilters = [...guard.filters];
+    const existing = new Set(localFilters.map((f) => f.toLowerCase()));
+    const nextFilters = [...localFilters];
     for (const raw of rawItems) {
       const clean = raw.trim();
       const lower = clean.toLowerCase();
@@ -219,7 +279,7 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
         nextFilters.push(clean);
       }
     }
-    const nextTargets = guard.targets.filter((t) => !existing.has(t.toLowerCase()));
+    const nextTargets = localTargets.filter((t) => !existing.has(t.toLowerCase()));
     void pushListsPatch({ filters: nextFilters, targets: nextTargets });
   };
 
@@ -237,7 +297,7 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
   const handleRemoveTarget = (username: string) => {
     const lower = username.toLowerCase();
     void pushListsPatch({
-      targets: guard.targets.filter((t) => t.toLowerCase() !== lower),
+      targets: localTargets.filter((t) => t.toLowerCase() !== lower),
     });
   };
 
@@ -246,14 +306,14 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
       onNotify('error', 'Guard belum ready.');
       return;
     }
-    if (guard.targets.length === 0) {
+    if (localTargets.length === 0) {
       onNotify('error', 'List Target kosong.');
       return;
     }
     setBusy('kick');
     try {
       await apiRequest('/api/guard/kick', 'POST', { roomId: roomInput.trim() });
-      onNotify('success', `Mengirim kick ke ${guard.targets.length} target.`);
+      onNotify('success', `Mengirim kick ke ${localTargets.length} target.`);
     } catch (err) {
       onNotify('error', (err as Error).message);
     } finally {
@@ -264,7 +324,7 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
   const handleRemoveFilter = (username: string) => {
     const lower = username.toLowerCase();
     void pushListsPatch({
-      filters: guard.filters.filter((f) => f.toLowerCase() !== lower),
+      filters: localFilters.filter((f) => f.toLowerCase() !== lower),
     });
   };
 
@@ -311,7 +371,6 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
               type="text"
               value={usernameInput}
               onChange={(e) => setUsernameInput(e.target.value)}
-              placeholder="Username guard"
               autoComplete="username"
               className={`h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
             />
@@ -325,7 +384,6 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
               type="password"
               value={passwordInput}
               onChange={(e) => setPasswordInput(e.target.value)}
-              placeholder="Password guard"
               autoComplete="current-password"
               className={`h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
             />
@@ -389,14 +447,15 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
               <input
                 type="text"
                 value={roomInput}
+                onFocus={() => setRoomFocused(true)}
                 onChange={(e) => setRoomInput(e.target.value)}
                 onBlur={() => {
+                  setRoomFocused(false);
                   const clean = roomInput.trim();
                   if (clean && clean !== guard.roomId) {
                     void pushListsPatch({ roomId: clean });
                   }
                 }}
-                placeholder="goths"
                 className={`h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
@@ -434,7 +493,6 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
                     void pushListsPatch({ kickDelayMs: clamped });
                   }
                 }}
-                placeholder="50"
                 className={`h-10 w-full rounded-lg border px-3 text-sm font-mono tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
@@ -445,28 +503,25 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
           >
             <div className="min-w-0">
               <p className="text-xs font-bold uppercase tracking-wider">Auto Kick</p>
-              <p className={`text-[10px] ${theme.textMuted}`}>
-                Langsung kick username yang has entered
-              </p>
             </div>
             <button
               type="button"
               role="switch"
-              aria-checked={Boolean(guard.autoKickOnEnter)}
+              aria-checked={localAutoKick}
               aria-label="Toggle Auto Kick Has Entered"
-              onClick={() => void pushListsPatch({ autoKickOnEnter: !guard.autoKickOnEnter })}
+              onClick={() => void pushListsPatch({ autoKickOnEnter: !localAutoKick })}
               className={`relative inline-flex h-7 w-14 shrink-0 items-center rounded-lg border px-1 text-[10px] font-extrabold uppercase transition-colors ${
-                guard.autoKickOnEnter
+                localAutoKick
                   ? 'border-rose-400/60 bg-rose-500/20 text-rose-300 justify-end'
                   : `${theme.cardBorder} ${theme.darkBtn} justify-start`
               }`}
             >
               <span
                 className={`inline-flex h-5 w-6 items-center justify-center rounded ${
-                  guard.autoKickOnEnter ? 'bg-rose-500 text-white' : 'bg-slate-600 text-slate-200'
+                  localAutoKick ? 'bg-rose-500 text-white' : 'bg-slate-600 text-slate-200'
                 }`}
               >
-                {guard.autoKickOnEnter ? 'ON' : 'OFF'}
+                {localAutoKick ? 'ON' : 'OFF'}
               </span>
             </button>
           </div>
@@ -515,14 +570,14 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
               <div className="flex items-center gap-1.5 min-w-0">
                 <Users className="h-3.5 w-3.5 shrink-0 text-sky-400" />
                 <h3 className="text-xs font-bold uppercase tracking-wider truncate">
-                  List User ({guard.roomUsers.length})
+                  List User ({visibleRoomUsers.length})
                 </h3>
               </div>
               <button
                 type="button"
                 disabled={isFetchingUsers}
                 onClick={() => void handleFetchUsers()}
-                title="Refresh List User"
+                aria-label="Refresh List User"
                 className={`inline-flex h-7 w-7 items-center justify-center rounded ${theme.darkBtn}`}
               >
                 <RefreshCw className={`h-3 w-3 ${isFetchingUsers ? 'animate-spin' : ''}`} />
@@ -534,12 +589,12 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
               aria-label="List User"
               className={`h-72 overflow-y-auto rounded-lg border divide-y migsock-list-opt ${theme.cardBorder} ${theme.inputBg}`}
             >
-              {guard.roomUsers.length === 0 ? (
+              {visibleRoomUsers.length === 0 ? (
                 <p className={`px-3 py-8 text-center text-xs ${theme.textMuted}`}>
                   Kosong. Tekan ENTER atau LIST USER.
                 </p>
               ) : (
-                guard.roomUsers.map((u) => {
+                visibleRoomUsers.map((u) => {
                   const lower = u.username.toLowerCase();
                   const isFiltered = filterSet.has(lower);
                   const isTargeted = targetSet.has(lower);
@@ -555,13 +610,6 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
                       <button
                         type="button"
                         onClick={() => handleToggleUserTarget(u.username)}
-                        title={
-                          isFiltered
-                            ? `${u.username} ada di Filter`
-                            : isTargeted
-                              ? `Hapus ${u.username} dari Target`
-                              : `Masukkan ${u.username} ke Target`
-                        }
                         className="flex min-w-0 flex-1 items-center justify-between gap-1.5 text-left"
                       >
                         <span
@@ -585,7 +633,6 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
                         <button
                           type="button"
                           onClick={() => handleAddFilterItems([u.username])}
-                          title={`Masukkan ${u.username} ke List Filter`}
                           className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${theme.darkBtn}`}
                         >
                           +Filter
@@ -604,17 +651,16 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
               <div className="flex items-center gap-1.5 min-w-0">
                 <Target className="h-3.5 w-3.5 shrink-0 text-rose-400" />
                 <h3 className="text-xs font-bold uppercase tracking-wider truncate">
-                  List Target ({guard.targets.length})
+                  List Target ({localTargets.length})
                 </h3>
               </div>
-              {guard.targets.length > 0 && (
+              {localTargets.length > 0 && (
                 <div className="flex items-center gap-1">
                   {isReady && (
                     <button
                       type="button"
                       disabled={busy === 'kick'}
                       onClick={() => void handleKickTargets()}
-                      title="Kick semua List Target"
                       className={`inline-flex h-7 items-center gap-1 rounded px-2 text-[10px] font-bold uppercase disabled:opacity-50 ${theme.coralBtn}`}
                     >
                       <span>Kick</span>
@@ -623,7 +669,6 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
                   <button
                     type="button"
                     onClick={() => void pushListsPatch({ targets: [] })}
-                    title="Kosongkan List Target"
                     className={`inline-flex h-7 items-center gap-1 rounded px-2 text-[10px] font-bold uppercase ${theme.darkBtn}`}
                   >
                     <Trash2 className="h-3 w-3" />
@@ -636,14 +681,14 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
             <form onSubmit={handleAddTargetManual} className="flex items-center gap-1.5">
               <input
                 type="text"
+                aria-label="Tambah target"
                 value={targetInput}
                 onChange={(e) => setTargetInput(e.target.value)}
-                placeholder="Tambah target..."
                 className={`h-8 min-w-0 flex-1 rounded-lg border px-2.5 text-xs font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
               <button
                 type="submit"
-                title="Tambah ke List Target"
+                aria-label="Tambah ke List Target"
                 className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${theme.coralBtn}`}
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -655,19 +700,18 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
               aria-label="List Target"
               className={`h-[248px] overflow-y-auto rounded-lg border divide-y migsock-list-opt ${theme.cardBorder} ${theme.inputBg}`}
             >
-              {guard.targets.length === 0 ? (
+              {localTargets.length === 0 ? (
                 <p className={`px-3 py-8 text-center text-xs ${theme.textMuted}`}>
                   Belum ada target. Klik user di List User atau tambah manual.
                 </p>
               ) : (
-                guard.targets.map((name) => (
+                localTargets.map((name) => (
                   <button
                     key={name}
                     type="button"
                     role="option"
                     aria-selected={true}
                     onClick={() => handleRemoveTarget(name)}
-                    title={`Hapus ${name} dari List Target`}
                     className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-xs hover:bg-rose-500/10"
                   >
                     <span className="truncate font-mono font-medium text-rose-400">{name}</span>
@@ -684,14 +728,13 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
               <div className="flex items-center gap-1.5 min-w-0">
                 <Filter className="h-3.5 w-3.5 shrink-0 text-amber-400" />
                 <h3 className="text-xs font-bold uppercase tracking-wider truncate">
-                  List Filter ({guard.filters.length})
+                  List Filter ({localFilters.length})
                 </h3>
               </div>
-              {guard.filters.length > 0 && (
+              {localFilters.length > 0 && (
                 <button
                   type="button"
                   onClick={() => void pushListsPatch({ filters: [] })}
-                  title="Kosongkan List Filter"
                   className={`inline-flex h-7 items-center gap-1 rounded px-2 text-[10px] font-bold uppercase ${theme.darkBtn}`}
                 >
                   <Trash2 className="h-3 w-3" />
@@ -703,14 +746,14 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
             <form onSubmit={handleAddFilterManual} className="flex items-center gap-1.5">
               <input
                 type="text"
+                aria-label="Tambah filter"
                 value={filterInput}
                 onChange={(e) => setFilterInput(e.target.value)}
-                placeholder="Tambah filter..."
                 className={`h-8 min-w-0 flex-1 rounded-lg border px-2.5 text-xs font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
               <button
                 type="submit"
-                title="Tambah ke List Filter"
+                aria-label="Tambah ke List Filter"
                 className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${theme.limeBtn}`}
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -722,19 +765,18 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
               aria-label="List Filter"
               className={`h-[248px] overflow-y-auto rounded-lg border divide-y migsock-list-opt ${theme.cardBorder} ${theme.inputBg}`}
             >
-              {guard.filters.length === 0 ? (
+              {localFilters.length === 0 ? (
                 <p className={`px-3 py-8 text-center text-xs ${theme.textMuted}`}>
                   Belum ada filter. Username di sini dikecualikan dari target.
                 </p>
               ) : (
-                guard.filters.map((name) => (
+                localFilters.map((name) => (
                   <button
                     key={name}
                     type="button"
                     role="option"
                     aria-selected={true}
                     onClick={() => handleRemoveFilter(name)}
-                    title={`Hapus ${name} dari List Filter`}
                     className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-xs hover:bg-amber-500/10"
                   >
                     <span className="truncate font-mono font-medium text-amber-400">{name}</span>

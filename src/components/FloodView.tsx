@@ -176,7 +176,7 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
   const [delayFlood, setDelayFlood] = useState<string>('250');
   const [delayRollflood, setDelayRollflood] = useState<string>('250');
   const [delayFastroll, setDelayFastroll] = useState<string>('150');
-  const [presetName, setPresetName] = useState<string>('floodset1');
+  const [presetName, setPresetName] = useState<string>('');
   const [presetFormat, setPresetFormat] = useState<'JSON' | 'TXT'>('JSON');
   const [savedPresets, setSavedPresets] = useState<SavedFloodPreset[]>(loadFloodPresets);
   const [showLoadDrawer, setShowLoadDrawer] = useState<boolean>(false);
@@ -373,7 +373,6 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
               min={0}
               value={delayFlood}
               onChange={(e) => setDelayFlood(e.target.value)}
-              placeholder="250"
               className={`h-10 w-full rounded-lg border px-3 text-sm font-mono tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
             />
           </label>
@@ -387,7 +386,6 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
               min={0}
               value={delayRollflood}
               onChange={(e) => setDelayRollflood(e.target.value)}
-              placeholder="250"
               className={`h-10 w-full rounded-lg border px-3 text-sm font-mono tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
             />
           </label>
@@ -401,7 +399,6 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
               min={0}
               value={delayFastroll}
               onChange={(e) => setDelayFastroll(e.target.value)}
-              placeholder="150"
               className={`h-10 w-full rounded-lg border px-3 text-sm font-mono tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
             />
           </label>
@@ -475,7 +472,6 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
             type="button"
             onClick={handleAddTextbox}
             aria-label="Tambah textbox flood"
-            title="Tambah textbox"
             className={`inline-flex h-8 w-10 items-center justify-center rounded-xl text-sm font-extrabold transition-colors ${theme.limeBtn}`}
           >
             <Plus className="h-4 w-4 stroke-[2.5]" />
@@ -494,7 +490,6 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
                 type="text"
                 value={value}
                 onChange={(e) => handleUpdateMessage(idx, e.target.value)}
-                placeholder={`Pesan ${idx + 1}`}
                 className={`h-10 flex-1 rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
               {idx >= INITIAL_TEXTBOX_COUNT && (
@@ -502,7 +497,6 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
                   type="button"
                   onClick={() => handleRemoveTextbox(idx)}
                   aria-label={`Hapus textbox ${idx + 1}`}
-                  title="Hapus textbox"
                   className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition-colors hover:text-rose-400 ${theme.inputBg} ${theme.inputBorder} ${theme.textMuted}`}
                 >
                   <Trash2 className="h-4 w-4" />
@@ -523,7 +517,6 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
             type="text"
             value={presetName}
             onChange={(e) => setPresetName(e.target.value)}
-            placeholder="floodset1"
             className={`h-10 min-w-[110px] flex-1 rounded-xl border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
           />
           <select

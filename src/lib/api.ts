@@ -7,6 +7,19 @@ type SessionTokenListener = (token: string) => void;
 const snapshotListeners = new Set<SnapshotListener>();
 const sessionTokenListeners = new Set<SessionTokenListener>();
 
+function createClientIsolationId(): string {
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+    const bytes = new Uint8Array(16);
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  const partA = Math.random().toString(36).slice(2, 12);
+  const partB = Math.random().toString(36).slice(2, 12);
+  return `${Date.now().toString(36)}_${partA}${partB}`.slice(0, 48);
+}
+
+const CLIENT_ISOLATION_ID = createClientIsolationId();
+
 let sessionToken: string | null = null;
 let sessionInitPromise: Promise<string> | null = null;
 
@@ -45,6 +58,11 @@ export async function ensureSessionToken(forceRefresh = false): Promise<string> 
     const res = await fetch('/api/session', {
       method: 'POST',
       cache: 'no-store',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Client-Id': CLIENT_ISOLATION_ID,
+      },
+      body: JSON.stringify({ clientId: CLIENT_ISOLATION_ID }),
     });
     const data = (await res.json()) as {
       ok?: boolean;
@@ -77,6 +95,7 @@ export async function apiRequest<T = unknown>(
   const token = await ensureSessionToken();
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
+    'X-Client-Id': CLIENT_ISOLATION_ID,
   };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -227,6 +246,8 @@ export function useMigPyEngine() {
   useEffect(() => {
     let active = true;
     let ws: WebSocket | null = null;
+    let activeSocketToken: string | null = null;
+    let isConnectingWs = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let pingTimer: ReturnType<typeof setInterval> | null = null;
     let rafId: number | null = null;
@@ -263,41 +284,51 @@ export function useMigPyEngine() {
 
     snapshotListeners.add(applySnapshot);
 
-    const onTokenRotated: SessionTokenListener = (nextToken) => {
-      if (!active) return;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        try {
-          ws.send(JSON.stringify({ type: 'auth', token: nextToken }));
-        } catch {
-          // reconnect handler will handle it
-        }
-      }
-    };
-    sessionTokenListeners.add(onTokenRotated);
-
     const connectWs = async () => {
       if (!active) return;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      isConnectingWs = true;
       let token: string;
       try {
         token = await ensureSessionToken();
       } catch {
+        isConnectingWs = false;
         if (active) {
           setBridgeConnected((prev) => (prev ? false : prev));
           reconnectTimer = setTimeout(() => void connectWs(), 1500);
         }
         return;
       }
+      isConnectingWs = false;
       if (!active) return;
 
+      const effectiveToken = sessionToken || token;
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const socket = new WebSocket(`${proto}//${window.location.host}/api/ws`);
       ws = socket;
+      activeSocketToken = effectiveToken;
 
       socket.onopen = () => {
-        if (!active || ws !== socket) return;
-        socket.send(JSON.stringify({ type: 'auth', token: sessionToken || token }));
+        if (!active || ws !== socket) {
+          try {
+            socket.close(4003, 'Superseded client socket');
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        socket.send(
+          JSON.stringify({
+            type: 'auth',
+            token: effectiveToken,
+            clientId: CLIENT_ISOLATION_ID,
+          })
+        );
         pingTimer = setInterval(() => {
-          if (socket.readyState === WebSocket.OPEN) {
+          if (ws === socket && socket.readyState === WebSocket.OPEN) {
             socket.send(JSON.stringify({ type: 'ping' }));
           }
         }, 15000);
@@ -313,6 +344,12 @@ export function useMigPyEngine() {
           };
           if (parsed.type === 'auth_error') {
             sessionToken = null;
+            activeSocketToken = null;
+            try {
+              socket.close(4001, 'Auth error');
+            } catch {
+              // ignore
+            }
             return;
           }
           if (parsed.type === 'snapshot' && parsed.data) {
@@ -325,11 +362,16 @@ export function useMigPyEngine() {
       };
 
       socket.onclose = (ev) => {
+        if (ws !== socket) {
+          return;
+        }
+        ws = null;
+        activeSocketToken = null;
         if (pingTimer) {
           clearInterval(pingTimer);
           pingTimer = null;
         }
-        if (ev.code === 4001) {
+        if (ev.code === 4001 || ev.code === 4002) {
           sessionToken = null;
         }
         if (!active) return;
@@ -346,19 +388,91 @@ export function useMigPyEngine() {
       };
     };
 
+    const onTokenRotated: SessionTokenListener = (nextToken) => {
+      if (!active) return;
+      if (!ws && isConnectingWs) {
+        return;
+      }
+      if (activeSocketToken === nextToken && ws && ws.readyState === WebSocket.OPEN) {
+        return;
+      }
+      lastInstanceIdRef.current = '';
+      lastSeqRef.current = 0;
+      const prevWs = ws;
+      ws = null;
+      activeSocketToken = null;
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (prevWs) {
+        try {
+          prevWs.close(4004, 'Session rotated');
+        } catch {
+          // ignore
+        }
+      }
+      void connectWs();
+    };
+    sessionTokenListeners.add(onTokenRotated);
+
+    const onPageHide = (ev: PageTransitionEvent) => {
+      if (ev.persisted) return;
+      const tokenToClose = sessionToken;
+      sessionToken = null;
+      activeSocketToken = null;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({ type: 'close_session' }));
+          ws.close(1000, 'Client unload');
+        } catch {
+          // ignore
+        }
+      }
+      if (tokenToClose) {
+        try {
+          void fetch('/api/session/close', {
+            method: 'POST',
+            keepalive: true,
+            cache: 'no-store',
+            headers: {
+              Authorization: `Bearer ${tokenToClose}`,
+              'X-Client-Id': CLIENT_ISOLATION_ID,
+            },
+          }).catch(() => {});
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', onPageHide);
+    }
+
     void connectWs();
 
     return () => {
       active = false;
       snapshotListeners.delete(applySnapshot);
       sessionTokenListeners.delete(onTokenRotated);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', onPageHide);
+      }
       if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
         window.cancelAnimationFrame(rafId);
       }
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pingTimer) clearInterval(pingTimer);
+      const currentWs = ws;
+      ws = null;
+      activeSocketToken = null;
       try {
-        ws?.close();
+        currentWs?.close(4000, 'Client unmount');
       } catch {
         // ignore
       }

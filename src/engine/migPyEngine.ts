@@ -45,6 +45,7 @@ import {
 
 const MAX_LOGS = 200;
 const MAX_ROOM_EVENTS = 100;
+const MAX_TARGET_LIST = 10;
 
 interface PendingJoinRequest {
   roomId: string;
@@ -103,6 +104,7 @@ interface InternalAccount {
   kicksSent: number;
   lastKickTarget?: string;
   lastKickTargetAtMs?: number;
+  lastKickTargetAmbiguousUntilMs?: number;
   connectedAt: string | null;
 }
 
@@ -133,8 +135,8 @@ async function waitPreciseMs(
     const remainingNs = targetNs - process.hrtime.bigint();
     if (remainingNs <= 0n) break;
 
-    if (remainingNs > 4_000_000n) {
-      const coarseMs = Math.min(50, Math.max(1, Number((remainingNs - 2_000_000n) / 1_000_000n)));
+    if (remainingNs > 1_800_000n) {
+      const coarseMs = Math.min(50, Math.max(1, Number((remainingNs - 600_000n) / 1_000_000n)));
       await sleep(coarseMs);
     } else if (remainingNs > 400_000n) {
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -339,10 +341,18 @@ function parseNumericBalance(obj: Record<string, unknown>): number {
 function orderTargets(list: string[], order: TargetOrder): string[] {
   const arr = [...list];
   if (order === 'ascending') {
-    return arr.sort((a, b) => a.localeCompare(b));
+    return arr.sort(
+      (a, b) =>
+        a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }) ||
+        a.localeCompare(b)
+    );
   }
   if (order === 'descending') {
-    return arr.sort((a, b) => b.localeCompare(a));
+    return arr.sort(
+      (a, b) =>
+        b.localeCompare(a, undefined, { numeric: true, sensitivity: 'base' }) ||
+        b.localeCompare(a)
+    );
   }
   for (let i = arr.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -406,6 +416,11 @@ export class MigPyEngine {
   private voteKickRunId = 0;
   private kickedTargets = new Map<string, string>();
   private kickAttemptedByRoom = new Map<string, Set<string>>();
+  private targetAbsentSocketsByRoom = new Map<string, Set<string>>();
+  private duelVerifyEpoch = 0;
+  private duelLastRosterVerifyAtMs = 0;
+  private duelRosterVerifyInFlight = false;
+  private duelPostRunVerifyTimer: ReturnType<typeof setTimeout> | null = null;
 
   private voteTimerRunSeq = 1;
   private voteTimer: VoteTimerState = {
@@ -496,6 +511,10 @@ export class MigPyEngine {
   private guardLastKickSentPerfMs = 0;
   private guardRecentEnterKickAtByUser = new Map<string, number>();
   private guardRecentAutoScanAtByActor = new Map<string, number>();
+  private guardForceKickEnteredUsers = new Map<string, string>();
+  private guardDismissedAutoTargets = new Set<string>();
+  private guardListEpoch = 0;
+  private guardSessionSeq = 0;
 
   public subscribe(listener: (snapshot: MigPyEngineSnapshot) => void): () => void {
     this.listeners.add(listener);
@@ -1492,19 +1511,11 @@ export class MigPyEngine {
         const isNotInRoom = /KICK_TARGET_NOT_IN_ROOM|USER_NOT_IN_ROOM|NOT_IN_ROOM|NOT_IN_CHANNEL|not in room/i.test(
           msg
         );
-        const isTargetAbsentErr =
-          (acc.joinedRooms.size > 0 || Boolean(acc.activeRoom)) &&
-          /KICK_TARGET_NOT_IN_ROOM|TARGET_NOT_IN_ROOM/i.test(msg);
-        if (isTargetAbsentErr && acc !== this.guardAccount) {
-          const kickedUser =
-            this.extractKnownTargetFromText(msg, acc.activeRoom || this.voteKickConfig.roomId) ||
-            (acc.lastKickTarget && acc.lastKickTargetAtMs && Date.now() - acc.lastKickTargetAtMs < 15_000
-              ? acc.lastKickTarget
-              : null);
-          if (kickedUser) {
-            this.markTargetKicked(kickedUser, acc.activeRoom || this.voteKickConfig.roomId, {
-              confirmed: false,
-            });
+        if (acc !== this.guardAccount) {
+          const targetRoom = acc.activeRoom || this.voteKickConfig.roomId;
+          const absentTarget = this.extractAbsentTargetFromError(msg, targetRoom, acc);
+          if (absentTarget) {
+            this.recordTargetAbsentInRoom(acc, absentTarget, targetRoom);
           }
         }
         const nowErr = Date.now();
@@ -1527,14 +1538,21 @@ export class MigPyEngine {
 
     // 5. OP_ROOM_STATE (137 / 0x89) -> Room Join / Roster Snapshot
     if (opcode === MIGPY_OPCODES.OP_ROOM_STATE) {
-      const stateBuf = env[22] instanceof Buffer ? env[22] : env[20] instanceof Buffer ? env[20] : Buffer.alloc(0);
+      const stateBuf = this.extractEnvelopeBodyBuffer(env, [22, 20, 21, 25]);
       const stateMap = parseProtobufMap(stateBuf);
       const roomIdFromState =
         stateMap[1] instanceof Buffer ? stateMap[1].toString('utf8').replace(/\0/g, '').trim() : '';
       const roomId = roomIdFromState || acc.pendingJoin?.roomId || acc.activeRoom || 'unknown';
       const members = parseRoomStateMembers(stateBuf);
 
+      const seenMemberLower = new Set<string>();
       const participants: RoomParticipant[] = members
+        .filter((m) => {
+          const l = m.username.toLowerCase();
+          if (!l || seenMemberLower.has(l)) return false;
+          seenMemberLower.add(l);
+          return true;
+        })
         .map((m) => ({
           username: m.username,
           role: m.role,
@@ -1582,7 +1600,7 @@ export class MigPyEngine {
       acc.activeRoom = roomId;
 
       if (this.guardAccount && acc === this.guardAccount) {
-        if (participants.length > 0) {
+        if (participants.length > 0 && this.guardRoomUsers.length === 0) {
           const targetSet = new Set(this.guardTargets.map((t) => t.toLowerCase()));
           this.guardRoomUsers = participants.filter(
             (p) => !targetSet.has(p.username.toLowerCase())
@@ -1654,6 +1672,7 @@ export class MigPyEngine {
       const jsonEv = decodeAppEventJson(roomEvBuf);
       if (jsonEv) {
         this.handleAppJsonEvent(acc, jsonEv, env, detectedPerfMs);
+        return;
       }
       const sub = parseProtobufMap(roomEvBuf);
       const roomId =
@@ -1693,7 +1712,10 @@ export class MigPyEngine {
       if (eventNoticeText) {
         const isKickNotice = this.isRoomKickedNotice(eventNoticeText);
         if (isKickNotice) {
-          const matchedTarget = this.extractKickedTargetFromNotice(eventNoticeText, roomId);
+          const matchedTarget =
+            this.extractKickedTargetFromNotice(eventNoticeText, roomId) ||
+            this.findKickedTargetMatch(sender, roomId) ||
+            this.extractKickedTargetFromNotice(`${sender} ${eventNoticeText}`.trim(), roomId);
           if (matchedTarget) {
             this.markTargetKicked(matchedTarget, roomId, { confirmed: true });
           }
@@ -1701,18 +1723,22 @@ export class MigPyEngine {
           this.handleGuardUserLeftNotice(acc, roomId, eventNoticeText, sender);
         } else {
           const hasEnteredMatch = this.isRoomEnteredNotice(eventNoticeText, sender);
-          const wireContentType = typeof wireSub[3] === 'bigint' ? Number(wireSub[3]) : 1;
-          const hasEventTypeVarint =
-            typeof sub[2] === 'bigint' || typeof sub[3] === 'bigint' || wireContentType !== 1;
-          const nonChatText = eventNoticeText.replace(new RegExp(`^${roomId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+`, 'i'), '').trim();
+          const hasEventTypeVarint = typeof sub[2] === 'bigint' || typeof sub[3] === 'bigint';
+          const nonChatText = eventNoticeText
+            .replace(new RegExp(`^${roomId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+`, 'i'), '')
+            .trim();
           const isNonChatEnterFrame =
-            (wireBuf.length === 0 || hasEventTypeVarint) &&
+            wireBuf.length === 0 &&
             !this.parseVoteKickAnnouncement(eventNoticeText, roomId) &&
-            !/\b(leave|left|exit|typing|error|fail|kicked)\b/i.test(eventNoticeText) &&
+            !/\b(leave|left|exit|typing|error|fail|kicked|pong|ack|heartbeat|mute|unmute|ban|unban|topic|role|status)\b/i.test(
+              eventNoticeText
+            ) &&
             ((Boolean(
               sender &&
-              sender.toLowerCase() !== 'room' &&
-              sender.toLowerCase() !== acc.username.toLowerCase()
+                sender.toLowerCase() !== 'room' &&
+                sender.toLowerCase() !== 'system' &&
+                sender.toLowerCase() !== 'server' &&
+                sender.toLowerCase() !== acc.username.toLowerCase()
             )) ||
               (hasEventTypeVarint &&
                 Boolean(nonChatText) &&
@@ -1829,19 +1855,15 @@ export class MigPyEngine {
           acc.lastErrorCode = errName;
           acc.lastError = errName;
         }
-        const isTargetAbsentErr =
-          (acc.joinedRooms.size > 0 || Boolean(acc.activeRoom)) &&
-          /KICK_TARGET_NOT_IN_ROOM|TARGET_NOT_IN_ROOM/i.test(errName);
-        if (isTargetAbsentErr && acc !== this.guardAccount) {
-          const kickedUser =
-            this.extractKnownTargetFromText(errName, acc.activeRoom || this.voteKickConfig.roomId) ||
-            (acc.lastKickTarget && acc.lastKickTargetAtMs && Date.now() - acc.lastKickTargetAtMs < 15_000
-              ? acc.lastKickTarget
-              : null);
-          if (kickedUser) {
-            this.markTargetKicked(kickedUser, acc.activeRoom || this.voteKickConfig.roomId, {
-              confirmed: false,
-            });
+        if (acc !== this.guardAccount) {
+          const targetRoom = acc.activeRoom || this.voteKickConfig.roomId;
+          const absentTarget = this.extractAbsentTargetFromError(
+            `${errName} ${combinedAppText}`.trim(),
+            targetRoom,
+            acc
+          );
+          if (absentTarget) {
+            this.recordTargetAbsentInRoom(acc, absentTarget, targetRoom);
           }
         }
         if (acc.pendingJoin && /room|join|channel|capacity|full|ban|rate/i.test(errName)) {
@@ -1926,6 +1948,11 @@ export class MigPyEngine {
             detectedPerfMs,
             eventText: combinedVoteText,
           });
+        } else if (!handledByJson && this.isRoomKickedNotice(combinedVoteText)) {
+          const matchedKick = this.extractKickedTargetFromNotice(combinedVoteText, voteRoomHint);
+          if (matchedKick) {
+            this.markTargetKicked(matchedKick, voteRoomHint, { confirmed: true });
+          }
         } else if (!handledByJson && !this.isVoteEndedText(combinedVoteText)) {
           // Structured protobuf OP_KICK_VOTE_STATUS without literal English text
           const extractedRoom =
@@ -2010,12 +2037,16 @@ export class MigPyEngine {
         this.guardAccount &&
         ((extraText && this.isRoomEnteredNotice(extraText)) ||
           ((opcode === 134 || opcode === 135 || opcode === 136) &&
-            !/\b(leave|left|exit|kick|typing|error|fail)\b/i.test(extraText)))
+            Boolean(extraText) &&
+            !/\b(leave|left|exit|kick|typing|error|fail|pong|ack|heartbeat|mute|unmute|ban|unban|topic|role|status)\b/i.test(
+              extraText
+            ) &&
+            Boolean(this.extractEnteredUsername(extraText))))
       ) {
         this.handleGuardUserEnteredNotice(
           acc,
           acc.activeRoom || this.guardRoomId,
-          extraText || opName,
+          extraText,
           ''
         );
       }
@@ -2198,16 +2229,24 @@ export class MigPyEngine {
       ) ||
       Boolean(this.parseVoteKickAnnouncement(jsonAllStrings, roomId));
 
+    const dataResultLower = typeof data.result === 'string' ? data.result.toLowerCase() : '';
+    const evResultLower = typeof ev.result === 'string' ? ev.result.toLowerCase() : '';
+    const dataReasonLower = typeof data.reason === 'string' ? data.reason.toLowerCase() : '';
     const hasPositiveKickSignal =
-      (eventNameLower === 'room' && (action === 'kicked' || action === 'user_kicked')) ||
-      /(^|\.|_)(kicked|user_kicked|kick_confirmed|kick_success)$/.test(eventNameLower) ||
-      ((action === 'kick' || /(^|\.|_)kick_result$/.test(eventNameLower)) &&
-        (data.success === true ||
-          ev.success === true ||
-          data.kicked === true ||
-          ev.kicked === true ||
-          ['kicked', 'success', 'ok', 'done', 'confirmed', 'completed'].includes(statusLower) ||
-          this.isRoomKickedNotice(jsonAllStrings))) ||
+      (eventNameLower === 'room' &&
+        (action === 'kicked' || action === 'user_kicked' || action === 'member_kicked')) ||
+      /(^|\.|_)(kicked|user_kicked|member_kicked|room_kick|kick_confirmed|kick_success)$/.test(
+        eventNameLower
+      ) ||
+      data.kicked === true ||
+      ev.kicked === true ||
+      statusLower === 'kicked' ||
+      statusLower === 'passed' ||
+      dataResultLower === 'kicked' ||
+      dataResultLower === 'passed' ||
+      evResultLower === 'kicked' ||
+      evResultLower === 'passed' ||
+      /\bkicked\b/.test(dataReasonLower) ||
       (jsonAllStrings ? this.isRoomKickedNotice(jsonAllStrings) : false);
 
     const isKickJsonEvent =
@@ -2267,20 +2306,20 @@ export class MigPyEngine {
         acc.lastErrorCode = errCode;
         acc.lastError = typeof data.message === 'string' ? `${errCode}: ${data.message}` : errCode;
       }
-      const isTargetAbsentErr =
-        (acc.joinedRooms.size > 0 || Boolean(acc.activeRoom)) &&
-        /KICK_TARGET_NOT_IN_ROOM|TARGET_NOT_IN_ROOM/i.test(errCode);
-      if (isTargetAbsentErr && acc !== this.guardAccount) {
+      if (acc !== this.guardAccount) {
         const msgText = typeof data.message === 'string' ? data.message : '';
-        const rawTarget =
+        const explicitTarget =
           (typeof data.target === 'string' && data.target.trim()) ||
           (typeof data.username === 'string' && data.username.trim()) ||
-          this.extractKnownTargetFromText(msgText, roomId) ||
-          (acc.lastKickTarget && acc.lastKickTargetAtMs && Date.now() - acc.lastKickTargetAtMs < 15_000
-            ? acc.lastKickTarget
-            : null);
-        if (rawTarget) {
-          this.markTargetKicked(rawTarget, roomId, { confirmed: false });
+          undefined;
+        const absentTarget = this.extractAbsentTargetFromError(
+          `${errCode} ${msgText}`.trim(),
+          roomId,
+          acc,
+          explicitTarget
+        );
+        if (absentTarget) {
+          this.recordTargetAbsentInRoom(acc, absentTarget, roomId);
         }
       }
       if (acc.pendingJoin && /room|join|channel|capacity|full|ban|rate/i.test(errCode)) {
@@ -2404,6 +2443,7 @@ export class MigPyEngine {
         ? ((rawData as Record<string, unknown>).users as unknown[])
         : [];
 
+    const seenUserLower = new Set<string>();
     const participants: RoomParticipant[] = rawUsers
       .filter((u): u is Record<string, unknown> => Boolean(u && typeof u === 'object'))
       .map((u) => ({
@@ -2413,7 +2453,12 @@ export class MigPyEngine {
         status: typeof u.status === 'string' ? u.status : undefined,
         badge: typeof u.badge === 'string' ? u.badge : undefined,
       }))
-      .filter((p) => p.username.length > 0)
+      .filter((p) => {
+        const lower = p.username.toLowerCase();
+        if (!lower || seenUserLower.has(lower)) return false;
+        seenUserLower.add(lower);
+        return true;
+      })
       .sort((a, b) =>
         a.username.localeCompare(b.username, undefined, {
           numeric: true,
@@ -2438,7 +2483,10 @@ export class MigPyEngine {
       for (const configuredTarget of this.voteKickConfig.targets) {
         const lower = configuredTarget.toLowerCase();
         if (attemptedInRoom.has(lower) && !presentSet.has(lower)) {
-          this.markTargetKicked(configuredTarget, roomId, { confirmed: false });
+          this.markTargetKicked(configuredTarget, roomId, {
+            confirmed: false,
+            allowDuelMark: true,
+          });
         }
       }
     }
@@ -2524,11 +2572,17 @@ export class MigPyEngine {
         a.phase !== 'error'
     );
 
+    this.duelVerifyEpoch += 1;
+    if (this.duelPostRunVerifyTimer) {
+      clearTimeout(this.duelPostRunVerifyTimer);
+      this.duelPostRunVerifyTimer = null;
+    }
     this.rooms.clear();
     this.voteKickConfig.roomId = roomId;
     this.voteKickConfig.targets = [];
     this.kickedTargets.clear();
     this.kickAttemptedByRoom.clear();
+    this.targetAbsentSocketsByRoom.clear();
 
     if (readyTargets.length === 0 && connectingTargets.length === 0) {
       this.emitNow();
@@ -2713,11 +2767,17 @@ export class MigPyEngine {
     }
 
     if (isJoinAll) {
+      this.duelVerifyEpoch += 1;
+      if (this.duelPostRunVerifyTimer) {
+        clearTimeout(this.duelPostRunVerifyTimer);
+        this.duelPostRunVerifyTimer = null;
+      }
       this.rooms.clear();
       this.voteKickConfig.roomId = roomId;
       this.voteKickConfig.targets = [];
       this.kickedTargets.clear();
       this.kickAttemptedByRoom.clear();
+      this.targetAbsentSocketsByRoom.clear();
     }
 
     const joinStaggerMs = isJoinAll && readyTargets.length > 1 ? 75 : 0;
@@ -2856,10 +2916,24 @@ export class MigPyEngine {
     }
   }
 
-  private async fetchRoomUsernamesSilent(roomId: string): Promise<Set<string> | null> {
+  private async fetchRoomUsernamesSilent(
+    roomId: string,
+    extraAuthAcc?: InternalAccount | null
+  ): Promise<Set<string> | null> {
     const cleanRoom = roomId.trim();
     if (!cleanRoom) return null;
-    const tokenAccounts = Array.from(this.accounts.values()).filter((a) => Boolean(a.token));
+    const tokenAccounts: InternalAccount[] = [];
+    if (extraAuthAcc?.token) {
+      tokenAccounts.push(extraAuthAcc);
+    }
+    if (this.guardAccount?.token && this.guardAccount !== extraAuthAcc) {
+      tokenAccounts.push(this.guardAccount);
+    }
+    for (const a of this.accounts.values()) {
+      if (a.token && a !== extraAuthAcc) {
+        tokenAccounts.push(a);
+      }
+    }
     if (tokenAccounts.length === 0) return null;
 
     const url = `${this.config.restBaseUrl}/v1/rooms/${encodeURIComponent(cleanRoom)}/users`;
@@ -3522,7 +3596,11 @@ export class MigPyEngine {
       logPayload: { roomId, target },
     });
     acc.kicksSent += 1;
-    this.scheduleEmit();
+    if (this.voteKickRun.running) {
+      this.scheduleFastEmit(16);
+    } else {
+      this.scheduleEmit();
+    }
   }
 
   public sendSlashCommand(params: {
@@ -3567,10 +3645,53 @@ export class MigPyEngine {
     return clean.length > 0 && this.kickedTargets.has(clean);
   }
 
+  private isAccountInRoom(acc: InternalAccount, roomId?: string): boolean {
+    const cleanRoom = (roomId || '').trim().toLowerCase();
+    if (!cleanRoom) {
+      return acc.joinedRooms.size > 0 || Boolean(acc.activeRoom);
+    }
+    return (
+      acc.activeRoom?.toLowerCase() === cleanRoom ||
+      Array.from(acc.joinedRooms).some((r) => r.toLowerCase() === cleanRoom)
+    );
+  }
+
+  private recordTargetAbsentInRoom(
+    acc: InternalAccount,
+    targetRaw: string,
+    roomId?: string
+  ): boolean {
+    if (acc === this.guardAccount || acc.phase !== 'ready') return false;
+    const cleanTarget = targetRaw.trim();
+    if (!cleanTarget) return false;
+    const targetRoom = (roomId || acc.activeRoom || this.voteKickConfig.roomId).trim();
+    if (!targetRoom) return false;
+
+    const roomKey = targetRoom.toLowerCase();
+    const targetKey = cleanTarget.toLowerCase();
+    const cacheKey = `${roomKey}:${targetKey}`;
+    let set = this.targetAbsentSocketsByRoom.get(cacheKey);
+    if (!set) {
+      set = new Set<string>();
+      this.targetAbsentSocketsByRoom.set(cacheKey, set);
+    }
+    set.add(acc.id);
+
+    const activeCount = this.getActiveKickAccountsForRoom(targetRoom).length;
+    const threshold = activeCount <= 1 ? 1 : 2;
+    if (set.size >= threshold) {
+      return this.markTargetKicked(cleanTarget, targetRoom, {
+        confirmed: false,
+        allowDuelMark: true,
+      });
+    }
+    return false;
+  }
+
   public markTargetKicked(
     usernameRaw: string,
     roomId?: string,
-    opts?: { confirmed?: boolean }
+    opts?: { confirmed?: boolean; allowDuelMark?: boolean }
   ): boolean {
     const clean = usernameRaw.trim();
     if (!clean) return false;
@@ -3584,6 +3705,13 @@ export class MigPyEngine {
     );
 
     const confirmed = opts?.confirmed ?? true;
+    const allowDuelMark = Boolean(opts?.allowDuelMark);
+    // Unconfirmed hints only mark Duel kickedTargets when explicitly verified absent
+    // (multiple sockets reporting target absent or REST LIST USER absence),
+    // and NEVER move unconfirmed targets into Guard filter.
+    if (!confirmed && !allowDuelMark) {
+      return false;
+    }
     const guardTargetMatch = this.guardTargets.find((t) => t.toLowerCase() === lower);
     const guardRoomLower = (
       this.guardAccount?.activeRoom ||
@@ -3602,8 +3730,12 @@ export class MigPyEngine {
       incomingRoomLower === guardRoomLower;
 
     let movedToGuardFilter = false;
+    if (confirmed && roomMatchesGuard) {
+      this.guardForceKickEnteredUsers.delete(lower);
+    }
     if (confirmed && this.guardAccount && roomMatchesGuard && guardTargetMatch) {
       const filterName = guardTargetMatch;
+      this.guardListEpoch += 1;
       this.guardTargets = this.guardTargets.filter((t) => t.toLowerCase() !== lower);
       this.guardRoomUsers = this.guardRoomUsers.filter((u) => u.username.toLowerCase() !== lower);
       if (!this.guardFilters.some((f) => f.toLowerCase() === lower)) {
@@ -3634,38 +3766,107 @@ export class MigPyEngine {
       this.kickedTargets.set(lower, canonical);
     }
     if (roomId) {
-      const attempted = this.kickAttemptedByRoom.get(roomId.trim().toLowerCase());
+      const roomLowerKey = roomId.trim().toLowerCase();
+      const attempted = this.kickAttemptedByRoom.get(roomLowerKey);
       attempted?.delete(lower);
+      this.targetAbsentSocketsByRoom.delete(`${roomLowerKey}:${lower}`);
     }
 
     if (movedToGuardFilter) {
       this.emitNow();
     } else if (isNew) {
-      this.scheduleEmit();
+      this.scheduleFastEmit(16);
     }
     return isNew || movedToGuardFilter;
   }
 
   public clearKickedTargets(username?: string): string[] {
+    this.duelVerifyEpoch += 1;
+    if (this.duelPostRunVerifyTimer) {
+      clearTimeout(this.duelPostRunVerifyTimer);
+      this.duelPostRunVerifyTimer = null;
+    }
     if (typeof username === 'string' && username.trim()) {
       const lower = username.trim().toLowerCase();
       this.kickedTargets.delete(lower);
       for (const set of this.kickAttemptedByRoom.values()) {
         set.delete(lower);
       }
+      for (const key of Array.from(this.targetAbsentSocketsByRoom.keys())) {
+        if (key.endsWith(`:${lower}`)) {
+          this.targetAbsentSocketsByRoom.delete(key);
+        }
+      }
     } else {
       this.kickedTargets.clear();
       this.kickAttemptedByRoom.clear();
+      this.targetAbsentSocketsByRoom.clear();
     }
     this.emitNow();
     return Array.from(this.kickedTargets.values());
   }
 
+  private getUnambiguousLastKickTarget(acc: InternalAccount): string | null {
+    const remainingTargets = this.voteKickConfig.targets.filter((t) => !this.isTargetKicked(t));
+    if (remainingTargets.length === 1) {
+      return remainingTargets[0];
+    }
+    const now = Date.now();
+    if (!acc.lastKickTarget || !acc.lastKickTargetAtMs || now - acc.lastKickTargetAtMs >= 15_000) {
+      return null;
+    }
+    if (acc.lastKickTargetAmbiguousUntilMs && now < acc.lastKickTargetAmbiguousUntilMs) {
+      return null;
+    }
+    return acc.lastKickTarget;
+  }
+
+  private extractAbsentTargetFromError(
+    errText: string,
+    roomId: string,
+    acc: InternalAccount,
+    explicitTarget?: string
+  ): string | null {
+    const clean = this.cleanNoticeText(errText);
+    if (!clean) return null;
+    if (/\b(you are not in|sender not in|kamu tidak berada|anda tidak berada)\b/i.test(clean)) {
+      return null;
+    }
+    const isExplicitTargetAbsentCode =
+      /KICK_TARGET_NOT_IN_ROOM|TARGET_NOT_IN_ROOM|USER_NOT_IN_ROOM|TARGET_NOT_FOUND|USER_NOT_FOUND|MEMBER_NOT_IN_ROOM/i.test(
+        clean
+      );
+    const knownFromText = this.extractKnownTargetFromText(clean, roomId);
+    const isGenericNotInRoomWithKnownTarget =
+      Boolean(knownFromText) &&
+      /\b(NOT_IN_ROOM|NOT_IN_CHANNEL)\b|not in (?:this |the )?(?:room|channel)|tidak berada di/i.test(
+        clean
+      );
+    if (!isExplicitTargetAbsentCode && !isGenericNotInRoomWithKnownTarget) {
+      return null;
+    }
+    const guardLower = this.guardAccount?.username.trim().toLowerCase() ?? '';
+    const explicitClean =
+      explicitTarget && explicitTarget.trim().toLowerCase() !== guardLower
+        ? explicitTarget.trim()
+        : '';
+    return explicitClean || knownFromText || this.getUnambiguousLastKickTarget(acc);
+  }
+
   private recordKickAttempt(acc: InternalAccount, roomId: string, target: string): void {
     const cleanTarget = target.trim();
     if (!cleanTarget) return;
+    const now = Date.now();
+    if (
+      acc.lastKickTarget &&
+      acc.lastKickTarget.toLowerCase() !== cleanTarget.toLowerCase() &&
+      acc.lastKickTargetAtMs &&
+      now - acc.lastKickTargetAtMs < 2500
+    ) {
+      acc.lastKickTargetAmbiguousUntilMs = now + 2500;
+    }
     acc.lastKickTarget = cleanTarget;
-    acc.lastKickTargetAtMs = Date.now();
+    acc.lastKickTargetAtMs = now;
     const roomKey = roomId.trim().toLowerCase();
     if (!roomKey) return;
     let set = this.kickAttemptedByRoom.get(roomKey);
@@ -3806,9 +4007,28 @@ export class MigPyEngine {
       const msgText = this.cleanNoticeText(
         String(data.message ?? data.text ?? jsonEv.message ?? jsonEv.text ?? txt ?? '')
       );
-      const isNotInRoom = /KICK_TARGET_NOT_IN_ROOM|TARGET_NOT_IN_ROOM|USER_NOT_IN_ROOM|NOT_IN_ROOM|NOT_IN_CHANNEL|not in room/i.test(
+      const isSenderNotInRoom = /\b(you are not in|sender not in|kamu tidak berada|anda tidak berada)\b/i.test(
         `${errCode} ${msgText}`
       );
+      const explicitTarget =
+        (typeof data.kickedUser === 'string' && data.kickedUser.trim()) ||
+        (typeof data.victim === 'string' && data.victim.trim()) ||
+        (typeof data.target === 'string' && data.target.trim()) ||
+        (typeof data.username === 'string' && data.username.trim()) ||
+        (typeof data.user === 'string' && data.user.trim()) ||
+        (typeof jsonEv.target === 'string' && jsonEv.target.trim()) ||
+        (typeof jsonEv.username === 'string' && jsonEv.username.trim()) ||
+        '';
+      const absentTarget =
+        !isSenderNotInRoom && acc !== this.guardAccount
+          ? this.extractAbsentTargetFromError(
+              `${errCode} ${msgText}`.trim(),
+              roomId,
+              acc,
+              explicitTarget
+            )
+          : null;
+      const isNotInRoom = Boolean(absentTarget);
       const isRejectedOrVote =
         successFlag === false ||
         kickedFlag === false ||
@@ -3833,42 +4053,43 @@ export class MigPyEngine {
         !errCode &&
         !isNotInRoom &&
         !isRejectedOrVote &&
-        (successFlag === true ||
-          kickedFlag === true ||
-          ['kicked', 'success', 'ok', 'done', 'confirmed', 'completed'].includes(statusLower) ||
+        (kickedFlag === true ||
+          statusLower === 'kicked' ||
+          statusLower === 'passed' ||
           this.isRoomKickedNotice(msgText));
 
       if (!isPositiveConfirmed && !(isNotInRoom && acc !== this.guardAccount)) {
         return;
       }
 
-      const rawTarget =
-        (typeof data.kickedUser === 'string' && data.kickedUser.trim()) ||
-        (typeof data.victim === 'string' && data.victim.trim()) ||
-        (typeof data.target === 'string' && data.target.trim()) ||
-        (typeof data.username === 'string' && data.username.trim()) ||
-        (typeof data.user === 'string' && data.user.trim()) ||
-        (typeof jsonEv.target === 'string' && jsonEv.target.trim()) ||
-        (typeof jsonEv.username === 'string' && jsonEv.username.trim()) ||
-        '';
       const guardLower = this.guardAccount?.username.trim().toLowerCase() ?? '';
-      const cleanRaw = rawTarget && rawTarget.toLowerCase() !== guardLower ? rawTarget : '';
+      const cleanRaw = explicitTarget && explicitTarget.toLowerCase() !== guardLower ? explicitTarget : '';
       const matched =
         cleanRaw ||
         this.extractKickedTargetFromNotice(msgText, roomId) ||
-        (isNotInRoom && acc.lastKickTarget && acc.lastKickTargetAtMs && Date.now() - acc.lastKickTargetAtMs < 15_000
-          ? acc.lastKickTarget
-          : '');
+        absentTarget ||
+        '';
       if (matched) {
-        this.markTargetKicked(matched, roomId, { confirmed: isPositiveConfirmed });
+        if (isPositiveConfirmed) {
+          this.markTargetKicked(matched, roomId, { confirmed: true });
+        } else if (isNotInRoom) {
+          this.recordTargetAbsentInRoom(acc, matched, roomId);
+        }
       }
       return;
     }
 
     const combined = this.cleanNoticeText([txt, ...strFields].join(' '));
-    const isNotInRoom = /KICK_TARGET_NOT_IN_ROOM|TARGET_NOT_IN_ROOM|USER_NOT_IN_ROOM|NOT_IN_ROOM|NOT_IN_CHANNEL|not in room/i.test(
+    const isSenderNotInRoom = /\b(you are not in|sender not in|kamu tidak berada|anda tidak berada)\b/i.test(
       combined
     );
+    const absentFromCombined =
+      !isSenderNotInRoom && acc !== this.guardAccount
+        ? this.extractAbsentTargetFromError(combined, roomId, acc)
+        : null;
+    const isNotInRoom =
+      !isSenderNotInRoom &&
+      (Boolean(absentFromCombined) || /KICK_TARGET_NOT_IN_ROOM|TARGET_NOT_IN_ROOM/i.test(combined));
     const isVoteAnnouncement = Boolean(this.parseVoteKickAnnouncement(combined, roomId));
     const isRejected =
       !isNotInRoom &&
@@ -3881,7 +4102,7 @@ export class MigPyEngine {
     const isConfirmedKick =
       !isNotInRoom &&
       (this.isRoomKickedNotice(combined) ||
-        /\b(kicked|terkick|dikeluarkan|booted|kick_success|kick_confirmed|success|berhasil)\b/i.test(
+        /\b(terkick|dikeluarkan|booted|kick_success|kick_confirmed)\b/i.test(
           combined
         ));
     if (!isConfirmedKick && !(isNotInRoom && acc !== this.guardAccount)) {
@@ -3899,7 +4120,11 @@ export class MigPyEngine {
       }
       const vMatch = this.voteKickConfig.targets.find((t) => t.toLowerCase() === low);
       if (vMatch) {
-        this.markTargetKicked(vMatch, roomId, { confirmed: isConfirmedKick });
+        if (isConfirmedKick) {
+          this.markTargetKicked(vMatch, roomId, { confirmed: true });
+        } else if (isNotInRoom) {
+          this.recordTargetAbsentInRoom(acc, vMatch, roomId);
+        }
         return;
       }
     }
@@ -3907,23 +4132,34 @@ export class MigPyEngine {
     // 2) Second pass: extract kicked target from notice wording / room participants (excluding guardAccount)
     const fromNotice = this.extractKickedTargetFromNotice(combined, roomId);
     if (fromNotice) {
-      this.markTargetKicked(fromNotice, roomId, { confirmed: isConfirmedKick });
+      if (isConfirmedKick) {
+        this.markTargetKicked(fromNotice, roomId, { confirmed: true });
+      } else if (isNotInRoom) {
+        this.recordTargetAbsentInRoom(acc, fromNotice, roomId);
+      }
       return;
     }
 
     for (const s of strFields) {
       const exact = this.findKickedTargetMatch(s, roomId);
-      if (exact && this.markTargetKicked(exact, roomId, { confirmed: isConfirmedKick })) {
-        return;
+      if (exact) {
+        if (isConfirmedKick && this.markTargetKicked(exact, roomId, { confirmed: true })) {
+          return;
+        }
+        if (isNotInRoom && this.recordTargetAbsentInRoom(acc, exact, roomId)) {
+          return;
+        }
       }
     }
-    if (
-      (isConfirmedKick || (isNotInRoom && acc !== this.guardAccount)) &&
-      acc.lastKickTarget &&
-      acc.lastKickTargetAtMs &&
-      Date.now() - acc.lastKickTargetAtMs < 15_000
-    ) {
-      this.markTargetKicked(acc.lastKickTarget, roomId, { confirmed: isConfirmedKick });
+    if (isConfirmedKick || (isNotInRoom && acc !== this.guardAccount)) {
+      const unambiguous = this.getUnambiguousLastKickTarget(acc);
+      if (unambiguous) {
+        if (isConfirmedKick) {
+          this.markTargetKicked(unambiguous, roomId, { confirmed: true });
+        } else if (isNotInRoom) {
+          this.recordTargetAbsentInRoom(acc, unambiguous, roomId);
+        }
+      }
     }
   }
 
@@ -3945,7 +4181,7 @@ export class MigPyEngine {
       this.voteKickConfig.delayMs = Math.max(0, Math.min(10_000, Math.floor(patch.delayMs)));
     }
     if (typeof patch.loopCount === 'number' && Number.isFinite(patch.loopCount)) {
-      this.voteKickConfig.loopCount = Math.max(1, Math.min(500, Math.floor(patch.loopCount)));
+      this.voteKickConfig.loopCount = Math.max(1, Math.min(5000, Math.floor(patch.loopCount)));
     }
     if (patch.targetOrder === 'ascending' || patch.targetOrder === 'descending' || patch.targetOrder === 'random') {
       this.voteKickConfig.targetOrder = patch.targetOrder;
@@ -3961,9 +4197,17 @@ export class MigPyEngine {
       this.voteKickConfig.kickMethod = 'paralel';
     }
     if (Array.isArray(patch.targets)) {
-      this.voteKickConfig.targets = Array.from(
-        new Set(patch.targets.map((t) => String(t).trim()).filter(Boolean))
-      );
+      const seenTargets = new Set<string>();
+      const cleanTargets: string[] = [];
+      for (const rawTarget of patch.targets) {
+        const trimmed = String(rawTarget).trim();
+        const lower = trimmed.toLowerCase();
+        if (!trimmed || seenTargets.has(lower)) continue;
+        seenTargets.add(lower);
+        cleanTargets.push(trimmed);
+        if (cleanTargets.length >= MAX_TARGET_LIST) break;
+      }
+      this.voteKickConfig.targets = cleanTargets;
     }
     if (Array.isArray(patch.whitelist)) {
       this.voteKickConfig.whitelist = Array.from(
@@ -4460,26 +4704,95 @@ export class MigPyEngine {
     });
   }
 
+  private async verifyDuelKickedTargetsViaRest(
+    roomId: string,
+    expectedEpoch: number
+  ): Promise<void> {
+    if (this.destroyed || this.duelRosterVerifyInFlight || expectedEpoch !== this.duelVerifyEpoch) {
+      return;
+    }
+    const cleanRoom = roomId.trim();
+    if (!cleanRoom) return;
+    const roomLower = cleanRoom.toLowerCase();
+    const attemptedSnapshot = new Set(this.kickAttemptedByRoom.get(roomLower) ?? []);
+    if (attemptedSnapshot.size === 0) return;
+
+    const candidateTargets = this.voteKickConfig.targets.filter((t) => {
+      const lower = t.toLowerCase();
+      return attemptedSnapshot.has(lower) && !this.isTargetKicked(t);
+    });
+    if (candidateTargets.length === 0) return;
+
+    this.duelRosterVerifyInFlight = true;
+    this.duelLastRosterVerifyAtMs = Date.now();
+    try {
+      const presentUsers = await this.fetchRoomUsernamesSilent(cleanRoom);
+      if (
+        !presentUsers ||
+        this.destroyed ||
+        expectedEpoch !== this.duelVerifyEpoch
+      ) {
+        return;
+      }
+      for (const target of candidateTargets) {
+        if (!presentUsers.has(target.toLowerCase())) {
+          this.markTargetKicked(target, cleanRoom, {
+            confirmed: false,
+            allowDuelMark: true,
+          });
+        }
+      }
+    } finally {
+      this.duelRosterVerifyInFlight = false;
+    }
+  }
+
+  private scheduleDuelPostRunVerify(roomId: string, expectedEpoch: number): void {
+    if (this.duelPostRunVerifyTimer) {
+      clearTimeout(this.duelPostRunVerifyTimer);
+      this.duelPostRunVerifyTimer = null;
+    }
+    const cleanRoom = roomId.trim();
+    if (!cleanRoom || this.destroyed) return;
+    this.duelPostRunVerifyTimer = setTimeout(() => {
+      this.duelPostRunVerifyTimer = null;
+      if (this.destroyed || expectedEpoch !== this.duelVerifyEpoch) return;
+      void this.verifyDuelKickedTargetsViaRest(cleanRoom, expectedEpoch);
+    }, 350);
+  }
+
+  private getActiveKickAccountsForRoom(roomId: string): InternalAccount[] {
+    const allReady = this.getSortedReadyAccountsForFlood();
+    if (allReady.length === 0) return [];
+    const roomLower = roomId.trim().toLowerCase();
+    const inRoom = allReady.filter(
+      (a) =>
+        a.activeRoom?.toLowerCase() === roomLower ||
+        Array.from(a.joinedRooms).some((r) => r.toLowerCase() === roomLower)
+    );
+    return inRoom.length > 0 ? inRoom : allReady;
+  }
+
   public async runVoteKick(
     override?: Partial<VoteKickConfig>,
     options?: { skipStartDelay?: boolean }
   ): Promise<{ sent: number }> {
-    if (override) this.updateVoteKickConfig(override);
     if (this.voteKickRun.running) throw new Error('Proses KICK ALL masih berjalan.');
+    if (override) this.updateVoteKickConfig(override);
 
     const roomId = this.voteKickConfig.roomId.trim();
     if (!roomId) throw new Error('Nama ROOM wajib diisi.');
 
-    const readyAccounts = this.getSortedReadyAccountsForFlood();
-    if (readyAccounts.length === 0) {
+    const initialAccounts = this.getActiveKickAccountsForRoom(roomId);
+    if (initialAccounts.length === 0) {
       throw new Error('Socket Ready: 0. Login dan pastikan koneksi UDP berhasil.');
     }
 
     const whitelistSet = new Set(this.voteKickConfig.whitelist.map((w) => w.toLowerCase()));
     const selfSet = new Set(Array.from(this.accounts.values()).map((a) => a.username.toLowerCase()));
-    const eligibleTargets = this.voteKickConfig.targets.filter(
-      (t) => !whitelistSet.has(t.toLowerCase()) && !selfSet.has(t.toLowerCase())
-    );
+    const eligibleTargets = this.voteKickConfig.targets
+      .filter((t) => !whitelistSet.has(t.toLowerCase()) && !selfSet.has(t.toLowerCase()))
+      .slice(0, MAX_TARGET_LIST);
     if (eligibleTargets.length === 0) {
       throw new Error('Daftar TARGET kosong (tap user di daftar USER untuk memilih target).');
     }
@@ -4496,6 +4809,7 @@ export class MigPyEngine {
     const startDelayMs = options?.skipStartDelay ? 0 : Math.max(0, this.voteKickConfig.timerKickAllMs);
 
     const myRunId = ++this.voteKickRunId;
+    const myVerifyEpoch = this.duelVerifyEpoch;
     this.cancelVoteKick = false;
     const isDuelCancelled = () =>
       this.cancelVoteKick || this.destroyed || this.voteKickRunId !== myRunId;
@@ -4505,7 +4819,7 @@ export class MigPyEngine {
       sent: 0,
       succeeded: 0,
       failed: 0,
-      currentLoop: 0,
+      currentLoop: startDelayMs > 0 ? 0 : 1,
       totalLoops: loops,
       startedAt: nowIso(),
       lastResult:
@@ -4523,6 +4837,7 @@ export class MigPyEngine {
 
       // LOOP = pengulangan putaran kick
       let allCompletedByKick = false;
+      let abortedNoSockets = false;
       for (let loop = 1; loop <= loops; loop++) {
         if (isDuelCancelled()) break;
         const activeLoopTargets = rawTargets.filter((t) => !this.isTargetKicked(t));
@@ -4530,20 +4845,35 @@ export class MigPyEngine {
           allCompletedByKick = true;
           break;
         }
+        const loopAccounts = this.getActiveKickAccountsForRoom(roomId);
+        if (loopAccounts.length === 0) {
+          abortedNoSockets = true;
+          break;
+        }
         this.voteKickRun.currentLoop = loop;
         this.voteKickRun.lastResult = `Putaran ${loop}/${loops} (${this.voteKickConfig.kickMethod})...`;
-        this.scheduleEmit();
+        this.scheduleFastEmit(loop === 1 ? 0 : 16);
 
         const orderedTargets = orderTargets(activeLoopTargets, this.voteKickConfig.targetOrder);
 
         if (this.voteKickConfig.kickMethod === 'paralel') {
-          const runParallelTarget = async (target: string) => {
-            if (isDuelCancelled() || this.isTargetKicked(target)) return;
-            if (delaySocketMs > 0) {
-              for (let sockIdx = 0; sockIdx < readyAccounts.length; sockIdx++) {
-                if (isDuelCancelled() || this.isTargetKicked(target)) break;
-                const acc = readyAccounts[sockIdx];
-                const stepStartNs = process.hrtime.bigint();
+          const rotatedAccounts = loopAccounts.map(
+            (_, idx) => loopAccounts[(idx + loop - 1) % loopAccounts.length]
+          );
+
+          for (let targetIdx = 0; targetIdx < orderedTargets.length; targetIdx++) {
+            if (isDuelCancelled()) break;
+            const target = orderedTargets[targetIdx];
+            if (this.isTargetKicked(target)) continue;
+            const stopForTarget = () => isDuelCancelled() || this.isTargetKicked(target);
+            let sentAnyForTarget = false;
+
+            if (delaySocketMs === 0) {
+              // Zero socket delay: fire all ready sockets for this target synchronously in 1 tight burst
+              for (const acc of rotatedAccounts) {
+                if (stopForTarget()) break;
+                if (acc.phase !== 'ready' || !acc.udpSocket) continue;
+                sentAnyForTarget = true;
                 try {
                   this.sendKickCommand({ accountId: acc.id, roomId, target, reason: 'KickAll' });
                   this.voteKickRun.sent += 1;
@@ -4551,54 +4881,83 @@ export class MigPyEngine {
                 } catch {
                   this.voteKickRun.failed += 1;
                 }
-                const hasMoreSockets = sockIdx < readyAccounts.length - 1;
-                if (hasMoreSockets && !isDuelCancelled() && !this.isTargetKicked(target)) {
-                  await waitPreciseMs(delaySocketMs, isDuelCancelled, stepStartNs);
-                }
               }
             } else {
-              await Promise.all(
-                readyAccounts.map(async (acc) => {
-                  if (isDuelCancelled() || this.isTargetKicked(target)) return;
-                  try {
-                    this.sendKickCommand({ accountId: acc.id, roomId, target, reason: 'KickAll' });
-                    this.voteKickRun.sent += 1;
-                    this.voteKickRun.succeeded += 1;
-                  } catch {
-                    this.voteKickRun.failed += 1;
-                  }
-                })
-              );
-            }
-          };
-
-          if (delayTargetMs > 0) {
-            const targetTasks: Array<Promise<void>> = [];
-            for (let tIdx = 0; tIdx < orderedTargets.length; tIdx++) {
-              if (isDuelCancelled()) break;
-              const target = orderedTargets[tIdx];
-              const stepStartNs = process.hrtime.bigint();
-              targetTasks.push(runParallelTarget(target));
-              const isLastTargetOverall = loop === loops && tIdx === orderedTargets.length - 1;
-              if (!isLastTargetOverall && !isDuelCancelled()) {
-                await waitPreciseMs(delayTargetMs, isDuelCancelled, stepStartNs);
+              // Synchronized wave anchor: prevent cross-target interleaving and cumulative sleep drift
+              const waveStartNs = process.hrtime.bigint();
+              let sentWaveIdx = 0;
+              for (let sockIdx = 0; sockIdx < rotatedAccounts.length; sockIdx++) {
+                if (stopForTarget()) break;
+                const acc = rotatedAccounts[sockIdx];
+                if (acc.phase !== 'ready' || !acc.udpSocket) continue;
+                if (sentWaveIdx > 0) {
+                  await waitPreciseMs(sentWaveIdx * delaySocketMs, stopForTarget, waveStartNs);
+                  if (stopForTarget()) break;
+                  if (acc.phase !== 'ready' || !acc.udpSocket) continue;
+                }
+                sentWaveIdx += 1;
+                sentAnyForTarget = true;
+                try {
+                  this.sendKickCommand({ accountId: acc.id, roomId, target, reason: 'KickAll' });
+                  this.voteKickRun.sent += 1;
+                  this.voteKickRun.succeeded += 1;
+                } catch {
+                  this.voteKickRun.failed += 1;
+                }
               }
             }
-            await Promise.all(targetTasks);
-          } else {
-            await Promise.all(orderedTargets.map((target) => runParallelTarget(target)));
+
+            if (!sentAnyForTarget && this.getActiveKickAccountsForRoom(roomId).length === 0) {
+              abortedNoSockets = true;
+              break;
+            }
+
+            if (!rawTargets.some((t) => !this.isTargetKicked(t))) {
+              allCompletedByKick = true;
+              break;
+            }
+
+            const remainingAfterTarget = orderedTargets.slice(targetIdx + 1);
+            const isLastActionOverall =
+              loop === loops && !remainingAfterTarget.some((t) => !this.isTargetKicked(t));
+            if (sentAnyForTarget && !isLastActionOverall && !isDuelCancelled()) {
+              const interTargetDelayMs = delayTargetMs > 0 ? delayTargetMs : delaySocketMs;
+              if (interTargetDelayMs > 0) {
+                await waitPreciseMs(
+                  interTargetDelayMs,
+                  () =>
+                    isDuelCancelled() ||
+                    !rawTargets.some((t) => !this.isTargetKicked(t)) ||
+                    (loop === loops && !remainingAfterTarget.some((t) => !this.isTargetKicked(t)))
+                );
+              } else {
+                await new Promise<void>((resolve) => setImmediate(resolve));
+              }
+            }
           }
+          if (allCompletedByKick || abortedNoSockets) break;
         } else {
           for (let targetIdx = 0; targetIdx < orderedTargets.length; targetIdx++) {
             if (isDuelCancelled()) break;
             const target = orderedTargets[targetIdx];
             if (this.isTargetKicked(target)) continue;
+            const stopForTarget = () => isDuelCancelled() || this.isTargetKicked(target);
+            let sentAnyForTarget = false;
+            const targetWaveStartNs = process.hrtime.bigint();
+            let sentWaveIdx = 0;
 
-            for (let sockIdx = 0; sockIdx < readyAccounts.length; sockIdx++) {
-              if (isDuelCancelled() || this.isTargetKicked(target)) break;
-              const acc = readyAccounts[(sockIdx + targetIdx + loop - 1) % readyAccounts.length];
+            for (let sockIdx = 0; sockIdx < loopAccounts.length; sockIdx++) {
+              if (stopForTarget()) break;
+              const acc = loopAccounts[(sockIdx + targetIdx + loop - 1) % loopAccounts.length];
+              if (acc.phase !== 'ready' || !acc.udpSocket) continue;
 
-              const socketActionStartNs = process.hrtime.bigint();
+              if (delaySocketMs > 0 && sentWaveIdx > 0) {
+                await waitPreciseMs(sentWaveIdx * delaySocketMs, stopForTarget, targetWaveStartNs);
+                if (stopForTarget()) break;
+                if (acc.phase !== 'ready' || !acc.udpSocket) continue;
+              }
+              sentWaveIdx += 1;
+              sentAnyForTarget = true;
               try {
                 this.sendKickCommand({ accountId: acc.id, roomId, target, reason: 'KickAll' });
                 this.voteKickRun.sent += 1;
@@ -4606,30 +4965,60 @@ export class MigPyEngine {
               } catch {
                 this.voteKickRun.failed += 1;
               }
+            }
 
-              // DELAY SOCKET (MS) = jeda antar socket yang diatur di UI
-              const isLastSocketInTarget = sockIdx === readyAccounts.length - 1;
-              if (!isLastSocketInTarget && delaySocketMs > 0) {
-                await waitPreciseMs(delaySocketMs, isDuelCancelled, socketActionStartNs);
-              }
+            if (!sentAnyForTarget && this.getActiveKickAccountsForRoom(roomId).length === 0) {
+              abortedNoSockets = true;
+              break;
             }
 
             // DELAY TARGET (MS) = jeda antar target yang diatur di UI
+            const hasMoreTargetsLeft = rawTargets.some((t) => !this.isTargetKicked(t));
+            if (!hasMoreTargetsLeft) {
+              allCompletedByKick = true;
+              break;
+            }
+            const remainingAfterTarget = orderedTargets.slice(targetIdx + 1);
             const isLastActionOverall =
-              loop === loops && targetIdx === orderedTargets.length - 1;
-            if (!isLastActionOverall && delayTargetMs > 0) {
-              await waitPreciseMs(delayTargetMs, isDuelCancelled);
+              loop === loops && !remainingAfterTarget.some((t) => !this.isTargetKicked(t));
+            if (sentAnyForTarget && !isLastActionOverall && !isDuelCancelled()) {
+              const interTargetDelayMs = delayTargetMs > 0 ? delayTargetMs : delaySocketMs;
+              if (interTargetDelayMs > 0) {
+                await waitPreciseMs(
+                  interTargetDelayMs,
+                  () =>
+                    isDuelCancelled() ||
+                    !rawTargets.some((t) => !this.isTargetKicked(t)) ||
+                    (loop === loops && !remainingAfterTarget.some((t) => !this.isTargetKicked(t)))
+                );
+              } else {
+                await new Promise<void>((resolve) => setImmediate(resolve));
+              }
             }
           }
+          if (allCompletedByKick || abortedNoSockets) break;
+        }
+        if (
+          loop < loops &&
+          !isDuelCancelled() &&
+          rawTargets.some((t) => !this.isTargetKicked(t)) &&
+          Date.now() - this.duelLastRosterVerifyAtMs >= 1400
+        ) {
+          void this.verifyDuelKickedTargetsViaRest(roomId, myVerifyEpoch);
         }
       }
 
       if (this.voteKickRunId === myRunId) {
         this.voteKickRun.lastResult = this.cancelVoteKick
           ? `Dihentikan (${this.voteKickRun.sent} kick terkirim, loop ${this.voteKickRun.currentLoop}/${loops}).`
-          : allCompletedByKick
-            ? `Selesai lebih cepat: semua target sudah ditandai KICKED (${this.voteKickRun.sent} kick terkirim).`
-            : `Selesai ${loops} putaran (${this.voteKickRun.sent} kick terkirim).`;
+          : abortedNoSockets
+            ? `Dihentikan: semua socket terputus (${this.voteKickRun.sent} kick terkirim).`
+            : allCompletedByKick
+              ? `Selesai lebih cepat: semua target sudah ditandai KICKED (${this.voteKickRun.sent} kick terkirim).`
+              : `Selesai ${loops} putaran (${this.voteKickRun.sent} kick terkirim).`;
+      }
+      if (rawTargets.some((t) => !this.isTargetKicked(t))) {
+        this.scheduleDuelPostRunVerify(roomId, myVerifyEpoch);
       }
       return { sent: this.voteKickRun.sent };
     } finally {
@@ -5225,7 +5614,7 @@ export class MigPyEngine {
     }
 
     if (this.guardAccount) {
-      this.logoutGuard(true);
+      await this.logoutGuard(true);
     }
 
     const acc = this.createGuardInternalAccount(username, password);
@@ -5304,6 +5693,8 @@ export class MigPyEngine {
     this.guardRosterSeeded = false;
     this.guardRecentEnterKickAtByUser.clear();
     this.guardRecentAutoScanAtByActor.clear();
+    this.guardForceKickEnteredUsers.clear();
+    this.guardDismissedAutoTargets.clear();
   }
 
   private startGuardRoomWatcher(roomId: string): void {
@@ -5367,7 +5758,9 @@ export class MigPyEngine {
     })();
   }
 
-  public logoutGuard(suppressEmit = false): GuardState {
+  public async logoutGuard(suppressEmit = false): Promise<GuardState> {
+    this.guardSessionSeq += 1;
+    this.guardListEpoch += 1;
     this.stopGuardRoomWatcher();
     if (this.guardVerifyTimer) {
       clearTimeout(this.guardVerifyTimer);
@@ -5375,18 +5768,62 @@ export class MigPyEngine {
     }
     this.guardPendingAutoRescan = false;
     this.guardPendingKick = false;
+    this.guardPendingForceKick = false;
+    this.guardForceKickEnteredUsers.clear();
+
     const acc = this.guardAccount;
+    this.guardAccount = null;
+    this.guardRoomUsers = [];
+    this.guardTargets = [];
+    this.guardKnownIdenticalTemplates.clear();
+    this.guardDismissedAutoTargets.clear();
+    this.guardKickAttemptedAtByUser.clear();
+    this.guardRecentEnterKickAtByUser.clear();
+    this.guardRecentAutoScanAtByActor.clear();
+
     if (acc) {
       acc.manualDisconnect = true;
       acc.autoReconnect = false;
-      const roomsToLeave = new Set<string>([
-        ...acc.joinedRooms,
-        ...acc.desiredRooms,
-        ...(acc.activeRoom ? [acc.activeRoom] : []),
-        ...(acc.pendingJoin?.roomId ? [acc.pendingJoin.roomId] : []),
-      ]);
+      acc.joinGeneration += 1;
+
+      const roomsMap = new Map<string, string>();
+      const addLeaveRoom = (rm?: string | null) => {
+        const clean = rm?.trim();
+        if (clean && !roomsMap.has(clean.toLowerCase())) {
+          roomsMap.set(clean.toLowerCase(), clean);
+        }
+      };
+      for (const rm of acc.joinedRooms) addLeaveRoom(rm);
+      for (const rm of acc.desiredRooms) addLeaveRoom(rm);
+      addLeaveRoom(acc.activeRoom);
+      addLeaveRoom(acc.pendingJoin?.roomId);
+      if (acc.phase === 'ready' && this.guardRoomId.trim()) {
+        addLeaveRoom(this.guardRoomId);
+      }
+
+      if (acc.joinDelayTimer) {
+        clearTimeout(acc.joinDelayTimer);
+        acc.joinDelayTimer = null;
+      }
+      if (acc.leaveDelayTimer) {
+        clearTimeout(acc.leaveDelayTimer);
+        acc.leaveDelayTimer = null;
+      }
+      if (acc.pendingJoin) {
+        clearTimeout(acc.pendingJoin.timeoutTimer);
+        acc.pendingJoin.resolve(false);
+        acc.pendingJoin = null;
+      }
+      acc.joinQueue = [];
+
+      const cooldownUntil = Date.now() + 8000;
+      for (const rmLower of roomsMap.keys()) {
+        acc.leftCooldownUntilByRoom.set(rmLower, cooldownUntil);
+      }
+
+      let sentLeave = false;
       if (acc.phase === 'ready' && acc.udpSocket && acc.udpSessionId && acc.sessionKey) {
-        for (const rm of roomsToLeave) {
+        for (const rm of roomsMap.values()) {
           try {
             const leaveBody = encodeRoomRefBody(rm);
             this.sendAuthenticatedFrame({
@@ -5399,11 +5836,55 @@ export class MigPyEngine {
               frameType: 'OP_LEAVE',
               logPayload: { roomId: rm, role: 'guard_logout' },
             });
+            sentLeave = true;
           } catch {
             // ignore
           }
         }
       }
+
+      acc.joinedRooms.clear();
+      acc.desiredRooms.clear();
+      acc.activeRoom = null;
+
+      if (!suppressEmit) {
+        this.emitNow();
+      }
+
+      if (sentLeave && !this.destroyed) {
+        await sleep(100);
+        if (!suppressEmit && !this.destroyed && acc.token && roomsMap.size > 0) {
+          const selfLower = acc.username.trim().toLowerCase();
+          let retried = false;
+          for (const rm of roomsMap.values()) {
+            const presentUsers = await this.fetchRoomUsernamesSilent(rm, acc);
+            if (presentUsers && presentUsers.has(selfLower)) {
+              if (acc.phase === 'ready' && acc.udpSocket && acc.udpSessionId && acc.sessionKey) {
+                try {
+                  const leaveBody = encodeRoomRefBody(rm);
+                  this.sendAuthenticatedFrame({
+                    acc,
+                    opcode: MIGPY_OPCODES.OP_LEAVE,
+                    bodyFieldNumber: 21,
+                    bodyBytes: leaveBody,
+                    reliable: true,
+                    roomId: rm,
+                    frameType: 'OP_LEAVE',
+                    logPayload: { roomId: rm, role: 'guard_logout_retry' },
+                  });
+                  retried = true;
+                } catch {
+                  // ignore
+                }
+              }
+            }
+          }
+          if (retried && !this.destroyed) {
+            await sleep(90);
+          }
+        }
+      }
+
       if (acc.refreshTimer) {
         clearTimeout(acc.refreshTimer);
         acc.refreshTimer = null;
@@ -5414,16 +5895,9 @@ export class MigPyEngine {
       acc.tokenExpiresAtMs = null;
       acc.loginCookies = {};
       acc.loginHeaders = {};
-      acc.joinedRooms.clear();
-      acc.desiredRooms.clear();
-      acc.activeRoom = null;
       acc.phase = 'disconnected';
     }
-    this.guardAccount = null;
-    this.guardRoomUsers = [];
-    this.guardTargets = [];
-    this.guardKnownIdenticalTemplates.clear();
-    this.guardKickAttemptedAtByUser.clear();
+
     if (!suppressEmit) {
       this.emitNow();
     }
@@ -5451,6 +5925,8 @@ export class MigPyEngine {
     this.guardPendingKick = false;
 
     const roomLower = roomId.toLowerCase();
+    this.guardSessionSeq += 1;
+    this.guardListEpoch += 1;
     acc.joinGeneration += 1;
     const gen = acc.joinGeneration;
     acc.leftCooldownUntilByRoom.delete(roomLower);
@@ -5459,11 +5935,13 @@ export class MigPyEngine {
     this.guardRoomUsers = [];
     this.guardTargets = [];
     this.guardKnownIdenticalTemplates.clear();
+    this.guardDismissedAutoTargets.clear();
     this.guardKickAttemptedAtByUser.clear();
     this.guardLastRosterLower.clear();
     this.guardRosterSeeded = false;
     this.guardRecentEnterKickAtByUser.clear();
     this.guardRecentAutoScanAtByActor.clear();
+    this.guardForceKickEnteredUsers.clear();
     this.emitNow();
 
     // Start fast backend LIST USER immediately without waiting for join timeout
@@ -5486,6 +5964,8 @@ export class MigPyEngine {
   }
 
   public leaveGuardRoom(roomIdRaw?: string): GuardState {
+    this.guardSessionSeq += 1;
+    this.guardListEpoch += 1;
     this.stopGuardRoomWatcher();
     if (this.guardVerifyTimer) {
       clearTimeout(this.guardVerifyTimer);
@@ -5551,9 +6031,11 @@ export class MigPyEngine {
     this.guardRoomUsers = [];
     this.guardTargets = [];
     this.guardKnownIdenticalTemplates.clear();
+    this.guardDismissedAutoTargets.clear();
     this.guardKickAttemptedAtByUser.clear();
     this.guardRecentEnterKickAtByUser.clear();
     this.guardRecentAutoScanAtByActor.clear();
+    this.guardForceKickEnteredUsers.clear();
     this.emitNow();
     return this.getGuardSnapshot();
   }
@@ -5568,8 +6050,15 @@ export class MigPyEngine {
     return text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ' ').replace(/\0/g, '').replace(/\s+/g, ' ').trim();
   }
 
+  private normalizeKickNoticeText(text: string): string {
+    return this.cleanNoticeText(text).replace(
+      /\s*[\[(][^\])\n]{1,16}[\])]\s*(?=(?:has\s+been\s+kicked|was\s+kicked|is\s+kicked|kicked|has\s+been\s+booted|was\s+booted|booted|voted\s+off|telah\s+dikick|telah\s+dikeluarkan|terkick)\b)/gi,
+      ' '
+    );
+  }
+
   private isRoomKickedNotice(text: string): boolean {
-    const clean = this.cleanNoticeText(text);
+    const clean = this.normalizeKickNoticeText(text);
     if (!clean) return false;
     if (this.parseVoteKickAnnouncement(clean)) return false;
     if (
@@ -5581,17 +6070,20 @@ export class MigPyEngine {
       return false;
     }
     return (
-      /\b(has\s+been\s+kicked|was\s+kicked|is\s+kicked|kicked\s+from|kicked\s+by|kicked\s+out|has\s+been\s+booted|was\s+booted|telah\s+dikick|telah\s+dikeluarkan|terkick)\b/i.test(
+      /\b(has\s+been\s+kicked|was\s+kicked|is\s+kicked|kicked\s+from|kicked\s+by|kicked\s+out|has\s+been\s+booted|was\s+booted|booted\s+from|booted\s+by|booted\s+out|voted\s+off|telah\s+dikick|telah\s+dikeluarkan|terkick)\b/i.test(
         clean
-      ) || /(?:^|\s)(?!not\b)[a-z0-9_.-]{2,32}\s+kicked\b/i.test(clean)
+      ) ||
+      /(?:^|\s)(?!(?:not|never|be|been|get|getting|already|will|would|could|should|may|might|can|to|if|when|belum|tidak|tak|bukan|gagal|mau|akan|bisa)\b)[a-z0-9_.-]{2,32}\s+kicked\b/i.test(
+        clean
+      )
     );
   }
 
   private extractKickedTargetFromNotice(text: string, roomId?: string): string | null {
-    const clean = this.cleanNoticeText(text);
+    const clean = this.normalizeKickNoticeText(text);
     if (!clean) return null;
     const mTargetFirst = clean.match(
-      /(?:^|\s|\]|\*)([a-z0-9_.-]{2,32})\s+(?:has\s+been\s+kicked|was\s+kicked|is\s+kicked|kicked\s+from|kicked\s+by|kicked\s+out|has\s+been\s+booted|was\s+booted|telah\s+dikick|telah\s+dikeluarkan|terkick)\b/i
+      /(?:^|\s|\]|\*)([a-z0-9_.-]{2,32})\s+(?:has\s+been\s+kicked|was\s+kicked|is\s+kicked|kicked\s+from|kicked\s+by|kicked\s+out|has\s+been\s+booted|was\s+booted|booted\s+from|booted\s+by|booted\s+out|voted\s+off|telah\s+dikick|telah\s+dikeluarkan|terkick)\b/i
     );
     if (mTargetFirst?.[1]) {
       const matched = this.findKickedTargetMatch(mTargetFirst[1], roomId);
@@ -5744,12 +6236,14 @@ export class MigPyEngine {
     this.guardKickAttemptedAtByUser.delete(actorLower);
     this.guardRecentEnterKickAtByUser.delete(actorLower);
     this.guardLastRosterLower.delete(actorLower);
+    this.guardForceKickEnteredUsers.delete(actorLower);
     const prevLen = this.guardRoomUsers.length;
     if (prevLen > 0) {
       this.guardRoomUsers = this.guardRoomUsers.filter(
         (u) => u.username.toLowerCase() !== actorLower
       );
       if (this.guardRoomUsers.length !== prevLen) {
+        this.guardListEpoch += 1;
         this.scheduleFastEmit(20);
       }
     }
@@ -5794,7 +6288,12 @@ export class MigPyEngine {
   }
 
   private scheduleGuardKickVerify(acc: InternalAccount, roomId: string): void {
-    if (this.destroyed || this.guardAccount !== acc || acc.phase !== 'ready' || this.guardTargets.length === 0) {
+    if (
+      this.destroyed ||
+      this.guardAccount !== acc ||
+      acc.phase !== 'ready' ||
+      (this.guardTargets.length === 0 && this.guardForceKickEnteredUsers.size === 0)
+    ) {
       return;
     }
     if (this.guardVerifyTimer) {
@@ -5804,7 +6303,7 @@ export class MigPyEngine {
     this.guardVerifyTimer = setTimeout(() => {
       this.guardVerifyTimer = null;
       if (this.destroyed || this.guardAccount !== acc || acc.phase !== 'ready') return;
-      if (this.guardTargets.length === 0) return;
+      if (this.guardTargets.length === 0 && this.guardForceKickEnteredUsers.size === 0) return;
       void this.fetchGuardRoomUsers(roomId).catch(() => {});
     }, verifyDelayMs);
   }
@@ -5871,39 +6370,45 @@ export class MigPyEngine {
     // 1. ZERO-DELAY KICK-FIRST PATH: dispatch OP_KICK before any logging, snapshot serialization, or REST scan
     if (this.guardAutoKickOnEnter && enteredActor) {
       isFilteredActor = this.guardFilters.some((f) => f.toLowerCase() === actorLower);
-      if (!isFilteredActor) {
-        const lastEnterKickPerf = this.guardRecentEnterKickAtByUser.get(actorLower) ?? -1000;
-        const isMultiSocketDup = nowPerf - lastEnterKickPerf < 20;
+      const lastEnterKickPerf = this.guardRecentEnterKickAtByUser.get(actorLower) ?? -1000;
+      const isMultiSocketDup = nowPerf - lastEnterKickPerf < 20;
 
+      if (!isFilteredActor) {
+        this.guardDismissedAutoTargets.delete(actorLower);
         if (!this.guardTargets.some((t) => t.toLowerCase() === actorLower)) {
           this.guardTargets = [...this.guardTargets, enteredActor];
+          this.guardListEpoch += 1;
         }
-        if (this.guardRoomUsers.some((u) => u.username.toLowerCase() === actorLower)) {
-          this.guardRoomUsers = this.guardRoomUsers.filter(
-            (u) => u.username.toLowerCase() !== actorLower
-          );
-        }
+      } else {
+        // Username in List Filter still performed entered -> track & kick anyway
+        this.guardForceKickEnteredUsers.set(actorLower, enteredActor);
+      }
+      if (this.guardRoomUsers.some((u) => u.username.toLowerCase() === actorLower)) {
+        this.guardRoomUsers = this.guardRoomUsers.filter(
+          (u) => u.username.toLowerCase() !== actorLower
+        );
+        this.guardListEpoch += 1;
+      }
 
-        if (!isMultiSocketDup) {
-          // Clear prior cooldown so fast-roll re-entries never wait 800ms
-          this.guardKickAttemptedAtByUser.delete(actorLower);
-          this.guardLastRosterLower.delete(actorLower);
+      if (!isMultiSocketDup) {
+        // Clear prior cooldown so fast-roll re-entries never wait 800ms
+        this.guardKickAttemptedAtByUser.delete(actorLower);
+        this.guardLastRosterLower.delete(actorLower);
 
-          const kickDelayMs = Math.max(0, Math.min(30_000, Math.floor(this.guardKickDelayMs)));
-          const sinceLastKickPerf = nowPerf - this.guardLastKickSentPerfMs;
+        const kickDelayMs = Math.max(0, Math.min(30_000, Math.floor(this.guardKickDelayMs)));
+        const sinceLastKickPerf = nowPerf - this.guardLastKickSentPerfMs;
 
-          if (kickDelayMs === 0 || sinceLastKickPerf >= kickDelayMs) {
-            this.guardRecentEnterKickAtByUser.set(actorLower, nowPerf);
-            kickedImmediately = this.dispatchGuardKickPacket(guardAcc, guardRoom, enteredActor);
-            if (kickedImmediately) {
-              this.scheduleGuardKickVerify(guardAcc, guardRoom);
-            } else {
-              void this.kickGuardTargets(guardRoom);
-            }
+        if (kickDelayMs === 0 || sinceLastKickPerf >= kickDelayMs) {
+          this.guardRecentEnterKickAtByUser.set(actorLower, nowPerf);
+          kickedImmediately = this.dispatchGuardKickPacket(guardAcc, guardRoom, enteredActor);
+          if (kickedImmediately) {
+            this.scheduleGuardKickVerify(guardAcc, guardRoom);
           } else {
-            this.guardRecentEnterKickAtByUser.set(actorLower, nowPerf);
             void this.kickGuardTargets(guardRoom);
           }
+        } else {
+          this.guardRecentEnterKickAtByUser.set(actorLower, nowPerf);
+          void this.kickGuardTargets(guardRoom);
         }
       }
     }
@@ -6031,7 +6536,11 @@ export class MigPyEngine {
       if (existingTargetSet.has(lower)) {
         continue;
       }
-      if (lower !== guardSelfLower && !filterSet.has(lower)) {
+      if (
+        lower !== guardSelfLower &&
+        !filterSet.has(lower) &&
+        !this.guardDismissedAutoTargets.has(lower)
+      ) {
         const tpl = this.normalizeGuardIdenticalTemplate(u.username);
         const isIdentical =
           Boolean(tpl) &&
@@ -6089,12 +6598,27 @@ export class MigPyEngine {
         this.guardPendingForceKick = false;
         const filterSet = new Set(this.guardFilters.map((f) => f.toLowerCase()));
         const guardSelfLower = acc.username.trim().toLowerCase();
-        const snapshotTargets = [...this.guardTargets];
+        const combinedCandidates: string[] = [];
+        const seenLower = new Set<string>();
+        for (const target of this.guardTargets) {
+          const clean = target.trim();
+          const lower = clean.toLowerCase();
+          if (!lower || lower === guardSelfLower || filterSet.has(lower) || seenLower.has(lower)) {
+            continue;
+          }
+          seenLower.add(lower);
+          combinedCandidates.push(clean);
+        }
+        for (const [lower, enteredName] of this.guardForceKickEnteredUsers.entries()) {
+          if (!lower || lower === guardSelfLower || seenLower.has(lower)) continue;
+          seenLower.add(lower);
+          combinedCandidates.push(enteredName);
+        }
+
         const retryCooldownMs = Math.max(800, Math.min(10_000, Math.floor(this.guardKickDelayMs)));
         const nowMs = Date.now();
-        const dueTargets = snapshotTargets.filter((target) => {
+        const dueTargets = combinedCandidates.filter((target) => {
           const lower = target.trim().toLowerCase();
-          if (!lower || lower === guardSelfLower || filterSet.has(lower)) return false;
           if (forceCurrent) return true;
           const lastAttemptAt = this.guardKickAttemptedAtByUser.get(lower) ?? 0;
           return nowMs - lastAttemptAt >= retryCooldownMs;
@@ -6104,7 +6628,10 @@ export class MigPyEngine {
           if (this.destroyed || this.guardAccount !== acc || acc.phase !== 'ready') break;
           const target = dueTargets[i];
           const lower = target.trim().toLowerCase();
-          if (!this.guardTargets.some((t) => t.toLowerCase() === lower)) continue;
+          const stillActive =
+            this.guardTargets.some((t) => t.toLowerCase() === lower) ||
+            this.guardForceKickEnteredUsers.has(lower);
+          if (!stillActive) continue;
 
           this.dispatchGuardKickPacket(acc, roomId, target);
 
@@ -6149,6 +6676,20 @@ export class MigPyEngine {
       throw new Error('Login Guard terlebih dahulu untuk mengambil list user.');
     }
 
+    const reqSessionSeq = this.guardSessionSeq;
+    const reqWatcherEpoch = this.guardWatcherEpoch;
+    const isManualListRefresh = !opts?.silentError && !opts?.detectNewcomers;
+    if (isManualListRefresh) {
+      this.guardDismissedAutoTargets.clear();
+    }
+    const prevStateKey = JSON.stringify({
+      room: this.guardAccount?.activeRoom ?? null,
+      joined: this.guardAccount ? Array.from(this.guardAccount.joinedRooms) : [],
+      users: this.guardRoomUsers.map((u) => u.username),
+      targets: this.guardTargets,
+      filters: this.guardFilters,
+    });
+
     const url = `${this.config.restBaseUrl}/v1/rooms/${encodeURIComponent(roomId)}/users`;
     let lastError = `Gagal mengambil user room "${roomId}".`;
     this.guardLastFetchRateLimited = false;
@@ -6180,12 +6721,20 @@ export class MigPyEngine {
               : `HTTP ${res.status} saat mengambil user room.`;
           continue;
         }
+        if (
+          this.destroyed ||
+          this.guardSessionSeq !== reqSessionSeq ||
+          (opts?.detectNewcomers && this.guardWatcherEpoch !== reqWatcherEpoch)
+        ) {
+          return this.getGuardSnapshot();
+        }
         const rawData = body.data;
         const rawUsers = Array.isArray(rawData)
           ? rawData
           : rawData && typeof rawData === 'object' && Array.isArray((rawData as Record<string, unknown>).users)
             ? ((rawData as Record<string, unknown>).users as unknown[])
             : [];
+        const seenGuardLower = new Set<string>();
         const participants: RoomParticipant[] = rawUsers
           .filter((u): u is Record<string, unknown> => Boolean(u && typeof u === 'object'))
           .map((u) => ({
@@ -6195,21 +6744,18 @@ export class MigPyEngine {
             status: typeof u.status === 'string' ? u.status : undefined,
             badge: typeof u.badge === 'string' ? u.badge : undefined,
           }))
-          .filter((p) => p.username.length > 0)
+          .filter((p) => {
+            const l = p.username.toLowerCase();
+            if (!l || seenGuardLower.has(l)) return false;
+            seenGuardLower.add(l);
+            return true;
+          })
           .sort((a, b) =>
             a.username.localeCompare(b.username, undefined, {
               numeric: true,
               sensitivity: 'base',
             }) || a.username.localeCompare(b.username)
           );
-
-        const prevStateKey = JSON.stringify({
-          room: this.guardAccount?.activeRoom ?? null,
-          joined: this.guardAccount ? Array.from(this.guardAccount.joinedRooms) : [],
-          users: this.guardRoomUsers.map((u) => u.username),
-          targets: this.guardTargets,
-          filters: this.guardFilters,
-        });
 
         const presentLowerSet = new Set(participants.map((p) => p.username.toLowerCase()));
         if (this.guardAccount) {
@@ -6233,6 +6779,7 @@ export class MigPyEngine {
             for (const newcomer of newcomers) {
               const lowerNew = newcomer.username.toLowerCase();
               this.guardKickAttemptedAtByUser.delete(lowerNew);
+              this.guardDismissedAutoTargets.delete(lowerNew);
               this.addLog({
                 direction: 'recv',
                 accountId: 'guard',
@@ -6246,14 +6793,21 @@ export class MigPyEngine {
                   text: `${newcomer.username} has entered`,
                 },
               });
-              if (
-                this.guardAutoKickOnEnter &&
-                !filterSet.has(lowerNew) &&
-                !targetSet.has(lowerNew)
-              ) {
-                targetSet.add(lowerNew);
-                this.guardTargets = [...this.guardTargets, newcomer.username];
+              if (this.guardAutoKickOnEnter) {
+                if (!filterSet.has(lowerNew) && !targetSet.has(lowerNew)) {
+                  targetSet.add(lowerNew);
+                  this.guardTargets = [...this.guardTargets, newcomer.username];
+                  this.guardListEpoch += 1;
+                } else if (filterSet.has(lowerNew)) {
+                  this.guardForceKickEnteredUsers.set(lowerNew, newcomer.username);
+                }
               }
+            }
+          }
+          for (const lowerForced of Array.from(this.guardForceKickEnteredUsers.keys())) {
+            const lastTryAt = this.guardKickAttemptedAtByUser.get(lowerForced) ?? 0;
+            if (!presentLowerSet.has(lowerForced) && Date.now() - lastTryAt > 600) {
+              this.guardForceKickEnteredUsers.delete(lowerForced);
             }
           }
           this.guardLastRosterLower = new Set(presentLowerSet);
@@ -6279,7 +6833,10 @@ export class MigPyEngine {
           this.scheduleFastEmit(16);
         }
 
-        if (this.guardAccount?.phase === 'ready' && this.guardTargets.length > 0) {
+        if (
+          this.guardAccount?.phase === 'ready' &&
+          (this.guardTargets.length > 0 || this.guardForceKickEnteredUsers.size > 0)
+        ) {
           void this.kickGuardTargets(roomId);
         }
 
@@ -6306,6 +6863,7 @@ export class MigPyEngine {
     filters?: string[];
     autoKickOnEnter?: boolean;
   }): GuardState {
+    this.guardListEpoch += 1;
     const prevTargetSet = new Set(this.guardTargets.map((t) => t.toLowerCase()));
     if (typeof patch.roomId === 'string') {
       this.guardRoomId = patch.roomId.trim();
@@ -6330,18 +6888,29 @@ export class MigPyEngine {
       this.guardFilters = cleanFilters;
       if (cleanFilters.length === 0) {
         this.guardKnownIdenticalTemplates.clear();
+        this.guardForceKickEnteredUsers.clear();
+      } else {
+        const nextFilterSet = new Set(cleanFilters.map((f) => f.toLowerCase()));
+        for (const lowerForced of Array.from(this.guardForceKickEnteredUsers.keys())) {
+          if (!nextFilterSet.has(lowerForced)) {
+            this.guardForceKickEnteredUsers.delete(lowerForced);
+          }
+        }
       }
     }
     if (Array.isArray(patch.targets)) {
       const seen = new Set<string>();
+      const filterSet = new Set(this.guardFilters.map((f) => f.toLowerCase()));
+      const guardSelfLower = this.guardAccount?.username.trim().toLowerCase() ?? '';
       const cleanTargets: string[] = [];
       for (const item of patch.targets) {
         const trimmed = String(item).trim();
         const lower = trimmed.toLowerCase();
-        if (trimmed && !seen.has(lower)) {
-          seen.add(lower);
-          cleanTargets.push(trimmed);
+        if (!trimmed || seen.has(lower) || filterSet.has(lower) || lower === guardSelfLower) {
+          continue;
         }
+        seen.add(lower);
+        cleanTargets.push(trimmed);
       }
       this.guardTargets = cleanTargets;
       const targetSet = new Set(this.guardTargets.map((t) => t.toLowerCase()));
@@ -6351,11 +6920,22 @@ export class MigPyEngine {
       for (const prevTarget of prevTargetSet) {
         if (!targetSet.has(prevTarget)) {
           this.guardKickAttemptedAtByUser.delete(prevTarget);
+          this.guardDismissedAutoTargets.add(prevTarget);
         }
       }
       for (const t of cleanTargets) {
-        if (!prevTargetSet.has(t.toLowerCase())) {
-          this.guardKickAttemptedAtByUser.delete(t.toLowerCase());
+        const tl = t.toLowerCase();
+        this.guardDismissedAutoTargets.delete(tl);
+        if (!prevTargetSet.has(tl)) {
+          this.guardKickAttemptedAtByUser.delete(tl);
+        }
+      }
+      if (cleanTargets.length === 0 && prevTargetSet.size > 0) {
+        this.guardKnownIdenticalTemplates.clear();
+        for (const u of this.guardRoomUsers) {
+          if (this.normalizeGuardIdenticalTemplate(u.username)) {
+            this.guardDismissedAutoTargets.add(u.username.toLowerCase());
+          }
         }
       }
     }
@@ -6392,9 +6972,15 @@ export class MigPyEngine {
       startedAt: null,
       lastResult: null,
     };
+    this.duelVerifyEpoch += 1;
+    if (this.duelPostRunVerifyTimer) {
+      clearTimeout(this.duelPostRunVerifyTimer);
+      this.duelPostRunVerifyTimer = null;
+    }
     this.voteKickConfig.targets = [];
     this.kickedTargets.clear();
     this.kickAttemptedByRoom.clear();
+    this.targetAbsentSocketsByRoom.clear();
     this.clearVoteTimerHandles();
     this.lastDetectedVoteKey = '';
     this.lastDetectedVoteAtMs = 0;
@@ -7185,7 +7771,6 @@ export class MigPyEngine {
 
     this.resetDuelState({ clearAllRooms: true });
     this.abortPendingFloodRuns();
-    this.logoutGuard(true);
 
     let sentLeave = false;
     if (this.accounts.size > 0 && roomsToLeave.size > 0) {
@@ -7241,9 +7826,14 @@ export class MigPyEngine {
     this.destroyed = true;
     this.cancelVoteKick = true;
     this.voteKickRun.running = false;
+    this.duelVerifyEpoch += 1;
+    if (this.duelPostRunVerifyTimer) {
+      clearTimeout(this.duelPostRunVerifyTimer);
+      this.duelPostRunVerifyTimer = null;
+    }
     this.clearVoteTimerHandles();
     this.abortPendingFloodRuns();
-    this.logoutGuard(true);
+    await this.logoutGuard(true);
     if (this.broadcastTimer) {
       clearTimeout(this.broadcastTimer);
       this.broadcastTimer = null;

@@ -295,7 +295,6 @@ export const AnalysModal: React.FC<AnalysModalProps> = memo(({
                   type="text"
                   value={chatMsg}
                   onChange={(e) => setChatMsg(e.target.value)}
-                  placeholder="Kirim pesan atau /kick target..."
                   className={`min-h-[44px] flex-1 rounded-xl border px-3 text-xs outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
                 />
                 <button

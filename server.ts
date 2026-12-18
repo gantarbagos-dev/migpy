@@ -10,8 +10,10 @@ import type { FloodMode, MigPyEndpointConfig, VoteKickConfig } from './src/types
 
 interface ClientSession {
   id: string;
+  clientId: string;
   engine: MigPyEngine;
-  clients: Set<WebSocket>;
+  activeWs: WebSocket | null;
+  cleanCloseTimer: ReturnType<typeof setTimeout> | null;
   unsubscribe: () => void;
   createdAt: number;
   lastActivityAt: number;
@@ -24,11 +26,13 @@ interface AuthenticatedRequest extends express.Request {
 }
 
 const SESSION_TOKEN_RE = /^[a-f0-9]{64}$/;
-const MAX_SESSIONS = 150;
-const DISCONNECTED_SESSION_TTL_MS = 2 * 60 * 1000;
+const CLIENT_ID_RE = /^[a-zA-Z0-9_-]{16,128}$/;
+const MAX_SESSIONS = 200;
+const CLEAN_CLOSE_GRACE_MS = 3_000;
+const DISCONNECTED_SESSION_TTL_MS = 45_000;
 const IDLE_SESSION_TTL_MS = 6 * 60 * 60 * 1000;
 const WS_AUTH_TIMEOUT_MS = 10_000;
-const REAPER_INTERVAL_MS = 30_000;
+const REAPER_INTERVAL_MS = 10_000;
 
 function extractBearerToken(req: express.Request): string | null {
   const auth = req.headers.authorization;
@@ -36,6 +40,22 @@ function extractBearerToken(req: express.Request): string | null {
   if (!auth.startsWith('Bearer ')) return null;
   const token = auth.slice(7).trim();
   return SESSION_TOKEN_RE.test(token) ? token : null;
+}
+
+function extractClientId(req: express.Request): string | null {
+  const headerVal = req.headers['x-client-id'];
+  const raw =
+    typeof headerVal === 'string'
+      ? headerVal.trim()
+      : typeof (req.body as { clientId?: unknown } | undefined)?.clientId === 'string'
+        ? ((req.body as { clientId: string }).clientId).trim()
+        : '';
+  return CLIENT_ID_RE.test(raw) ? raw : null;
+}
+
+function safeTokenEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 }
 
 function getReqEngine(req: AuthenticatedRequest): MigPyEngine {
@@ -65,6 +85,14 @@ async function startServer(): Promise<void> {
     next(err);
   });
 
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.setHeader('Vary', 'Authorization, X-Client-Id');
+    next();
+  });
+
   const sessions = new Map<string, ClientSession>();
   const defaultEnginePreview = new MigPyEngine();
   const defaultEndpointInfo = (() => {
@@ -82,22 +110,27 @@ async function startServer(): Promise<void> {
     if (!session || session.destroyed) return;
     session.destroyed = true;
     sessions.delete(sessionId);
+    if (session.cleanCloseTimer) {
+      clearTimeout(session.cleanCloseTimer);
+      session.cleanCloseTimer = null;
+    }
     session.unsubscribe();
-    for (const client of session.clients) {
+    const ws = session.activeWs;
+    session.activeWs = null;
+    if (ws) {
       try {
-        client.close(4001, 'Session closed');
+        ws.close(4001, 'Session closed');
       } catch {
         // ignore
       }
     }
-    session.clients.clear();
     await session.engine.destroy();
   };
 
   const evictOldestDisconnectedIfNeeded = async (): Promise<boolean> => {
     if (sessions.size < MAX_SESSIONS) return true;
     const disconnected = Array.from(sessions.values())
-      .filter((s) => s.clients.size === 0 && !s.destroyed)
+      .filter((s) => s.activeWs === null && !s.destroyed)
       .sort((a, b) => (a.disconnectedAt ?? a.lastActivityAt) - (b.disconnectedAt ?? b.lastActivityAt));
     for (const candidate of disconnected) {
       await destroySession(candidate.id);
@@ -106,7 +139,7 @@ async function startServer(): Promise<void> {
     return sessions.size < MAX_SESSIONS;
   };
 
-  const createSession = async (): Promise<ClientSession> => {
+  const createSession = async (clientId: string): Promise<ClientSession> => {
     const hasCapacity = await evictOldestDisconnectedIfNeeded();
     if (!hasCapacity) {
       throw new Error('Server sibuk: batas sesi isolasi aktif tercapai.');
@@ -116,8 +149,10 @@ async function startServer(): Promise<void> {
     const now = Date.now();
     const session: ClientSession = {
       id,
+      clientId,
       engine,
-      clients: new Set<WebSocket>(),
+      activeWs: null,
+      cleanCloseTimer: null,
       unsubscribe: () => {},
       createdAt: now,
       lastActivityAt: now,
@@ -125,24 +160,12 @@ async function startServer(): Promise<void> {
       destroyed: false,
     };
     session.unsubscribe = engine.subscribe((snapshot) => {
-      if (session.destroyed || session.clients.size === 0) return;
-      let hasOpenClient = false;
-      for (const client of session.clients) {
-        if (client.readyState === WebSocket.OPEN) {
-          hasOpenClient = true;
-          break;
-        }
-      }
-      if (!hasOpenClient) return;
-      const msg = JSON.stringify({ type: 'snapshot', data: snapshot });
-      for (const client of session.clients) {
-        if (client.readyState === WebSocket.OPEN) {
-          try {
-            client.send(msg);
-          } catch {
-            // ignore send errors
-          }
-        }
+      const client = session.activeWs;
+      if (session.destroyed || !client || client.readyState !== WebSocket.OPEN) return;
+      try {
+        client.send(JSON.stringify({ type: 'snapshot', data: snapshot }));
+      } catch {
+        // ignore send errors
       }
     });
     sessions.set(id, session);
@@ -160,9 +183,18 @@ async function startServer(): Promise<void> {
 
   app.post('/api/session', async (req, res) => {
     try {
+      const clientId = extractClientId(req);
+      if (!clientId) {
+        res.status(400).json({ ok: false, error: 'Identitas isolasi klien tidak valid.' });
+        return;
+      }
       const existingToken = extractBearerToken(req);
       const existing = existingToken ? sessions.get(existingToken) : undefined;
-      if (existing && !existing.destroyed) {
+      if (existing && !existing.destroyed && safeTokenEqual(existing.clientId, clientId)) {
+        if (existing.cleanCloseTimer) {
+          clearTimeout(existing.cleanCloseTimer);
+          existing.cleanCloseTimer = null;
+        }
         existing.lastActivityAt = Date.now();
         res.json({
           ok: true,
@@ -171,7 +203,7 @@ async function startServer(): Promise<void> {
         });
         return;
       }
-      const session = await createSession();
+      const session = await createSession(clientId);
       res.json({
         ok: true,
         sessionToken: session.id,
@@ -188,8 +220,9 @@ async function startServer(): Promise<void> {
     next: express.NextFunction
   ) => {
     const token = extractBearerToken(req);
+    const clientId = extractClientId(req);
     const session = token ? sessions.get(token) : undefined;
-    if (!session || session.destroyed) {
+    if (!session || session.destroyed || !clientId || !safeTokenEqual(session.clientId, clientId)) {
       res.status(401).json({
         ok: false,
         code: 'SESSION_EXPIRED',
@@ -203,6 +236,14 @@ async function startServer(): Promise<void> {
   };
 
   app.use('/api', requireSession);
+
+  app.post('/api/session/close', async (req: AuthenticatedRequest, res) => {
+    const session = req.migSession;
+    if (session) {
+      await destroySession(session.id);
+    }
+    res.json({ ok: true });
+  });
 
   app.get('/api/state', (req: AuthenticatedRequest, res) => {
     const engine = getReqEngine(req);
@@ -509,9 +550,9 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/guard/logout', (req: AuthenticatedRequest, res) => {
+  app.post('/api/guard/logout', async (req: AuthenticatedRequest, res) => {
     const engine = getReqEngine(req);
-    const guard = engine.logoutGuard();
+    const guard = await engine.logoutGuard();
     res.json({ ok: true, guard, snapshot: engine.getSnapshot() });
   });
 
@@ -718,12 +759,31 @@ async function startServer(): Promise<void> {
 
     ws.on('message', (raw) => {
       try {
-        const parsed = JSON.parse(raw.toString()) as { type?: string; token?: string };
+        const parsed = JSON.parse(raw.toString()) as {
+          type?: string;
+          token?: string;
+          clientId?: string;
+        };
 
         if (parsed.type === 'auth') {
+          if (boundSession) {
+            try {
+              ws.close(4002, 'Session rebind forbidden');
+            } catch {
+              // ignore
+            }
+            return;
+          }
+
           const token = typeof parsed.token === 'string' ? parsed.token.trim() : '';
+          const clientId = typeof parsed.clientId === 'string' ? parsed.clientId.trim() : '';
           const session = SESSION_TOKEN_RE.test(token) ? sessions.get(token) : undefined;
-          if (!session || session.destroyed) {
+          if (
+            !session ||
+            session.destroyed ||
+            !CLIENT_ID_RE.test(clientId) ||
+            !safeTokenEqual(session.clientId, clientId)
+          ) {
             clearTimeout(authTimeout);
             if (ws.readyState === WebSocket.OPEN) {
               ws.send(
@@ -739,14 +799,23 @@ async function startServer(): Promise<void> {
           }
 
           clearTimeout(authTimeout);
-          if (boundSession && boundSession !== session) {
-            boundSession.clients.delete(ws);
-            if (boundSession.clients.size === 0 && !boundSession.destroyed) {
-              boundSession.disconnectedAt = Date.now();
+          if (session.cleanCloseTimer) {
+            clearTimeout(session.cleanCloseTimer);
+            session.cleanCloseTimer = null;
+          }
+
+          const prevWs = session.activeWs;
+          if (prevWs && prevWs !== ws) {
+            session.activeWs = null;
+            try {
+              prevWs.close(4003, 'Superseded by new connection');
+            } catch {
+              // ignore
             }
           }
+
           boundSession = session;
-          session.clients.add(ws);
+          session.activeWs = ws;
           session.disconnectedAt = null;
           session.lastActivityAt = Date.now();
 
@@ -756,8 +825,16 @@ async function startServer(): Promise<void> {
           return;
         }
 
+        if (parsed.type === 'close_session') {
+          if (!boundSession || boundSession.destroyed || boundSession.activeWs !== ws) return;
+          const targetId = boundSession.id;
+          boundSession = null;
+          void destroySession(targetId);
+          return;
+        }
+
         if (parsed.type === 'ping') {
-          if (!boundSession || boundSession.destroyed) return;
+          if (!boundSession || boundSession.destroyed || boundSession.activeWs !== ws) return;
           boundSession.lastActivityAt = Date.now();
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
@@ -768,19 +845,30 @@ async function startServer(): Promise<void> {
       }
     });
 
-    const detach = () => {
+    const detach = (code?: number) => {
       clearTimeout(authTimeout);
-      if (boundSession) {
-        boundSession.clients.delete(ws);
-        if (boundSession.clients.size === 0 && !boundSession.destroyed) {
-          boundSession.disconnectedAt = Date.now();
+      const session = boundSession;
+      boundSession = null;
+      if (!session) return;
+      if (session.activeWs === ws) {
+        session.activeWs = null;
+        if (!session.destroyed) {
+          session.disconnectedAt = Date.now();
+          if (code === 1000 && !session.cleanCloseTimer) {
+            session.cleanCloseTimer = setTimeout(() => {
+              session.cleanCloseTimer = null;
+              if (!session.destroyed && session.activeWs === null) {
+                void destroySession(session.id);
+              }
+            }, CLEAN_CLOSE_GRACE_MS);
+            session.cleanCloseTimer.unref();
+          }
         }
-        boundSession = null;
       }
     };
 
-    ws.on('close', detach);
-    ws.on('error', detach);
+    ws.on('close', (code) => detach(code));
+    ws.on('error', () => detach());
   });
 
   const reaperTimer = setInterval(() => {
@@ -801,7 +889,15 @@ async function startServer(): Promise<void> {
     for (const session of sessions.values()) {
       if (session.destroyed) continue;
       if (
-        session.clients.size === 0 &&
+        session.activeWs &&
+        session.activeWs.readyState !== WebSocket.OPEN &&
+        session.activeWs.readyState !== WebSocket.CONNECTING
+      ) {
+        session.activeWs = null;
+        session.disconnectedAt = session.disconnectedAt ?? now;
+      }
+      if (
+        session.activeWs === null &&
         session.disconnectedAt !== null &&
         now - session.disconnectedAt >= DISCONNECTED_SESSION_TTL_MS
       ) {

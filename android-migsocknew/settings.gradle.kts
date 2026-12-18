@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "MIGNEWSGP"
+rootProject.name = "migsockpy"
 include(":app")

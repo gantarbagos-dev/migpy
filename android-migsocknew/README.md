@@ -1,15 +1,15 @@
-# MIGNEWSGP — Proyek Android (VPS & Latar Belakang)
+# migsockpy — Proyek Android (VPS & Latar Belakang)
 
-Aplikasi Android Kotlin **`MIGNEWSGP`** menggunakan logo MigSock sebagai ikon launcher (`id.migsock.mignewsgp`) dan otomatis terhubung ke VPS **`http://13.140.175.236:24002/`** (dengan fallback ke `LocalMigServer` bila server VPS sedang tidak terjangkau):
+Aplikasi Android Kotlin **`migsockpy`** (`id.migsockpy.app`) yang otomatis terhubung ke VPS **`http://13.140.175.236:24002/`** (dengan fallback ke `LocalMigServer` bila server VPS sedang tidak terjangkau):
 - **Koneksi Langsung ke VPS (`13.140.175.236:24002`)**: antarmuka, persetujuan device lock, dan sesi berjalan langsung dari VPS kamu.
 - **Foreground Service (`KeepAliveForegroundService`)**: aktif di latar belakang dengan `PARTIAL_WAKE_LOCK`, `WifiLock`, dan notifikasi persisten agar WebSocket & timer tetap jalan saat layar mati atau diminimalkan.
 
-## Cara Build `MIGNEWSGP.apk`
+## Cara Build `migsockpy.apk`
 
 ### Opsi 1: Otomatis via GitHub Actions
 1. Push repository ini ke GitHub.
-2. Buka tab **Actions** → **Build MIGNEWSGP APK** → **Run workflow**.
-3. Unduh artifact **`MIGNEWSGP-APK`** yang berisi **`MIGNEWSGP.apk`**.
+2. Buka tab **Actions** → **Build migsockpy APK** → **Run workflow**.
+3. Unduh artifact **`migsockpy-APK`** yang berisi **`migsockpy.apk`**.
 
 ### Opsi 2: Lokal / VPS via Gradle / Android Studio
 1. Pastikan aset web sudah disalin ke `android-migsocknew/app/src/main/assets/www/` (`npm run build && cp -r dist/* android-migsocknew/app/src/main/assets/www/`).

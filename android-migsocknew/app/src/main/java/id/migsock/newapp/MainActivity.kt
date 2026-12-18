@@ -229,7 +229,7 @@ class MainActivity : AppCompatActivity() {
                             @Suppress("DEPRECATION")
                             dm?.addCompletedDownload(
                                 safeName,
-                                "MigSock Preset File",
+                                "migsockpy Preset File",
                                 true,
                                 cleanMime,
                                 outFile.absolutePath,
@@ -273,7 +273,7 @@ class MainActivity : AppCompatActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channel = NotificationChannel(
                     channelId,
-                    "Unduhan File MigSock",
+                    "Unduhan File migsockpy",
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
                     description = "Notifikasi saat file preset berhasil didownload"

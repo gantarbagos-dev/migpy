@@ -623,6 +623,33 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.post('/api/guard/ban', (req: AuthenticatedRequest, res) => {
+    try {
+      const engine = getReqEngine(req);
+      const { action, roomId, usernames, delayMs } = (req.body ?? {}) as {
+        action?: 'ban' | 'unban';
+        roomId?: string;
+        usernames?: string[];
+        delayMs?: number;
+      };
+      const guard = engine.startGuardBanBatch({
+        action: action === 'unban' ? 'unban' : 'ban',
+        roomId,
+        usernames: Array.isArray(usernames) ? usernames : [],
+        delayMs,
+      });
+      res.json({ ok: true, guard, snapshot: engine.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/guard/ban/stop', (req: AuthenticatedRequest, res) => {
+    const engine = getReqEngine(req);
+    const guard = engine.stopGuardBanBatch();
+    res.json({ ok: true, guard, snapshot: engine.getSnapshot() });
+  });
+
   app.post('/api/bank/login', async (req: AuthenticatedRequest, res) => {
     try {
       const engine = getReqEngine(req);

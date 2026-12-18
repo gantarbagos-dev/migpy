@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Ban,
   DoorClosed,
   DoorOpen,
   Filter,
@@ -8,6 +9,9 @@ import {
   Plus,
   RefreshCw,
   Shield,
+  ShieldCheck,
+  Square,
+  Sun,
   Target,
   Trash2,
   Users,
@@ -38,13 +42,20 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
   const [passwordInput, setPasswordInput] = useState('');
   const [roomInput, setRoomInput] = useState(guard.roomId || 'goths');
   const [roomFocused, setRoomFocused] = useState(false);
-  const [kickDelayInput, setKickDelayInput] = useState(String(guard.kickDelayMs ?? 50));
+  const [kickDelayInput, setKickDelayInput] = useState(String(guard.kickDelayMs ?? 2));
   const [kickDelayFocused, setKickDelayFocused] = useState(false);
   const [localTargets, setLocalTargets] = useState<string[]>(guard.targets);
   const [localFilters, setLocalFilters] = useState<string[]>(guard.filters);
   const [localAutoKick, setLocalAutoKick] = useState<boolean>(Boolean(guard.autoKickOnEnter));
   const [targetInput, setTargetInput] = useState('');
   const [filterInput, setFilterInput] = useState('');
+  const [genPrefix, setGenPrefix] = useState('');
+  const [genSuffix, setGenSuffix] = useState('');
+  const [genStart, setGenStart] = useState('00');
+  const [genEnd, setGenEnd] = useState('99');
+  const [banDelayInput, setBanDelayInput] = useState('2');
+  const [generatedUsers, setGeneratedUsers] = useState<string[]>([]);
+  const [manualGenInput, setManualGenInput] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
 
   const listMutationSeqRef = useRef(0);
@@ -65,7 +76,7 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
 
   useEffect(() => {
     if (!kickDelayFocused) {
-      setKickDelayInput(String(guard.kickDelayMs ?? 50));
+      setKickDelayInput(String(guard.kickDelayMs ?? 2));
     }
   }, [guard.kickDelayMs, kickDelayFocused]);
 
@@ -328,8 +339,141 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
     });
   };
 
+  const handleGenerateUsers = () => {
+    const startTrim = genStart.trim() || '1';
+    const endTrim = genEnd.trim() || '10';
+    const startNum = Number.parseInt(startTrim, 10);
+    const endNum = Number.parseInt(endTrim, 10);
+    if (!Number.isFinite(startNum) || !Number.isFinite(endNum)) {
+      onNotify('error', 'Angka AWAL dan AKHIR tidak valid.');
+      return;
+    }
+
+    const totalRange = Math.abs(endNum - startNum) + 1;
+    if (totalRange > 1000) {
+      onNotify('error', 'Maksimal 1000 username sekali generate.');
+      return;
+    }
+
+    const padWidth =
+      startTrim.length > 1 && startTrim.startsWith('0')
+        ? startTrim.length
+        : endTrim.length > 1 && endTrim.startsWith('0')
+          ? endTrim.length
+          : 0;
+    const step = startNum <= endNum ? 1 : -1;
+    const prefix = genPrefix.trim();
+    const suffix = genSuffix.trim();
+    const seen = new Set<string>();
+    const generated: string[] = [];
+
+    for (let i = 0; i < totalRange; i++) {
+      const num = startNum + i * step;
+      const sign = num < 0 ? '-' : '';
+      const absStr = String(Math.abs(num));
+      const numStr = sign + (padWidth > 0 ? absStr.padStart(padWidth, '0') : absStr);
+      const uname = `${prefix}${numStr}${suffix}`.trim();
+      const lower = uname.toLowerCase();
+      if (uname && !seen.has(lower)) {
+        seen.add(lower);
+        generated.push(uname);
+      }
+    }
+
+    if (generated.length === 0) {
+      onNotify('error', 'Tidak ada username yang dihasilkan.');
+      return;
+    }
+
+    setGeneratedUsers(generated);
+    onNotify('success', `${generated.length} username berhasil di-generate.`);
+  };
+
+  const handleAddManualGenerated = (e: React.FormEvent) => {
+    e.preventDefault();
+    const items = manualGenInput
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (items.length === 0) return;
+
+    const existing = new Set(generatedUsers.map((u) => u.toLowerCase()));
+    const next = [...generatedUsers];
+    for (const item of items) {
+      const lower = item.toLowerCase();
+      if (!existing.has(lower)) {
+        existing.add(lower);
+        next.push(item);
+      }
+    }
+    setManualGenInput('');
+    setGeneratedUsers(next);
+  };
+
+  const handleRemoveGenerated = (username: string) => {
+    const lower = username.toLowerCase();
+    setGeneratedUsers((prev) => prev.filter((u) => u.toLowerCase() !== lower));
+  };
+
+  const handleRunBanAction = async (action: 'ban' | 'unban') => {
+    if (!isReady) {
+      onNotify('error', 'Guard belum ready.');
+      return;
+    }
+    if (generatedUsers.length === 0) {
+      onNotify('error', 'Generate atau isi daftar username terlebih dahulu.');
+      return;
+    }
+    const targetRoom = (guard.activeRoom || roomInput).trim();
+    if (!targetRoom) {
+      onNotify('error', 'Nama Room wajib diisi.');
+      return;
+    }
+    const parsedDelay = Number(banDelayInput.trim());
+    const delayMs =
+      banDelayInput.trim() !== '' && Number.isFinite(parsedDelay)
+        ? Math.max(0, Math.min(30_000, Math.floor(parsedDelay)))
+        : 2;
+
+    setBusy(action);
+    try {
+      await apiRequest('/api/guard/ban', 'POST', {
+        action,
+        roomId: targetRoom,
+        usernames: generatedUsers,
+        delayMs,
+      });
+      onNotify(
+        'success',
+        `Guard mengirim /${action} untuk ${generatedUsers.length} username di "${targetRoom}".`
+      );
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleStopBanBatch = async () => {
+    setBusy('ban_stop');
+    try {
+      await apiRequest('/api/guard/ban/stop', 'POST');
+      onNotify('success', 'Proses banned/unbanned dihentikan.');
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const isReady = guard.loggedIn && guard.phase === 'ready';
   const isFetchingUsers = busy === 'users' || Boolean(guard.autoListingUsers);
+  const banRun = guard.banRun;
+  const isBanRunning = Boolean(banRun?.running);
+  const banProgressPct =
+    banRun && banRun.totalCount > 0
+      ? Math.min(100, Math.round(((banRun.sentCount + banRun.failedCount) / banRun.totalCount) * 100))
+      : 0;
 
   return (
     <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-start">
@@ -468,7 +612,7 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
                 type="number"
                 min={0}
                 max={30000}
-                step={5}
+                step={1}
                 value={kickDelayInput}
                 onFocus={() => setKickDelayFocused(true)}
                 onChange={(e) => {
@@ -484,7 +628,7 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
                   setKickDelayFocused(false);
                   const parsed = Number(kickDelayInput);
                   if (!Number.isFinite(parsed) || kickDelayInput.trim() === '') {
-                    setKickDelayInput(String(guard.kickDelayMs ?? 50));
+                    setKickDelayInput(String(guard.kickDelayMs ?? 2));
                     return;
                   }
                   const clamped = Math.max(0, Math.min(30_000, Math.floor(parsed)));
@@ -786,6 +930,242 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
               )}
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* Bottom Row Left: Generate Username & Menu Banned / Unbanned */}
+      <section
+        className={`rounded-xl border p-3.5 sm:p-4 space-y-3 lg:col-span-4 ${theme.cardBg} ${theme.cardBorder}`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Ban className="h-4 w-4 text-rose-400" />
+            <h2 className="text-xs sm:text-sm font-bold uppercase tracking-wider">
+              Generate &amp; Banned / Unbanned
+            </h2>
+          </div>
+          {isBanRunning && (
+            <span className="font-mono text-[11px] font-bold uppercase text-amber-400 tabular-nums">
+              {banRun?.sentCount ?? 0}/{banRun?.totalCount ?? 0}
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <label className="block space-y-1">
+            <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+              NAMETROOP AWAL
+            </span>
+            <input
+              type="text"
+              value={genPrefix}
+              onChange={(e) => setGenPrefix(e.target.value)}
+              className={`h-9 w-full rounded-lg border px-2.5 text-xs sm:text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+              NAMETROOP AKHIR
+            </span>
+            <input
+              type="text"
+              value={genSuffix}
+              onChange={(e) => setGenSuffix(e.target.value)}
+              className={`h-9 w-full rounded-lg border px-2.5 text-xs sm:text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+            />
+          </label>
+        </div>
+
+        <div className="grid grid-cols-[1fr_1fr_1.3fr] items-end gap-2">
+          <label className="block space-y-1">
+            <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+              AWAL
+            </span>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={genStart}
+              onChange={(e) => setGenStart(e.target.value)}
+              className={`h-9 w-full rounded-lg border px-2 text-center text-xs sm:text-sm font-mono tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+              AKHIR
+            </span>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={genEnd}
+              onChange={(e) => setGenEnd(e.target.value)}
+              className={`h-9 w-full rounded-lg border px-2 text-center text-xs sm:text-sm font-mono tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+            />
+          </label>
+          <button
+            type="button"
+            onClick={handleGenerateUsers}
+            className={`flex h-9 w-full items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap transition-transform active:scale-[0.99] ${theme.limeBtn}`}
+          >
+            <Sun className="h-3.5 w-3.5 shrink-0" />
+            <span>GENERATE</span>
+          </button>
+        </div>
+
+        <label className="block space-y-1">
+          <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+            Delay Kirim (ms)
+          </span>
+          <input
+            type="number"
+            min={0}
+            max={30000}
+            step={1}
+            value={banDelayInput}
+            onChange={(e) => setBanDelayInput(e.target.value)}
+            className={`h-9 w-full rounded-lg border px-3 text-xs sm:text-sm font-mono tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+          />
+        </label>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            disabled={!isReady || generatedUsers.length === 0 || isBanRunning || busy === 'ban'}
+            onClick={() => void handleRunBanAction('ban')}
+            className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap disabled:opacity-50 ${theme.coralBtn}`}
+          >
+            <Ban className="h-3.5 w-3.5 shrink-0" />
+            <span>BANNED</span>
+          </button>
+          <button
+            type="button"
+            disabled={!isReady || generatedUsers.length === 0 || isBanRunning || busy === 'unban'}
+            onClick={() => void handleRunBanAction('unban')}
+            className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase tracking-wider whitespace-nowrap disabled:opacity-50 ${theme.emeraldBtn}`}
+          >
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+            <span>UNBANNED</span>
+          </button>
+        </div>
+
+        {isBanRunning && (
+          <button
+            type="button"
+            disabled={busy === 'ban_stop'}
+            onClick={() => void handleStopBanBatch()}
+            className={`inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase tracking-wider disabled:opacity-50 ${theme.darkBtn}`}
+          >
+            <Square className="h-3.5 w-3.5 shrink-0" />
+            <span>STOP</span>
+          </button>
+        )}
+
+        <div className={`rounded-lg border px-3 py-2 space-y-1.5 ${theme.inputBg} ${theme.inputBorder}`}>
+          <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+            <span className={`truncate ${theme.textPrimary}`}>
+              {banRun?.statusText || 'Siap.'}
+            </span>
+            {banRun && banRun.totalCount > 0 && (
+              <span className={`shrink-0 tabular-nums ${theme.textMuted}`}>
+                {banProgressPct}%
+              </span>
+            )}
+          </div>
+          {banRun && banRun.totalCount > 0 && (
+            <div className={`h-1.5 w-full overflow-hidden rounded-full ${theme.cardBg}`}>
+              <div
+                className={`h-full rounded-full transition-all duration-150 ${
+                  banRun.action === 'unban' ? 'bg-emerald-400' : 'bg-rose-400'
+                }`}
+                style={{ width: `${banProgressPct}%` }}
+              />
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Bottom Row Right: Generated Username List */}
+      <section
+        className={`rounded-xl border p-3.5 sm:p-4 space-y-2.5 lg:col-span-8 ${theme.cardBg} ${theme.cardBorder}`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Users className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <h3 className="text-xs font-bold uppercase tracking-wider truncate">
+              List Generate ({generatedUsers.length})
+            </h3>
+          </div>
+          {generatedUsers.length > 0 && (
+            <button
+              type="button"
+              disabled={isBanRunning}
+              onClick={() => setGeneratedUsers([])}
+              className={`inline-flex h-7 items-center gap-1 rounded px-2 text-[10px] font-bold uppercase disabled:opacity-50 ${theme.darkBtn}`}
+            >
+              <Trash2 className="h-3 w-3" />
+              <span>Clear</span>
+            </button>
+          )}
+        </div>
+
+        <form onSubmit={handleAddManualGenerated} className="flex items-center gap-1.5">
+          <input
+            type="text"
+            aria-label="Tambah username generate manual"
+            value={manualGenInput}
+            onChange={(e) => setManualGenInput(e.target.value)}
+            className={`h-8 min-w-0 flex-1 rounded-lg border px-2.5 text-xs font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+          />
+          <button
+            type="submit"
+            aria-label="Tambah ke List Generate"
+            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${theme.limeBtn}`}
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        </form>
+
+        <div
+          role="listbox"
+          aria-label="List Generate Username"
+          className={`h-56 overflow-y-auto rounded-lg border p-2 migsock-list-opt ${theme.cardBorder} ${theme.inputBg}`}
+        >
+          {generatedUsers.length === 0 ? (
+            <p className={`px-3 py-10 text-center text-xs ${theme.textMuted}`}>
+              Belum ada username. Isi NAMETROOP AWAL/AKHIR + angka AWAL/AKHIR lalu tekan GENERATE.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 md:grid-cols-3">
+              {generatedUsers.map((name) => {
+                const isActiveTarget =
+                  Boolean(banRun?.running && banRun.currentTarget) &&
+                  banRun?.currentTarget?.toLowerCase() === name.toLowerCase();
+                return (
+                  <button
+                    key={name}
+                    type="button"
+                    role="option"
+                    aria-selected={isActiveTarget}
+                    disabled={isBanRunning}
+                    onClick={() => handleRemoveGenerated(name)}
+                    className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors disabled:opacity-75 ${
+                      isActiveTarget
+                        ? 'border-rose-400/60 bg-rose-500/15'
+                        : `${theme.cardBorder} hover:bg-rose-500/10`
+                    }`}
+                  >
+                    <span
+                      className={`truncate font-mono ${
+                        isActiveTarget ? 'font-bold text-rose-300' : theme.textPrimary
+                      }`}
+                    >
+                      {name}
+                    </span>
+                    <span className={`shrink-0 text-xs ${theme.textMuted}`}>×</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       </section>
     </div>

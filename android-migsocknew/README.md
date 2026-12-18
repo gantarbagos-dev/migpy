@@ -1,7 +1,7 @@
 # MIGNEWSGP — Proyek Android (VPS & Latar Belakang)
 
-Aplikasi Android Kotlin **`MIGNEWSGP`** menggunakan logo MigSock sebagai ikon launcher (`id.migsock.mignewsgp`) dan otomatis terhubung ke VPS **`http://43.128.92.248:3001/`** (dengan fallback ke `LocalMigServer` bila server VPS sedang tidak terjangkau):
-- **Koneksi Langsung ke VPS (`43.128.92.248:3001`)**: antarmuka, persetujuan device lock, dan sesi berjalan langsung dari VPS kamu.
+Aplikasi Android Kotlin **`MIGNEWSGP`** menggunakan logo MigSock sebagai ikon launcher (`id.migsock.mignewsgp`) dan otomatis terhubung ke VPS **`http://13.140.175.236:24002/`** (dengan fallback ke `LocalMigServer` bila server VPS sedang tidak terjangkau):
+- **Koneksi Langsung ke VPS (`13.140.175.236:24002`)**: antarmuka, persetujuan device lock, dan sesi berjalan langsung dari VPS kamu.
 - **Foreground Service (`KeepAliveForegroundService`)**: aktif di latar belakang dengan `PARTIAL_WAKE_LOCK`, `WifiLock`, dan notifikasi persisten agar WebSocket & timer tetap jalan saat layar mati atau diminimalkan.
 
 ## Cara Build `MIGNEWSGP.apk`

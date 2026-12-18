@@ -6,6 +6,7 @@ import type {
   FlatTransferRow,
   FloodMode,
   FloodRunState,
+  GuardBanRunState,
   GuardState,
   MigPyAccountProfile,
   MigPyAccountState,
@@ -490,7 +491,7 @@ export class MigPyEngine {
 
   private guardAccount: InternalAccount | null = null;
   private guardRoomId = 'goths';
-  private guardKickDelayMs = 50;
+  private guardKickDelayMs = 2;
   private guardAutoKickOnEnter = false;
   private guardRoomUsers: RoomParticipant[] = [];
   private guardTargets: string[] = [];
@@ -515,6 +516,18 @@ export class MigPyEngine {
   private guardDismissedAutoTargets = new Set<string>();
   private guardListEpoch = 0;
   private guardSessionSeq = 0;
+  private guardBanRunId = 0;
+  private guardBanCancel = false;
+  private guardBanRun: GuardBanRunState = {
+    running: false,
+    action: null,
+    roomId: '',
+    totalCount: 0,
+    sentCount: 0,
+    failedCount: 0,
+    currentTarget: null,
+    statusText: 'Siap.',
+  };
 
   public subscribe(listener: (snapshot: MigPyEngineSnapshot) => void): () => void {
     this.listeners.add(listener);
@@ -904,6 +917,7 @@ export class MigPyEngine {
     invisible?: boolean;
     slotIndex?: number | null;
     connectUdp?: boolean;
+    suppressEmit?: boolean;
   }): Promise<MigPyAccountState> {
     const acc = this.getOrCreateAccount(params);
     acc.manualDisconnect = false;
@@ -911,7 +925,11 @@ export class MigPyEngine {
     acc.lastError = null;
     acc.lastErrorCode = null;
     acc.phase = 'rest_logging_in';
-    this.emitNow();
+    if (params.suppressEmit) {
+      this.scheduleFastEmit(25);
+    } else {
+      this.emitNow();
+    }
 
     this.addLog({
       direction: 'rest',
@@ -972,12 +990,16 @@ export class MigPyEngine {
       this.scheduleTokenRefresh(acc, res.expiresIn);
 
       if (params.connectUdp !== false) {
-        this.startUdpHandshake(acc, 0);
+        this.startUdpHandshake(acc, 0, Boolean(params.suppressEmit));
       } else {
         acc.phase = 'disconnected';
       }
 
-      this.emitNow();
+      if (params.suppressEmit) {
+        this.scheduleFastEmit(25);
+      } else {
+        this.emitNow();
+      }
       return this.getSnapshot().accounts.find((a) => a.id === acc.id)!;
     } catch (err) {
       const typedErr = err as Error & { code?: string };
@@ -997,7 +1019,11 @@ export class MigPyEngine {
         frameType: `POST /v1/login -> ${acc.lastErrorCode}`,
         payload: { error: acc.lastErrorCode, message: typedErr.message },
       });
-      this.emitNow();
+      if (params.suppressEmit) {
+        this.scheduleFastEmit(25);
+      } else {
+        this.emitNow();
+      }
       throw err;
     }
   }
@@ -1009,25 +1035,47 @@ export class MigPyEngine {
     if (valid.length === 0) {
       throw new Error('Isi minimal 1 username dan password.');
     }
+
+    const seenUsers = new Set<string>();
+    const uniqueSlots: Array<{ slotIndex: number; username: string; password: string; invisible?: boolean }> = [];
+    for (const slot of valid) {
+      const cleanUser = slot.username.trim();
+      const lower = cleanUser.toLowerCase();
+      if (seenUsers.has(lower)) continue;
+      seenUsers.add(lower);
+      uniqueSlots.push({
+        ...slot,
+        username: cleanUser,
+      });
+    }
+
+    const tasks = uniqueSlots.map((slot) =>
+      this.loginAccount({
+        username: slot.username,
+        password: slot.password,
+        invisible: Boolean(slot.invisible),
+        slotIndex: slot.slotIndex,
+        connectUdp: true,
+        suppressEmit: true,
+      })
+    );
+    this.emitNow();
+
+    const results = await Promise.allSettled(tasks);
     let succeeded = 0;
     const failed: Array<{ username: string; error: string }> = [];
-    for (const slot of valid) {
-      try {
-        await this.loginAccount({
-          username: slot.username.trim(),
-          password: slot.password,
-          invisible: Boolean(slot.invisible),
-          slotIndex: slot.slotIndex,
-          connectUdp: true,
-        });
+    results.forEach((res, idx) => {
+      if (res.status === 'fulfilled') {
         succeeded += 1;
-      } catch (err) {
+      } else {
         failed.push({
-          username: slot.username.trim(),
-          error: (err as Error).message,
+          username: uniqueSlots[idx].username,
+          error: res.reason instanceof Error ? res.reason.message : String(res.reason ?? 'Login gagal.'),
         });
       }
-    }
+    });
+
+    this.emitNow();
     return { succeeded, failed };
   }
 
@@ -1161,11 +1209,15 @@ export class MigPyEngine {
    * 3. OP_HELLO_PROOF (2, body field 11)
    * 4. OP_HELLO_OK (130 / 0x82, env field 4 session_id, body field 13 -> field 2 session_key, field 5 user_id)
    */
-  private startUdpHandshake(acc: InternalAccount, retryAttempt: number): void {
+  private startUdpHandshake(acc: InternalAccount, retryAttempt: number, suppressEmit = false): void {
     if (!acc.token) {
       acc.phase = 'error';
       acc.lastError = 'Access token REST tidak tersedia.';
-      this.emitNow();
+      if (suppressEmit) {
+        this.scheduleFastEmit(25);
+      } else {
+        this.emitNow();
+      }
       return;
     }
 
@@ -1176,7 +1228,11 @@ export class MigPyEngine {
     acc.clientNonce = crypto.randomBytes(16);
     acc.lastError = null;
     acc.lastErrorCode = null;
-    this.emitNow();
+    if (suppressEmit) {
+      this.scheduleFastEmit(25);
+    } else {
+      this.emitNow();
+    }
 
     const sock = dgram.createSocket('udp4');
     acc.udpSocket = sock;
@@ -5550,6 +5606,7 @@ export class MigPyEngine {
       filters: [...this.guardFilters],
       autoListingUsers: this.guardAutoScanInFlight,
       autoKickOnEnter: this.guardAutoKickOnEnter,
+      banRun: { ...this.guardBanRun },
     };
   }
 
@@ -5770,6 +5827,18 @@ export class MigPyEngine {
     this.guardPendingKick = false;
     this.guardPendingForceKick = false;
     this.guardForceKickEnteredUsers.clear();
+    this.guardBanCancel = true;
+    this.guardBanRunId += 1;
+    this.guardBanRun = {
+      running: false,
+      action: null,
+      roomId: '',
+      totalCount: 0,
+      sentCount: 0,
+      failedCount: 0,
+      currentTarget: null,
+      statusText: 'Siap.',
+    };
 
     const acc = this.guardAccount;
     this.guardAccount = null;
@@ -5973,6 +6042,16 @@ export class MigPyEngine {
     }
     this.guardPendingAutoRescan = false;
     this.guardPendingKick = false;
+    this.guardBanCancel = true;
+    this.guardBanRunId += 1;
+    if (this.guardBanRun.running) {
+      this.guardBanRun = {
+        ...this.guardBanRun,
+        running: false,
+        currentTarget: null,
+        statusText: `Dihentikan saat Guard leave (${this.guardBanRun.sentCount}/${this.guardBanRun.totalCount} terkirim).`,
+      };
+    }
     const acc = this.guardAccount;
     if (typeof roomIdRaw === 'string' && roomIdRaw.trim()) {
       this.guardRoomId = roomIdRaw.trim();
@@ -6959,6 +7038,174 @@ export class MigPyEngine {
     return this.getGuardSnapshot();
   }
 
+  public startGuardBanBatch(params: {
+    action: 'ban' | 'unban';
+    roomId?: string;
+    usernames: string[];
+    delayMs?: number;
+  }): GuardState {
+    const acc = this.guardAccount;
+    if (!acc || !acc.token) {
+      throw new Error('Login Guard terlebih dahulu.');
+    }
+    if (acc.phase !== 'ready') {
+      throw new Error(`Socket Guard belum ready (status: ${acc.phase}).`);
+    }
+
+    const action: 'ban' | 'unban' = params.action === 'unban' ? 'unban' : 'ban';
+    const roomId = (
+      acc.activeRoom ||
+      Array.from(acc.joinedRooms)[0] ||
+      params.roomId ||
+      this.guardRoomId ||
+      ''
+    ).trim();
+    if (!roomId) {
+      throw new Error('Nama Room wajib diisi.');
+    }
+    this.guardRoomId = roomId;
+
+    const guardSelfLower = acc.username.trim().toLowerCase();
+    const seen = new Set<string>();
+    const cleanUsernames: string[] = [];
+    for (const raw of Array.isArray(params.usernames) ? params.usernames : []) {
+      const clean = String(raw ?? '').trim();
+      const lower = clean.toLowerCase();
+      if (!clean || lower === guardSelfLower || seen.has(lower)) continue;
+      seen.add(lower);
+      cleanUsernames.push(clean);
+    }
+    if (cleanUsernames.length === 0) {
+      throw new Error('Daftar username generate kosong.');
+    }
+
+    const delayMs =
+      typeof params.delayMs === 'number' && Number.isFinite(params.delayMs)
+        ? Math.max(0, Math.min(30_000, Math.floor(params.delayMs)))
+        : 2;
+
+    this.guardBanRunId += 1;
+    const runId = this.guardBanRunId;
+    this.guardBanCancel = false;
+
+    const cmdLabel = `/${action}`;
+    this.guardBanRun = {
+      running: true,
+      action,
+      roomId,
+      totalCount: cleanUsernames.length,
+      sentCount: 0,
+      failedCount: 0,
+      currentTarget: null,
+      statusText: `Menjalankan ${cmdLabel} untuk ${cleanUsernames.length} username di "${roomId}"...`,
+    };
+    this.emitNow();
+
+    void (async () => {
+      try {
+        if (!this.isAccountInRoom(acc, roomId)) {
+          acc.joinGeneration += 1;
+          const gen = acc.joinGeneration;
+          acc.leftCooldownUntilByRoom.delete(roomId.toLowerCase());
+          acc.desiredRooms.add(roomId);
+          await this.sendJoinAttemptWait(acc, roomId, gen, 3500);
+        }
+
+        for (let i = 0; i < cleanUsernames.length; i++) {
+          if (
+            this.destroyed ||
+            this.guardBanCancel ||
+            this.guardBanRunId !== runId ||
+            this.guardAccount !== acc ||
+            acc.phase !== 'ready'
+          ) {
+            break;
+          }
+
+          const target = cleanUsernames[i];
+          const text = `${cmdLabel} ${target}`;
+          this.guardBanRun.currentTarget = target;
+          try {
+            if (!acc.udpSocket || !acc.udpSessionId || !acc.sessionKey) {
+              throw new Error('Socket UDP Guard belum aktif.');
+            }
+            const encoded = encodeSlashCommandProtobuf({
+              roomId,
+              command: action,
+              args: target,
+            });
+            this.sendAuthenticatedFrame({
+              acc,
+              opcode: MIGPY_OPCODES.OP_SLASH_COMMAND,
+              bodyFieldNumber: 20,
+              bodyBytes: encoded,
+              reliable: true,
+              roomId,
+              frameType: cmdLabel,
+              logPayload: { roomId, command: action, args: target, role: 'guard' },
+            });
+            acc.messagesSent += 1;
+            this.guardBanRun.sentCount += 1;
+            this.addRoomEvent({
+              roomId,
+              action: 'message',
+              username: acc.username,
+              text,
+              receivedBy: acc.username,
+            });
+          } catch {
+            this.guardBanRun.failedCount += 1;
+          }
+
+          this.guardBanRun.statusText = `${cmdLabel} ${target} (${this.guardBanRun.sentCount}/${cleanUsernames.length})`;
+          this.scheduleFastEmit(16);
+
+          if (delayMs > 0 && i < cleanUsernames.length - 1) {
+            await waitPreciseMs(
+              delayMs,
+              () =>
+                this.destroyed ||
+                this.guardBanCancel ||
+                this.guardBanRunId !== runId ||
+                this.guardAccount !== acc ||
+                acc.phase !== 'ready'
+            );
+          }
+        }
+      } finally {
+        if (this.guardBanRunId === runId && !this.destroyed) {
+          const stopped = this.guardBanCancel;
+          this.guardBanRun.running = false;
+          this.guardBanRun.currentTarget = null;
+          this.guardBanRun.statusText = stopped
+            ? `${cmdLabel} dihentikan (${this.guardBanRun.sentCount}/${cleanUsernames.length} terkirim).`
+            : `${cmdLabel} selesai: ${this.guardBanRun.sentCount}/${cleanUsernames.length} terkirim${
+                this.guardBanRun.failedCount > 0 ? `, ${this.guardBanRun.failedCount} gagal` : ''
+              }.`;
+          this.emitNow();
+        }
+      }
+    })();
+
+    return this.getGuardSnapshot();
+  }
+
+  public stopGuardBanBatch(): GuardState {
+    this.guardBanCancel = true;
+    this.guardBanRunId += 1;
+    if (this.guardBanRun.running) {
+      const cmdLabel = this.guardBanRun.action ? `/${this.guardBanRun.action}` : 'Proses';
+      this.guardBanRun = {
+        ...this.guardBanRun,
+        running: false,
+        currentTarget: null,
+        statusText: `${cmdLabel} dihentikan (${this.guardBanRun.sentCount}/${this.guardBanRun.totalCount} terkirim).`,
+      };
+      this.emitNow();
+    }
+    return this.getGuardSnapshot();
+  }
+
   private resetDuelState(opts: { clearAllRooms: boolean; roomIdLower?: string }): void {
     this.voteKickRunId += 1;
     this.cancelVoteKick = true;
@@ -7833,6 +8080,8 @@ export class MigPyEngine {
     }
     this.clearVoteTimerHandles();
     this.abortPendingFloodRuns();
+    this.guardBanCancel = true;
+    this.guardBanRunId += 1;
     await this.logoutGuard(true);
     if (this.broadcastTimer) {
       clearTimeout(this.broadcastTimer);

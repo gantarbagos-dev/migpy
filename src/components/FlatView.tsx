@@ -41,7 +41,6 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
   const [pinPassword, setPinPassword] = useState('');
   const [newPin, setNewPin] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
-  const [clearedOnLogout, setClearedOnLogout] = useState(false);
   const bankUserFocusedRef = useRef(false);
   const lastSyncedBankUserRef = useRef(bank.username || '');
 
@@ -57,28 +56,18 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
     }
   }, [bank.loggedIn, bank.username]);
 
-  useEffect(() => {
-    if (bank.loggedIn || flatRun.rows.length > 0) {
-      setClearedOnLogout(false);
-    }
-  }, [bank.loggedIn, flatRun.rows.length]);
-
   const parsedTargetAmount = Math.max(1, Number.parseInt(jumlahFlat, 10) || 3);
 
-  const { accountByUsername, accountBySlot, tokenAccounts } = useMemo(() => {
+  const { accountByUsername, tokenAccounts } = useMemo(() => {
     const byName = new Map<string, MigPyAccountState>();
-    const bySlot = new Map<number, MigPyAccountState>();
     const withToken: MigPyAccountState[] = [];
     for (const acc of accounts) {
       byName.set(acc.username.toLowerCase(), acc);
-      if (acc.slotIndex !== null && !bySlot.has(acc.slotIndex)) {
-        bySlot.set(acc.slotIndex, acc);
-      }
       if (acc.hasToken) {
         withToken.push(acc);
       }
     }
-    return { accountByUsername: byName, accountBySlot: bySlot, tokenAccounts: withToken };
+    return { accountByUsername: byName, tokenAccounts: withToken };
   }, [accounts]);
 
   const resolvedPinTarget =
@@ -87,43 +76,22 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
       : 'bank';
 
   const displayRows = useMemo(() => {
-    if (flatRun.rows.length > 0) {
-      return flatRun.rows.map((r) => {
-        const acc = accountByUsername.get(r.username.toLowerCase());
-        return {
-          slotIndex: r.slotIndex,
-          username: r.username,
-          startBalance: r.startBalance,
-          targetBalance: r.targetBalance,
-          phase: acc?.phase ?? 'disconnected',
-          status: r.status,
-          message: r.message,
-        };
-      });
-    }
-
-    if (clearedOnLogout) {
+    if (flatRun.rows.length === 0) {
       return [];
     }
-
-    const activeSlots = slots.filter((s) => s.username.trim().length > 0);
-    const source = activeSlots.length > 0 ? activeSlots : slots;
-    return source.map((slot) => {
-      const cleanName = slot.username.trim();
-      const acc = cleanName
-        ? accountByUsername.get(cleanName.toLowerCase())
-        : accountBySlot.get(slot.slotIndex);
+    return flatRun.rows.map((r) => {
+      const acc = accountByUsername.get(r.username.toLowerCase());
       return {
-        slotIndex: slot.slotIndex,
-        username: cleanName || acc?.username || `migsock${slot.slotIndex}`,
-        startBalance: acc?.balance ?? 0,
-        targetBalance: parsedTargetAmount,
+        slotIndex: r.slotIndex,
+        username: r.username,
+        startBalance: r.startBalance,
+        targetBalance: r.targetBalance,
         phase: acc?.phase ?? 'disconnected',
-        status: 'idle' as const,
-        message: undefined,
+        status: r.status,
+        message: r.message,
       };
     });
-  }, [flatRun.rows, clearedOnLogout, slots, accountByUsername, accountBySlot, parsedTargetAmount]);
+  }, [flatRun.rows, accountByUsername]);
 
   const progressPct =
     flatRun.totalCount > 0
@@ -141,7 +109,6 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
         username: bankUsername.trim(),
         password: bankPassword,
       });
-      setClearedOnLogout(false);
       onNotify(
         'success',
         `Bank "${res.bank.username}" berhasil login (Saldo: ${res.bank.balance}).`
@@ -157,7 +124,6 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
     setBusy('logout_bank');
     try {
       await apiRequest('/api/bank/logout', 'POST');
-      setClearedOnLogout(true);
       onNotify('success', 'Bank logout: daftar username dan progres flat dihapus.');
     } catch (err) {
       onNotify('error', (err as Error).message);
@@ -183,7 +149,6 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
       return;
     }
 
-    setClearedOnLogout(false);
     setBusy('flat');
     try {
       const res = await apiRequest<{ flatRun: FlatRunState }>('/api/bank/flat', 'POST', {
@@ -206,7 +171,6 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
   };
 
   const handleEvenOut = async () => {
-    setClearedOnLogout(false);
     setBusy('even_out');
     try {
       const res = await apiRequest<{ flatRun: FlatRunState }>('/api/bank/even-out', 'POST', {
@@ -509,7 +473,7 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
                 {displayRows.length === 0 ? (
                   <tr>
                     <td colSpan={4} className={`px-3 py-6 text-center font-sans text-xs ${theme.textMuted}`}>
-                      Daftar username kosong. Login bank atau jalankan FLAT.
+                      Daftar kosong. Jalankan FLAT atau EVEN OUT BALANCE TROOP.
                     </td>
                   </tr>
                 ) : (

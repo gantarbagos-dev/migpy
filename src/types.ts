@@ -193,6 +193,17 @@ export interface VoteTimerState {
   lastEventText: string | null;
 }
 
+export interface GuardBanRunState {
+  running: boolean;
+  action: 'ban' | 'unban' | null;
+  roomId: string;
+  totalCount: number;
+  sentCount: number;
+  failedCount: number;
+  currentTarget: string | null;
+  statusText: string;
+}
+
 export interface GuardState {
   loggedIn: boolean;
   username: string;
@@ -208,6 +219,7 @@ export interface GuardState {
   filters: string[];
   autoListingUsers?: boolean;
   autoKickOnEnter: boolean;
+  banRun?: GuardBanRunState;
 }
 
 export interface MigPyEngineSnapshot {

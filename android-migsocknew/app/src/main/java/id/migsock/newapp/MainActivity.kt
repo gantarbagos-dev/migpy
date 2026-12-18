@@ -369,7 +369,7 @@ class MainActivity : AppCompatActivity() {
                     if (scheme == "http" && (host == VPS_HOST || host == "localhost" || host == "127.0.0.1")) {
                         return false
                     }
-                    if (scheme == "https" && (host.endsWith(".run.app") || host.endsWith(".mig33.id"))) {
+                    if (scheme == "https" && (host == VPS_HOST || host.endsWith(".run.app") || host.endsWith(".mig33.id"))) {
                         return false
                     }
                     return true
@@ -438,7 +438,7 @@ class MainActivity : AppCompatActivity() {
             val useEmbedded = !vpsAlive && !externalAlive
             val targetUrl = when {
                 vpsAlive -> {
-                    activeLocalPort = 3001
+                    activeLocalPort = VPS_PORT
                     VPS_SERVER_URL
                 }
                 externalAlive -> {
@@ -468,7 +468,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun isVpsServerAlive(): Boolean {
-        return try {
+        val healthOk = try {
             val conn = (URL(VPS_HEALTH_URL).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 3000
                 readTimeout = 3000
@@ -482,9 +482,22 @@ class MainActivity : AppCompatActivity() {
                 ""
             }
             conn.disconnect()
-            if (body.isBlank()) return false
-            val json = JSONObject(body)
-            json.optBoolean("ok", false)
+            body.isNotBlank() && JSONObject(body).optBoolean("ok", false)
+        } catch (_: Throwable) {
+            false
+        }
+        if (healthOk) return true
+
+        return try {
+            val conn = (URL(VPS_SERVER_URL).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000
+                readTimeout = 3000
+                instanceFollowRedirects = false
+                requestMethod = "GET"
+            }
+            val code = conn.responseCode
+            conn.disconnect()
+            code in 200..399
         } catch (_: Throwable) {
             false
         }
@@ -621,8 +634,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val VPS_HOST = "43.128.92.248"
-        private const val VPS_SERVER_URL = "http://43.128.92.248:3001/"
-        private const val VPS_HEALTH_URL = "http://43.128.92.248:3001/api/health"
+        private const val VPS_HOST = "13.140.175.236"
+        private const val VPS_PORT = 24002
+        private const val VPS_SERVER_URL = "http://13.140.175.236:24002/"
+        private const val VPS_HEALTH_URL = "http://13.140.175.236:24002/api/health"
     }
 }

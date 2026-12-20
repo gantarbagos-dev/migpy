@@ -106,6 +106,7 @@ interface InternalAccount {
   lastKickTarget?: string;
   lastKickTargetAtMs?: number;
   lastKickTargetAmbiguousUntilMs?: number;
+  lastAutoRejoinAtMs?: number;
   connectedAt: string | null;
 }
 
@@ -1201,6 +1202,32 @@ export class MigPyEngine {
     }
     acc.udpSessionId = null;
     acc.sessionKey = null;
+    acc.joinedRooms.clear();
+    acc.activeRoom = null;
+  }
+
+  private handleSenderNotInRoomDesync(acc: InternalAccount, roomIdRaw: string): void {
+    if (acc === this.guardAccount || acc.phase !== 'ready' || this.destroyed) return;
+    const targetRoom = roomIdRaw.trim();
+    if (!targetRoom || targetRoom.toLowerCase() === 'unknown' || targetRoom.toLowerCase() === 'system') {
+      return;
+    }
+    const desiredMatch = Array.from(acc.desiredRooms).find((r) => this.roomsLooselyMatch(r, targetRoom));
+    if (!desiredMatch) return;
+    for (const r of Array.from(acc.joinedRooms)) {
+      if (this.roomsLooselyMatch(r, targetRoom)) {
+        acc.joinedRooms.delete(r);
+      }
+    }
+    if (acc.activeRoom && this.roomsLooselyMatch(acc.activeRoom, targetRoom)) {
+      acc.activeRoom = Array.from(acc.joinedRooms)[0] ?? null;
+    }
+    const nowMs = Date.now();
+    if (acc.pendingJoin || (acc.lastAutoRejoinAtMs && nowMs - acc.lastAutoRejoinAtMs < 3_000)) {
+      return;
+    }
+    acc.lastAutoRejoinAtMs = nowMs;
+    this.enqueueJoinRoom(acc, desiredMatch);
   }
 
   public reconnectAccountUdp(accountId: string): void {
@@ -1493,7 +1520,7 @@ export class MigPyEngine {
       }
       if (acc.desiredRooms.size > 0) {
         for (const roomId of acc.desiredRooms) {
-          if (!acc.joinedRooms.has(roomId)) {
+          if (!this.findMatchingJoinedRoom(acc, roomId)) {
             this.enqueueJoinRoom(acc, roomId);
           }
         }
@@ -1581,6 +1608,9 @@ export class MigPyEngine {
           /\b(you are not in|sender not in|kamu tidak berada|anda tidak berada)\b/i.test(msg);
         if (acc !== this.guardAccount) {
           const targetRoom = acc.activeRoom || this.voteKickConfig.roomId;
+          if (isSenderNotInRoom) {
+            this.handleSenderNotInRoomDesync(acc, targetRoom);
+          }
           const absentTarget = isSenderNotInRoom
             ? null
             : this.extractAbsentTargetFromError(msg, targetRoom, acc);
@@ -1966,6 +1996,9 @@ export class MigPyEngine {
               `${errName} ${combinedAppText}`
             );
           const targetRoom = acc.activeRoom || this.voteKickConfig.roomId;
+          if (isSenderNotInRoom) {
+            this.handleSenderNotInRoomDesync(acc, targetRoom);
+          }
           const absentTarget = isSenderNotInRoom
             ? null
             : this.extractAbsentTargetFromError(
@@ -2015,6 +2048,9 @@ export class MigPyEngine {
           if (matched) {
             this.markTargetKicked(matched, acc.activeRoom || undefined, { confirmed: true });
           }
+          this.releaseVoteTimerIfEnded(appRoomHint);
+        } else if (!parsedVote && this.isVoteEndedText(combinedAppText)) {
+          this.releaseVoteTimerIfEnded(appRoomHint);
         }
       }
       return;
@@ -2213,10 +2249,11 @@ export class MigPyEngine {
     const jsonAllStrings = this.cleanNoticeText(
       [evMsgText, ...this.collectJsonStrings(ev)].filter(Boolean).join(' ')
     );
+    const isEndedVoteStatus =
+      ['ended', 'passed', 'failed', 'cancelled', 'canceled', 'expired', 'kicked'].includes(statusLower) ||
+      ['ended', 'passed', 'failed', 'cancelled', 'canceled', 'expired', 'kicked'].includes(action);
     const parsedFromMsg =
-      !errCode &&
-      !['ended', 'passed', 'failed', 'cancelled', 'expired', 'kicked'].includes(statusLower) &&
-      !['ended', 'passed', 'failed', 'cancelled', 'expired', 'kicked'].includes(action)
+      !errCode && !isEndedVoteStatus
         ? this.parseVoteKickAnnouncement(evMsgText, roomId) ||
           this.parseVoteKickAnnouncement(jsonAllStrings, roomId)
         : null;
@@ -2364,6 +2401,14 @@ export class MigPyEngine {
         text: evMsgText || `${matched || 'User'} telah dikick dari room ${roomId}.`,
         receivedBy: acc.username,
       });
+      this.releaseVoteTimerIfEnded(roomId);
+    } else if (
+      !errCode &&
+      !parsedFromMsg &&
+      ((isEndedVoteStatus && (/vote|kick/i.test(eventName) || /vote|kick/i.test(action))) ||
+        this.isVoteEndedText(evMsgText || jsonAllStrings))
+    ) {
+      this.releaseVoteTimerIfEnded(roomId);
     }
 
     this.addLog({
@@ -2401,6 +2446,9 @@ export class MigPyEngine {
           (typeof data.target === 'string' && data.target.trim()) ||
           (typeof data.username === 'string' && data.username.trim()) ||
           undefined;
+        if (isSenderNotInRoom) {
+          this.handleSenderNotInRoomDesync(acc, roomId);
+        }
         const absentTarget = isSenderNotInRoom
           ? null
           : this.extractAbsentTargetFromError(
@@ -2770,10 +2818,10 @@ export class MigPyEngine {
             this.rooms.set(serverRoomId, details);
 
             const presentSet = new Set(participants.map((p) => p.username.toLowerCase()));
-            for (const configuredTarget of this.voteKickConfig.targets) {
-              const lower = configuredTarget.toLowerCase();
-              if (presentSet.has(lower) && this.kickedTargets.has(lower)) {
-                this.clearKickedForReenteredUser(configuredTarget, serverRoomId);
+            for (const participant of participants) {
+              const lower = participant.username.toLowerCase();
+              if (this.kickedTargets.has(lower)) {
+                this.clearKickedForReenteredUser(participant.username, serverRoomId);
               }
             }
 
@@ -4191,6 +4239,15 @@ export class MigPyEngine {
       this.kickAttemptedByRoom.clear();
       this.targetAbsentSocketsByRoom.clear();
     }
+    if (
+      this.voteTimer.running &&
+      this.voteTimer.triggeredKickAll &&
+      !this.voteKickRun.running &&
+      this.voteKickRun.lastResult?.startsWith('Auto KickAll gagal:')
+    ) {
+      this.voteTimer.triggeredKickAll = false;
+      this.scheduleVoteTimerChecks();
+    }
     this.emitNow();
     return Array.from(this.kickedTargets.values());
   }
@@ -4644,6 +4701,15 @@ export class MigPyEngine {
       );
     }
     if (this.voteTimer.running) {
+      if (
+        Array.isArray(patch.targets) &&
+        this.voteKickConfig.targets.length > 0 &&
+        this.voteTimer.triggeredKickAll &&
+        !this.voteKickRun.running &&
+        this.voteKickRun.lastResult?.startsWith('Auto KickAll gagal:')
+      ) {
+        this.voteTimer.triggeredKickAll = false;
+      }
       this.scheduleVoteTimerChecks();
     }
     this.scheduleEmit();
@@ -4678,8 +4744,41 @@ export class MigPyEngine {
     }
   }
 
-  private triggerAutoKickAllFromVoteTimer(remainingMs: number, thresholdMs: number): void {
+  private triggerAutoKickAllFromVoteTimer(
+    remainingMs: number,
+    thresholdMs: number,
+    retryCount = 0
+  ): void {
     if (this.destroyed || this.voteTimer.triggeredKickAll) return;
+    if (this.voteKickRun.running) {
+      if (this.voteTimer.running || retryCount < 40) {
+        if (this.voteTimerTriggerTimer) {
+          clearTimeout(this.voteTimerTriggerTimer);
+          this.voteTimerTriggerTimer = null;
+        }
+        const myEpoch = this.voteTimerEpoch;
+        this.voteTimerTriggerTimer = setTimeout(() => {
+          this.voteTimerTriggerTimer = null;
+          if (this.destroyed || this.voteTimerEpoch !== myEpoch || this.voteTimer.triggeredKickAll) {
+            return;
+          }
+          const remNow =
+            this.voteTimer.running && this.voteTimerDeadlinePerfMs !== null
+              ? Math.max(0, Math.round(this.voteTimerDeadlinePerfMs - getPerfNow()))
+              : 0;
+          this.triggerAutoKickAllFromVoteTimer(
+            remNow,
+            Math.max(0, this.voteKickConfig.timerKickAllMs),
+            this.voteTimer.running ? 0 : retryCount + 1
+          );
+        }, 50);
+        return;
+      }
+      this.voteTimer.triggeredKickAll = true;
+      this.voteKickRun.lastResult = 'Auto KickAll dilewati: proses KICK ALL sebelumnya masih berjalan.';
+      this.scheduleFastEmit(16);
+      return;
+    }
     this.voteTimer.triggeredKickAll = true;
     this.voteTimer.remainingMs = remainingMs;
     this.voteTimer.updatedAtServerMs = Date.now();
@@ -4696,12 +4795,10 @@ export class MigPyEngine {
         source: this.voteTimer.source,
       },
     });
-    if (!this.voteKickRun.running) {
-      void this.runVoteKick(undefined, { skipStartDelay: true }).catch((err) => {
-        this.voteKickRun.lastResult = `Auto KickAll gagal: ${(err as Error).message}`;
-        this.scheduleFastEmit(16);
-      });
-    }
+    void this.runVoteKick(undefined, { skipStartDelay: true }).catch((err) => {
+      this.voteKickRun.lastResult = `Auto KickAll gagal: ${(err as Error).message}`;
+      this.scheduleFastEmit(16);
+    });
     this.scheduleFastEmit(16);
   }
 
@@ -5086,9 +5183,6 @@ export class MigPyEngine {
   }): void {
     if (this.destroyed) return;
     if (this.voteTimer.running) {
-      if (!this.voteTimer.triggeredKickAll) {
-        return;
-      }
       const remainingNowMs =
         this.voteTimerDeadlinePerfMs !== null
           ? Math.max(0, this.voteTimerDeadlinePerfMs - getPerfNow())
@@ -5127,7 +5221,11 @@ export class MigPyEngine {
     const targetLower = (params.target || '').toLowerCase();
 
     const dedupKey = `${effectiveRoom}|${targetLower}|${params.baseDurationMs}`;
-    if (this.lastDetectedVoteKey === dedupKey && nowMs - this.lastDetectedVoteAtMs < 15_000) {
+    if (
+      this.voteTimer.running &&
+      this.lastDetectedVoteKey === dedupKey &&
+      nowMs - this.lastDetectedVoteAtMs < 15_000
+    ) {
       return;
     }
     this.lastDetectedVoteKey = dedupKey;
@@ -5290,7 +5388,6 @@ export class MigPyEngine {
             this.clearKickedForReenteredUser(t, cachedRoom.roomId);
           }
         }
-        break;
       }
     }
     const rawTargets = eligibleTargets.filter((t) => !this.isTargetKicked(t));

@@ -36,6 +36,7 @@ jobs:
           cp -r dist/* android-migsocknew/app/src/main/assets/www/
           rm -f android-migsocknew/app/src/main/assets/www/MIGSOCKNEW.apk \
                 android-migsocknew/app/src/main/assets/www/MIGSOCKNEW-android-project.zip \
+                android-migsocknew/app/src/main/assets/www/migsockpy-vps.zip \
                 android-migsocknew/app/src/main/assets/www/assets/aistudio/Screenshot_*.jpg
 
       - name: Set up JDK 17

@@ -29,9 +29,18 @@ import type {
   VoteTimerState,
 } from '../types';
 import type { UiThemeTokens } from '../lib/themes';
-import { apiRequest } from '../lib/api';
+import { apiRequest, getSyncedServerNowMs } from '../lib/api';
 import { exportPresetFile } from '../lib/presetFiles';
 import { detectIdenticalTargetGroup } from '../lib/targetDetector';
+
+const USER_RENDER_BATCH = 100;
+const USERNAME_COLLATOR = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+});
+function compareUsernames(a: string, b: string): number {
+  return USERNAME_COLLATOR.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
+}
 
 interface DuelViewProps {
   theme: UiThemeTokens;
@@ -219,8 +228,6 @@ const ServerCountdownRow: React.FC<ServerCountdownRowProps> = memo(
     onResetTimer,
   }) => {
     const inputRef = useRef<HTMLInputElement | null>(null);
-    const latestServerTimeMsRef = useRef<number>(serverTimeMs);
-    latestServerTimeMsRef.current = serverTimeMs;
     const latestVoteTimerRef = useRef<VoteTimerState>(voteTimer);
     latestVoteTimerRef.current = voteTimer;
 
@@ -234,19 +241,19 @@ const ServerCountdownRow: React.FC<ServerCountdownRowProps> = memo(
         return;
       }
 
-      // Anchor once per server runSeq using monotonic performance.now() so WS/network jitter never affects the countdown
-      const initialSpanMs =
-        vt.serverDeadlineMs !== null
-          ? Math.max(0, vt.serverDeadlineMs - latestServerTimeMsRef.current)
-          : Math.max(0, vt.remainingMs);
-      const localDeadlinePerf = performance.now() + initialSpanMs;
+      const fallbackDeadlinePerf =
+        vt.serverDeadlineMs === null ? performance.now() + Math.max(0, vt.remainingMs) : null;
 
       let rafId = 0;
       let stopped = false;
 
       const updateDom = () => {
         if (stopped) return;
-        const remaining = Math.max(0, Math.round(localDeadlinePerf - performance.now()));
+        const rawRemaining =
+          vt.serverDeadlineMs !== null
+            ? vt.serverDeadlineMs - getSyncedServerNowMs()
+            : (fallbackDeadlinePerf ?? performance.now()) - performance.now();
+        const remaining = Math.max(0, Math.round(rawRemaining));
         if (inputRef.current) {
           const nextStr = String(remaining);
           if (inputRef.current.value !== nextStr) {
@@ -258,14 +265,31 @@ const ServerCountdownRow: React.FC<ServerCountdownRowProps> = memo(
         }
       };
 
+      const onWake = () => {
+        if (rafId) cancelAnimationFrame(rafId);
+        updateDom();
+      };
+
       updateDom();
-      const backupInterval = setInterval(updateDom, 100);
+      const backupInterval = setInterval(updateDom, 50);
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', onWake);
+      }
+      if (typeof window !== 'undefined') {
+        window.addEventListener('focus', onWake);
+      }
       return () => {
         stopped = true;
         if (rafId) cancelAnimationFrame(rafId);
         clearInterval(backupInterval);
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('visibilitychange', onWake);
+        }
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('focus', onWake);
+        }
       };
-    }, [voteTimer.runSeq, voteTimer.running, voteTimer.awaitingReset]);
+    }, [voteTimer.runSeq, voteTimer.running, voteTimer.awaitingReset, voteTimer.serverDeadlineMs]);
 
     const lockedAtZero = voteTimer.awaitingReset && !voteTimer.running;
 
@@ -335,6 +359,7 @@ const ServerCountdownRow: React.FC<ServerCountdownRowProps> = memo(
     prev.voteTimer.source === next.voteTimer.source &&
     prev.voteTimer.detectedLagMs === next.voteTimer.detectedLagMs &&
     prev.voteTimer.detectedTarget === next.voteTimer.detectedTarget &&
+    prev.voteTimer.serverDeadlineMs === next.voteTimer.serverDeadlineMs &&
     (prev.voteTimer.running || prev.voteTimer.remainingMs === next.voteTimer.remainingMs)
 );
 
@@ -469,32 +494,79 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
 
   const activeRoomKey = useMemo(() => {
     const trimmed = roomInput.trim().toLowerCase();
-    return Object.keys(rooms).find((k) => k.toLowerCase() === trimmed) || roomInput.trim();
+    const compact = trimmed.replace(/\s+/g, ' ');
+    const hyphen = compact.replace(/[\s-]+/g, '-');
+    const keys = Object.keys(rooms);
+    return (
+      keys.find((k) => k.trim().toLowerCase() === trimmed) ||
+      keys.find((k) => k.trim().toLowerCase().replace(/\s+/g, ' ') === compact) ||
+      keys.find((k) => k.trim().toLowerCase().replace(/[\s-]+/g, '-') === hyphen) ||
+      keys.find((k) => {
+        const rn = rooms[k]?.roomName?.trim().toLowerCase() ?? '';
+        return Boolean(rn) && rn.replace(/[\s-]+/g, '-') === hyphen;
+      }) ||
+      roomInput.trim()
+    );
   }, [rooms, roomInput]);
+
+  const [visibleUserLimit, setVisibleUserLimit] = useState(USER_RENDER_BATCH);
 
   const roomUsers = useMemo(() => {
     const raw = rooms[activeRoomKey]?.users ?? [];
-    return [...raw].sort(
-      (a, b) =>
-        a.username.localeCompare(b.username, undefined, {
-          numeric: true,
-          sensitivity: 'base',
-        }) || a.username.localeCompare(b.username)
-    );
+    if (raw.length <= 1) return raw;
+    let isSorted = true;
+    for (let i = 1; i < raw.length; i++) {
+      if (compareUsernames(raw[i - 1].username, raw[i].username) > 0) {
+        isSorted = false;
+        break;
+      }
+    }
+    if (isSorted) return raw;
+    return [...raw].sort((a, b) => compareUsernames(a.username, b.username));
   }, [rooms, activeRoomKey]);
+
+  useEffect(() => {
+    setVisibleUserLimit(USER_RENDER_BATCH);
+  }, [activeRoomKey]);
+
+  const renderedRoomUsers = useMemo(
+    () => (roomUsers.length > visibleUserLimit ? roomUsers.slice(0, visibleUserLimit) : roomUsers),
+    [roomUsers, visibleUserLimit]
+  );
+
+  const handleUserListScroll = useCallback(
+    (e: React.UIEvent<HTMLDivElement>) => {
+      const el = e.currentTarget;
+      if (
+        visibleUserLimit < roomUsers.length &&
+        el.scrollTop + el.clientHeight >= el.scrollHeight - 120
+      ) {
+        setVisibleUserLimit((prev) => Math.min(roomUsers.length, prev + USER_RENDER_BATCH));
+      }
+    },
+    [visibleUserLimit, roomUsers.length]
+  );
   const readyCount = useMemo(
     () => accounts.filter((a) => a.phase === 'ready').length,
     [accounts]
   );
   const inRoomCount = useMemo(() => {
     const targetLower = roomInput.trim().toLowerCase();
+    const targetCompact = targetLower.replace(/\s+/g, ' ');
+    const targetHyphen = targetCompact.replace(/[\s-]+/g, '-');
+    const matchesRoom = (r?: string | null) => {
+      if (!r) return false;
+      const rl = r.trim().toLowerCase();
+      return (
+        rl === targetLower ||
+        rl.replace(/\s+/g, ' ') === targetCompact ||
+        rl.replace(/[\s-]+/g, '-') === targetHyphen
+      );
+    };
     return accounts.filter((a) => {
       if (a.phase !== 'ready') return false;
       if (!targetLower) return a.joinedRooms.length > 0;
-      return (
-        a.joinedRooms.some((r) => r.toLowerCase() === targetLower) ||
-        a.activeRoom?.toLowerCase() === targetLower
-      );
+      return a.joinedRooms.some((r) => matchesRoom(r)) || matchesRoom(a.activeRoom);
     }).length;
   }, [accounts, roomInput]);
   const totalCount = accounts.length;
@@ -753,24 +825,36 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     pendingConfigEpochRef.current.targets = seq;
     setLocalCfg((prev) => ({ ...prev, roomId, targets: [] }));
     try {
-      const res = await apiRequest<{ room: RoomDetails }>('/api/rooms/users', 'POST', {
+      const res = await apiRequest<{
+        room: RoomDetails;
+        snapshot?: { kickedTargets?: string[] };
+      }>('/api/rooms/users', 'POST', {
         roomId,
       });
+      const freshKicked = res.snapshot?.kickedTargets ?? kickedTargets;
       const detected = detectIdenticalTargetGroup({
         roomUsernames: res.room.users.map((u) => u.username),
         excludedUsernames: [
           ...accounts.map((a) => a.username),
           ...localCfg.whitelist,
-          ...kickedTargets,
+          ...freshKicked,
         ],
         maxTargets: 10,
       });
       const nextTargets = detected ? detected.targets.slice(0, MAX_TARGETS) : [];
       setLocalCfg((prev) => ({ ...prev, roomId, targets: nextTargets }));
-      await apiRequest('/api/votekick/config', 'POST', {
-        roomId,
-        targets: nextTargets,
-      });
+      const normalizeLoose = (s: string) =>
+        s.trim().toLowerCase().replace(/[\s-]+/g, '-');
+      const needsConfigUpdate =
+        normalizeLoose(voteKickConfig.roomId) !== normalizeLoose(roomId) ||
+        voteKickConfig.targets.length > 0 ||
+        nextTargets.length > 0;
+      if (needsConfigUpdate) {
+        await apiRequest('/api/votekick/config', 'POST', {
+          roomId,
+          targets: nextTargets,
+        });
+      }
       if (pendingConfigEpochRef.current.roomId === seq) delete pendingConfigEpochRef.current.roomId;
       if (pendingConfigEpochRef.current.targets === seq) delete pendingConfigEpochRef.current.targets;
       if (detected) {
@@ -797,6 +881,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
   const handleSendQuickMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     const content = quickMsg.trim();
+    const roomId = roomInput.trim();
     if (!content || busy === 'send') return;
     setBusy('send');
     try {
@@ -805,7 +890,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         'POST',
         {
           accountId: 'ALL',
-          roomId: roomInput.trim(),
+          roomId,
           content,
         }
       );
@@ -814,7 +899,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       const total = res.totalReady ?? readyCount;
       onNotify(
         'success',
-        `Pesan terkirim dari ${sent}/${total} socket ke "${roomInput.trim()}".`
+        `Pesan terkirim dari ${sent}/${total} socket ke "${roomId}".`
       );
     } catch (err) {
       onNotify('error', (err as Error).message);
@@ -834,10 +919,11 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       return;
     }
     const latestCfg = flushDirtyNumericPatch();
+    const roomId = roomInput.trim();
     try {
       await apiRequest('/api/votekick/run', 'POST', {
         ...latestCfg,
-        roomId: roomInput.trim(),
+        roomId,
       });
       onNotify('success', 'Eksekusi KICK ALL selesai.');
     } catch (err) {
@@ -857,7 +943,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     const latestCfg = flushDirtyNumericPatch();
     const cfgToSave: VoteKickConfig = {
       ...latestCfg,
-      roomId: roomInput.trim() || latestCfg.roomId,
+      roomId: roomInput.trim() || latestCfg.roomId.trim(),
       targets: [...latestCfg.targets],
       whitelist: [...latestCfg.whitelist],
     };
@@ -952,13 +1038,16 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                   {roomUsers.length}
                 </span>
               </div>
-              <div className="flex-1 overflow-y-auto p-1.5 space-y-1 migsock-list-opt">
+              <div
+                onScroll={handleUserListScroll}
+                className="flex-1 overflow-y-auto p-1.5 space-y-1 migsock-list-opt"
+              >
                 {roomUsers.length === 0 ? (
                   <div className={`flex h-full items-center justify-center px-2 text-center text-xs ${theme.textMuted}`}>
                     Klik LIST USER
                   </div>
                 ) : (
-                  roomUsers.map((u) => {
+                  renderedRoomUsers.map((u) => {
                     const lower = u.username.toLowerCase();
                     const isSelected = targetSet.has(lower);
                     const isSelf = selfSet.has(lower);
@@ -969,7 +1058,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                         type="button"
                         disabled={isSelf}
                         onClick={() => toggleTarget(u.username)}
-                        className={`flex min-h-[34px] w-full items-center justify-between gap-1.5 rounded-md px-2 text-left text-xs font-mono ${
+                        className={`flex min-h-[34px] w-full items-center justify-between gap-1.5 rounded-md px-2 text-left text-xs font-mono migsock-list-row ${
                           isSelf
                             ? `opacity-45 cursor-not-allowed ${theme.textMuted}`
                             : isKicked
@@ -1183,6 +1272,19 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
               Gagal <span className="font-bold text-amber-400">{voteKickRun.failed}</span>
             </div>
           </div>
+          {voteKickRun.lastResult && (
+            <p
+              className={`mt-1.5 break-words font-mono text-[10px] ${
+                /(gagal|error|kick_|not_in_room|already_voted|vote_in_progress|immune|invalid|belum)/i.test(
+                  voteKickRun.lastResult
+                )
+                  ? 'text-rose-400'
+                  : theme.textMuted
+              }`}
+            >
+              {voteKickRun.lastResult}
+            </p>
+          )}
         </section>
       </div>
 
@@ -1443,11 +1545,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
               {voteKickRun.running ? (
                 <>
                   <Square className="h-4 w-4" />
-                  <span>
-                    {voteKickRun.currentLoop > 0
-                      ? `STOP KICK (Loop ${voteKickRun.currentLoop}/${voteKickRun.totalLoops} · ${voteKickRun.sent})`
-                      : `STOP KICK (Timer · 0/${voteKickRun.totalLoops})`}
-                  </span>
+                  <span>STOP KICK</span>
                 </>
               ) : (
                 <>

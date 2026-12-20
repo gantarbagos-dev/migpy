@@ -4,6 +4,11 @@ export interface DetectedTargetGroup {
   totalMatched: number;
 }
 
+const USERNAME_COLLATOR = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+});
+
 interface CandidateToken {
   username: string;
   key: string;
@@ -175,7 +180,7 @@ export function detectIdenticalTargetGroup(params: {
     if (best.isNumeric && a.sortValue !== b.sortValue) {
       return a.sortValue - b.sortValue;
     }
-    return a.username.localeCompare(b.username, undefined, { numeric: true, sensitivity: 'base' });
+    return USERNAME_COLLATOR.compare(a.username, b.username);
   });
 
   const selected = sortedMembers.slice(0, maxTargets).map((m) => m.username);

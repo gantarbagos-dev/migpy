@@ -20,6 +20,8 @@ import type { GuardState } from '../types';
 import type { UiThemeTokens } from '../lib/themes';
 import { apiRequest } from '../lib/api';
 
+const GUARD_USER_RENDER_BATCH = 100;
+
 interface GuardViewProps {
   theme: UiThemeTokens;
   guard: GuardState;
@@ -57,6 +59,7 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
   const [generatedUsers, setGeneratedUsers] = useState<string[]>([]);
   const [manualGenInput, setManualGenInput] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
+  const [visibleUserLimit, setVisibleUserLimit] = useState(GUARD_USER_RENDER_BATCH);
 
   const listMutationSeqRef = useRef(0);
   const pendingListEpochRef = useRef<{
@@ -111,6 +114,28 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
     () => guard.roomUsers.filter((u) => !targetSet.has(u.username.toLowerCase())),
     [guard.roomUsers, targetSet]
   );
+
+  useEffect(() => {
+    setVisibleUserLimit(GUARD_USER_RENDER_BATCH);
+  }, [guard.roomId]);
+
+  const renderedRoomUsers = useMemo(
+    () =>
+      visibleRoomUsers.length > visibleUserLimit
+        ? visibleRoomUsers.slice(0, visibleUserLimit)
+        : visibleRoomUsers,
+    [visibleRoomUsers, visibleUserLimit]
+  );
+
+  const handleUserListScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (
+      visibleUserLimit < visibleRoomUsers.length &&
+      el.scrollTop + el.clientHeight >= el.scrollHeight - 120
+    ) {
+      setVisibleUserLimit((prev) => Math.min(visibleRoomUsers.length, prev + GUARD_USER_RENDER_BATCH));
+    }
+  };
 
   const pushListsPatch = async (patch: {
     roomId?: string;
@@ -206,9 +231,10 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
   };
 
   const handleLeaveRoom = async () => {
+    const roomId = roomInput.trim();
     setBusy('leave');
     try {
-      await apiRequest('/api/guard/leave', 'POST', { roomId: roomInput.trim() });
+      await apiRequest('/api/guard/leave', 'POST', { roomId });
       onNotify('success', 'Guard keluar dari room.');
     } catch (err) {
       onNotify('error', (err as Error).message);
@@ -731,6 +757,7 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
             <div
               role="listbox"
               aria-label="List User"
+              onScroll={handleUserListScroll}
               className={`h-72 overflow-y-auto rounded-lg border divide-y migsock-list-opt ${theme.cardBorder} ${theme.inputBg}`}
             >
               {visibleRoomUsers.length === 0 ? (
@@ -738,7 +765,7 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
                   Kosong. Tekan ENTER atau LIST USER.
                 </p>
               ) : (
-                visibleRoomUsers.map((u) => {
+                renderedRoomUsers.map((u) => {
                   const lower = u.username.toLowerCase();
                   const isFiltered = filterSet.has(lower);
                   const isTargeted = targetSet.has(lower);
@@ -747,7 +774,7 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
                       key={u.username}
                       role="option"
                       aria-selected={isTargeted}
-                      className={`flex items-center justify-between gap-1.5 px-2.5 py-2 text-xs ${
+                      className={`flex items-center justify-between gap-1.5 px-2.5 py-2 text-xs migsock-list-row ${
                         isFiltered ? 'opacity-55' : ''
                       }`}
                     >

@@ -1,6 +1,71 @@
 import { useEffect, useRef, useState } from 'react';
 import type { MigPyEngineSnapshot } from '../types';
 
+interface ClockSample {
+  rttMs: number;
+  serverAtRecvMs: number;
+  perfAtRecvMs: number;
+  recordedAtWallMs: number;
+}
+
+const CLOCK_SAMPLE_MAX_AGE_MS = 90_000;
+const CLOCK_SAMPLE_MAX_COUNT = 8;
+let clockSamples: ClockSample[] = [];
+let bestClockSample: ClockSample | null = null;
+let fallbackClockSample: { serverAtRecvMs: number; perfAtRecvMs: number } | null = null;
+let nextPingSeq = 1;
+const pendingPingPerf = new Map<number, number>();
+
+function getClientPerfNow(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
+
+function recordClockSample(serverTimeMs: number, rttMs: number): void {
+  if (!Number.isFinite(serverTimeMs) || !Number.isFinite(rttMs) || rttMs < 0 || rttMs > 15_000) {
+    return;
+  }
+  const nowWall = Date.now();
+  const nowPerf = getClientPerfNow();
+  const sample: ClockSample = {
+    rttMs,
+    serverAtRecvMs: serverTimeMs + rttMs / 2,
+    perfAtRecvMs: nowPerf,
+    recordedAtWallMs: nowWall,
+  };
+  clockSamples = clockSamples
+    .filter((s) => nowWall - s.recordedAtWallMs <= CLOCK_SAMPLE_MAX_AGE_MS)
+    .slice(-(CLOCK_SAMPLE_MAX_COUNT - 1));
+  clockSamples.push(sample);
+  let best = clockSamples[0];
+  for (let i = 1; i < clockSamples.length; i++) {
+    if (clockSamples[i].rttMs < best.rttMs) {
+      best = clockSamples[i];
+    }
+  }
+  bestClockSample = best;
+}
+
+function seedFallbackServerClock(serverTimeMs: number): void {
+  if (!Number.isFinite(serverTimeMs) || serverTimeMs <= 0) return;
+  fallbackClockSample = {
+    serverAtRecvMs: serverTimeMs,
+    perfAtRecvMs: getClientPerfNow(),
+  };
+}
+
+export function getSyncedServerNowMs(): number {
+  const nowPerf = getClientPerfNow();
+  if (bestClockSample) {
+    return bestClockSample.serverAtRecvMs + (nowPerf - bestClockSample.perfAtRecvMs);
+  }
+  if (fallbackClockSample) {
+    return fallbackClockSample.serverAtRecvMs + (nowPerf - fallbackClockSample.perfAtRecvMs);
+  }
+  return Date.now();
+}
+
 type SnapshotListener = (snapshot: MigPyEngineSnapshot) => void;
 type SessionTokenListener = (token: string) => void;
 
@@ -282,6 +347,9 @@ export function useMigPyEngine() {
       }
       lastInstanceIdRef.current = next.engineInstanceId;
       lastSeqRef.current = next.snapshotSeq;
+      if (typeof next.serverTimeMs === 'number' && Number.isFinite(next.serverTimeMs)) {
+        seedFallbackServerClock(next.serverTimeMs);
+      }
       pendingSnapshot = next;
       if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
         if (rafId === null) {
@@ -321,6 +389,27 @@ export function useMigPyEngine() {
       ws = socket;
       activeSocketToken = effectiveToken;
 
+      const sendCalibrationPing = () => {
+        if (!active || ws !== socket || socket.readyState !== WebSocket.OPEN) return;
+        const seq = nextPingSeq++;
+        pendingPingPerf.set(seq, getClientPerfNow());
+        if (pendingPingPerf.size > 32) {
+          const oldestKey = pendingPingPerf.keys().next().value;
+          if (oldestKey !== undefined) pendingPingPerf.delete(oldestKey);
+        }
+        try {
+          socket.send(JSON.stringify({ type: 'ping', pingSeq: seq }));
+        } catch {
+          pendingPingPerf.delete(seq);
+        }
+      };
+
+      let burstTimers: Array<ReturnType<typeof setTimeout>> = [];
+      const clearBurstTimers = () => {
+        for (const t of burstTimers) clearTimeout(t);
+        burstTimers = [];
+      };
+
       socket.onopen = () => {
         if (!active || ws !== socket) {
           try {
@@ -337,11 +426,10 @@ export function useMigPyEngine() {
             clientId: CLIENT_ISOLATION_ID,
           })
         );
-        pingTimer = setInterval(() => {
-          if (ws === socket && socket.readyState === WebSocket.OPEN) {
-            socket.send(JSON.stringify({ type: 'ping' }));
-          }
-        }, 15000);
+        sendCalibrationPing();
+        burstTimers.push(setTimeout(sendCalibrationPing, 180));
+        burstTimers.push(setTimeout(sendCalibrationPing, 600));
+        pingTimer = setInterval(sendCalibrationPing, 10000);
       };
 
       socket.onmessage = (ev) => {
@@ -350,8 +438,28 @@ export function useMigPyEngine() {
           const parsed = JSON.parse(ev.data as string) as {
             type?: string;
             code?: string;
+            ts?: number;
+            serverTimeMs?: number;
+            pingSeq?: number;
             data?: MigPyEngineSnapshot;
           };
+          if (parsed.type === 'pong') {
+            const seq = typeof parsed.pingSeq === 'number' ? parsed.pingSeq : undefined;
+            const serverTs =
+              typeof parsed.serverTimeMs === 'number'
+                ? parsed.serverTimeMs
+                : typeof parsed.ts === 'number'
+                  ? parsed.ts
+                  : NaN;
+            if (seq !== undefined) {
+              const sentPerf = pendingPingPerf.get(seq);
+              pendingPingPerf.delete(seq);
+              if (sentPerf !== undefined && Number.isFinite(serverTs)) {
+                recordClockSample(serverTs, getClientPerfNow() - sentPerf);
+              }
+            }
+            return;
+          }
           if (parsed.type === 'auth_error') {
             sessionToken = null;
             activeSocketToken = null;
@@ -372,6 +480,7 @@ export function useMigPyEngine() {
       };
 
       socket.onclose = (ev) => {
+        clearBurstTimers();
         if (ws !== socket) {
           return;
         }
@@ -460,8 +569,24 @@ export function useMigPyEngine() {
       }
     };
 
+    const onVisibilityWake = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        const seq = nextPingSeq++;
+        pendingPingPerf.set(seq, getClientPerfNow());
+        try {
+          ws.send(JSON.stringify({ type: 'ping', pingSeq: seq }));
+        } catch {
+          pendingPingPerf.delete(seq);
+        }
+      }
+    };
+
     if (typeof window !== 'undefined') {
       window.addEventListener('pagehide', onPageHide);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityWake);
     }
 
     void connectWs();
@@ -472,6 +597,9 @@ export function useMigPyEngine() {
       sessionTokenListeners.delete(onTokenRotated);
       if (typeof window !== 'undefined') {
         window.removeEventListener('pagehide', onPageHide);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityWake);
       }
       if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
         window.cancelAnimationFrame(rafId);

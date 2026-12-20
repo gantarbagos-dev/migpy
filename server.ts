@@ -350,7 +350,7 @@ async function startServer(): Promise<void> {
     try {
       const engine = getReqEngine(req);
       const { roomId } = (req.body ?? {}) as { roomId?: string };
-      const room = await engine.fetchRoomUsers(roomId ?? '');
+      const room = await engine.fetchRoomUsers(roomId ?? '', { skipEmit: true });
       res.json({ ok: true, room, snapshot: engine.getSnapshot() });
     } catch (err) {
       res.status(400).json({ ok: false, error: (err as Error).message });
@@ -582,7 +582,7 @@ async function startServer(): Promise<void> {
     try {
       const engine = getReqEngine(req);
       const { roomId } = (req.body ?? {}) as { roomId?: string };
-      const guard = await engine.fetchGuardRoomUsers(roomId);
+      const guard = await engine.fetchGuardRoomUsers(roomId, { skipEmit: true });
       res.json({ ok: true, guard, snapshot: engine.getSnapshot() });
     } catch (err) {
       res.status(400).json({ ok: false, error: (err as Error).message });
@@ -862,9 +862,22 @@ async function startServer(): Promise<void> {
 
         if (parsed.type === 'ping') {
           if (!boundSession || boundSession.destroyed || boundSession.activeWs !== ws) return;
-          boundSession.lastActivityAt = Date.now();
+          const serverNow = Date.now();
+          boundSession.lastActivityAt = serverNow;
+          const pingSeq =
+            typeof (parsed as { pingSeq?: unknown }).pingSeq === 'number' &&
+            Number.isFinite((parsed as { pingSeq?: number }).pingSeq)
+              ? (parsed as { pingSeq: number }).pingSeq
+              : undefined;
           if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+            ws.send(
+              JSON.stringify({
+                type: 'pong',
+                ts: serverNow,
+                serverTimeMs: serverNow,
+                pingSeq,
+              })
+            );
           }
         }
       } catch {

@@ -19,6 +19,7 @@ interface ClientSession {
   lastActivityAt: number;
   disconnectedAt: number | null;
   destroyed: boolean;
+  unlockedGuardFlood: boolean;
 }
 
 interface AuthenticatedRequest extends express.Request {
@@ -33,6 +34,7 @@ const DISCONNECTED_SESSION_TTL_MS = 45_000;
 const IDLE_SESSION_TTL_MS = 6 * 60 * 60 * 1000;
 const WS_AUTH_TIMEOUT_MS = 10_000;
 const REAPER_INTERVAL_MS = 10_000;
+const FEATURE_LOCK_PIN = (process.env.FEATURE_LOCK_PIN || '080390').trim();
 
 function extractBearerToken(req: express.Request): string | null {
   const auth = req.headers.authorization;
@@ -158,10 +160,12 @@ async function startServer(): Promise<void> {
       lastActivityAt: now,
       disconnectedAt: now,
       destroyed: false,
+      unlockedGuardFlood: false,
     };
     session.unsubscribe = engine.subscribe((snapshot) => {
       const client = session.activeWs;
       if (session.destroyed || !client || client.readyState !== WebSocket.OPEN) return;
+      if (client.bufferedAmount > 128 * 1024) return;
       try {
         client.send(JSON.stringify({ type: 'snapshot', data: snapshot }));
       } catch {
@@ -199,6 +203,7 @@ async function startServer(): Promise<void> {
         res.json({
           ok: true,
           sessionToken: existing.id,
+          featureUnlocked: existing.unlockedGuardFlood,
           snapshot: existing.engine.getSnapshot(),
         });
         return;
@@ -207,6 +212,7 @@ async function startServer(): Promise<void> {
       res.json({
         ok: true,
         sessionToken: session.id,
+        featureUnlocked: session.unlockedGuardFlood,
         snapshot: session.engine.getSnapshot(),
       });
     } catch (err) {
@@ -237,6 +243,61 @@ async function startServer(): Promise<void> {
 
   app.use('/api', requireSession);
 
+  const requireGuardFloodUnlock: express.RequestHandler = (
+    req: AuthenticatedRequest,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    if (!req.migSession?.unlockedGuardFlood) {
+      res.status(403).json({
+        ok: false,
+        code: 'PIN_REQUIRED',
+        error: 'Masukkan PIN terlebih dahulu untuk membuka tab FLOOD / GUARD.',
+      });
+      return;
+    }
+    next();
+  };
+
+  app.get('/api/lock/status', (req: AuthenticatedRequest, res) => {
+    res.json({
+      ok: true,
+      unlocked: Boolean(req.migSession?.unlockedGuardFlood),
+    });
+  });
+
+  app.post('/api/lock/unlock', (req: AuthenticatedRequest, res) => {
+    const session = req.migSession;
+    if (!session) {
+      res.status(401).json({ ok: false, code: 'SESSION_EXPIRED', error: 'Sesi tidak valid.' });
+      return;
+    }
+    const rawPin = typeof (req.body as { pin?: unknown } | undefined)?.pin === 'string'
+      ? (req.body as { pin: string }).pin.trim()
+      : '';
+    if (!rawPin || !safeTokenEqual(rawPin, FEATURE_LOCK_PIN)) {
+      res.status(403).json({
+        ok: false,
+        code: 'INVALID_PIN',
+        error: 'PIN salah. Tab FLOOD dan GUARD tetap terkunci.',
+      });
+      return;
+    }
+    session.unlockedGuardFlood = true;
+    res.json({ ok: true, unlocked: true });
+  });
+
+  app.post('/api/lock/lock', (req: AuthenticatedRequest, res) => {
+    const session = req.migSession;
+    if (session) {
+      session.unlockedGuardFlood = false;
+    }
+    res.json({ ok: true, unlocked: false });
+  });
+
+  app.use('/api/flood', requireGuardFloodUnlock);
+  app.use('/api/guard', requireGuardFloodUnlock);
+
   app.post('/api/session/close', async (req: AuthenticatedRequest, res) => {
     const session = req.migSession;
     if (session) {
@@ -247,7 +308,11 @@ async function startServer(): Promise<void> {
 
   app.get('/api/state', (req: AuthenticatedRequest, res) => {
     const engine = getReqEngine(req);
-    res.json({ ok: true, snapshot: engine.getSnapshot() });
+    const full = req.query.full === '1';
+    res.json({
+      ok: true,
+      snapshot: engine.getSnapshot(full ? { includeLogs: true, includeRoomEvents: true } : undefined),
+    });
   });
 
   app.post('/api/config', (req: AuthenticatedRequest, res) => {
@@ -675,8 +740,17 @@ async function startServer(): Promise<void> {
         password?: string;
         newPin?: string;
       };
+      const normalizedTarget = (target ?? '').trim().toLowerCase();
+      if (!normalizedTarget || normalizedTarget === 'all' || normalizedTarget === 'all_multi') {
+        const result = await engine.setTransferPinAllMulti({
+          password: password ?? '',
+          newPin: newPin ?? '',
+        });
+        res.json({ ok: true, result, snapshot: engine.getSnapshot() });
+        return;
+      }
       await engine.setTransferPin({
-        target: target || 'bank',
+        target: target ?? '',
         password: password ?? '',
         newPin: newPin ?? '',
       });

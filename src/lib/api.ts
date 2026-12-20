@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { MigPyEngineSnapshot } from '../types';
+import type { MigPyEngineSnapshot, RoomParticipant } from '../types';
 
 interface ClockSample {
   rttMs: number;
@@ -68,9 +68,28 @@ export function getSyncedServerNowMs(): number {
 
 type SnapshotListener = (snapshot: MigPyEngineSnapshot) => void;
 type SessionTokenListener = (token: string) => void;
+type FeatureUnlockListener = (unlocked: boolean) => void;
 
 const snapshotListeners = new Set<SnapshotListener>();
 const sessionTokenListeners = new Set<SessionTokenListener>();
+const featureUnlockListeners = new Set<FeatureUnlockListener>();
+
+export function subscribeFeatureUnlock(listener: FeatureUnlockListener): () => void {
+  featureUnlockListeners.add(listener);
+  return () => {
+    featureUnlockListeners.delete(listener);
+  };
+}
+
+function notifyFeatureUnlock(unlocked: boolean): void {
+  for (const listener of featureUnlockListeners) {
+    try {
+      listener(unlocked);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
 
 function createClientIsolationId(): string {
   if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
@@ -133,12 +152,14 @@ export async function ensureSessionToken(forceRefresh = false): Promise<string> 
       ok?: boolean;
       error?: string;
       sessionToken?: string;
+      featureUnlocked?: boolean;
       snapshot?: MigPyEngineSnapshot;
     };
     if (!res.ok || data.ok === false || !data.sessionToken) {
       throw new Error(data.error || `Gagal membuat sesi isolasi (${res.status})`);
     }
     sessionToken = data.sessionToken;
+    notifyFeatureUnlock(Boolean(data.featureUnlocked));
     if (data.snapshot && Array.isArray(data.snapshot.accounts)) {
       pushSnapshot(data.snapshot);
     }
@@ -181,8 +202,13 @@ export async function apiRequest<T = unknown>(
   };
 
   if (res.status === 401 && data?.code === 'SESSION_EXPIRED' && retryOnExpired) {
+    notifyFeatureUnlock(false);
     await ensureSessionToken(true);
     return apiRequest<T>(url, method, body, false);
+  }
+
+  if (res.status === 403 && data?.code === 'PIN_REQUIRED') {
+    notifyFeatureUnlock(false);
   }
 
   if (!res.ok || (typeof data === 'object' && data && data.ok === false)) {
@@ -312,11 +338,284 @@ const EMPTY_SNAPSHOT: MigPyEngineSnapshot = {
   logs: [],
 };
 
+function shallowEqualFlat(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const k = keysA[i];
+    if (!Object.is(a[k], b[k])) return false;
+  }
+  return true;
+}
+
+function sameStringArray(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameParticipants(a: RoomParticipant[], b: RoomParticipant[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const p = a[i];
+    const n = b[i];
+    if (
+      p.username !== n.username ||
+      p.role !== n.role ||
+      p.level !== n.level ||
+      p.status !== n.status ||
+      p.badge !== n.badge
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function stabilizeAccounts(
+  prev: MigPyEngineSnapshot['accounts'],
+  next: MigPyEngineSnapshot['accounts']
+): MigPyEngineSnapshot['accounts'] {
+  if (prev.length !== next.length) return next;
+  let changed = false;
+  const out = next.slice();
+  for (let i = 0; i < next.length; i++) {
+    const p = prev[i];
+    const n = next[i];
+    if (
+      p.id === n.id &&
+      p.slotIndex === n.slotIndex &&
+      p.username === n.username &&
+      p.invisible === n.invisible &&
+      p.phase === n.phase &&
+      p.hasToken === n.hasToken &&
+      p.hasRefreshToken === n.hasRefreshToken &&
+      p.tokenExpiresAtMs === n.tokenExpiresAtMs &&
+      p.udpSessionId === n.udpSessionId &&
+      p.activeRoom === n.activeRoom &&
+      p.balance === n.balance &&
+      p.lastError === n.lastError &&
+      p.lastErrorCode === n.lastErrorCode &&
+      p.latencyMs === n.latencyMs &&
+      p.reconnectAttempt === n.reconnectAttempt &&
+      p.authRetryCount === n.authRetryCount &&
+      p.autoReconnect === n.autoReconnect &&
+      p.messagesSent === n.messagesSent &&
+      p.kicksSent === n.kicksSent &&
+      sameStringArray(p.joinedRooms, n.joinedRooms)
+    ) {
+      out[i] = p;
+    } else {
+      changed = true;
+    }
+  }
+  return changed ? out : prev;
+}
+
+function stabilizeRooms(
+  prev: MigPyEngineSnapshot['rooms'],
+  next: MigPyEngineSnapshot['rooms']
+): MigPyEngineSnapshot['rooms'] {
+  const prevKeys = Object.keys(prev);
+  const nextKeys = Object.keys(next);
+  let changed = prevKeys.length !== nextKeys.length;
+  const out: MigPyEngineSnapshot['rooms'] = {};
+  for (let i = 0; i < nextKeys.length; i++) {
+    const k = nextKeys[i];
+    const p = prev[k];
+    const n = next[k];
+    if (
+      p &&
+      p.roomId === n.roomId &&
+      p.roomName === n.roomName &&
+      p.owner === n.owner &&
+      p.description === n.description &&
+      p.queriedBy === n.queriedBy &&
+      sameParticipants(p.users, n.users)
+    ) {
+      out[k] = p;
+    } else {
+      out[k] = n;
+      changed = true;
+    }
+  }
+  return changed ? out : prev;
+}
+
+function stabilizeSnapshot(
+  prev: MigPyEngineSnapshot,
+  next: MigPyEngineSnapshot
+): MigPyEngineSnapshot {
+  const config = shallowEqualFlat(
+    prev.config as unknown as Record<string, unknown>,
+    next.config as unknown as Record<string, unknown>
+  )
+    ? prev.config
+    : next.config;
+  const accounts = stabilizeAccounts(prev.accounts, next.accounts);
+  const rooms = stabilizeRooms(prev.rooms, next.rooms);
+  const voteKickConfig =
+    prev.voteKickConfig.roomId === next.voteKickConfig.roomId &&
+    prev.voteKickConfig.timerKickAllMs === next.voteKickConfig.timerKickAllMs &&
+    prev.voteKickConfig.kickLimitPerSec === next.voteKickConfig.kickLimitPerSec &&
+    prev.voteKickConfig.delaySocketMs === next.voteKickConfig.delaySocketMs &&
+    prev.voteKickConfig.delayTargetMs === next.voteKickConfig.delayTargetMs &&
+    prev.voteKickConfig.delayMs === next.voteKickConfig.delayMs &&
+    prev.voteKickConfig.loopCount === next.voteKickConfig.loopCount &&
+    prev.voteKickConfig.targetOrder === next.voteKickConfig.targetOrder &&
+    prev.voteKickConfig.kickMethod === next.voteKickConfig.kickMethod &&
+    sameStringArray(prev.voteKickConfig.targets, next.voteKickConfig.targets) &&
+    sameStringArray(prev.voteKickConfig.whitelist, next.voteKickConfig.whitelist)
+      ? prev.voteKickConfig
+      : next.voteKickConfig;
+  const voteKickRun = shallowEqualFlat(
+    prev.voteKickRun as unknown as Record<string, unknown>,
+    next.voteKickRun as unknown as Record<string, unknown>
+  )
+    ? prev.voteKickRun
+    : next.voteKickRun;
+  const voteTimer =
+    prev.voteTimer.runSeq === next.voteTimer.runSeq &&
+    prev.voteTimer.awaitingReset === next.voteTimer.awaitingReset &&
+    prev.voteTimer.running === next.voteTimer.running &&
+    prev.voteTimer.initialMs === next.voteTimer.initialMs &&
+    prev.voteTimer.detectedLagMs === next.voteTimer.detectedLagMs &&
+    prev.voteTimer.serverDeadlineMs === next.voteTimer.serverDeadlineMs &&
+    prev.voteTimer.source === next.voteTimer.source &&
+    prev.voteTimer.triggeredKickAll === next.voteTimer.triggeredKickAll &&
+    prev.voteTimer.detectedRoomId === next.voteTimer.detectedRoomId &&
+    prev.voteTimer.detectedTarget === next.voteTimer.detectedTarget &&
+    prev.voteTimer.lastEventText === next.voteTimer.lastEventText &&
+    (next.voteTimer.running || prev.voteTimer.remainingMs === next.voteTimer.remainingMs)
+      ? prev.voteTimer
+      : next.voteTimer;
+  const kickedTargets = sameStringArray(prev.kickedTargets, next.kickedTargets)
+    ? prev.kickedTargets
+    : next.kickedTargets;
+  const bank = shallowEqualFlat(
+    prev.bank as unknown as Record<string, unknown>,
+    next.bank as unknown as Record<string, unknown>
+  )
+    ? prev.bank
+    : next.bank;
+  const flatRowsSame =
+    prev.flatRun.rows.length === next.flatRun.rows.length &&
+    prev.flatRun.rows.every((pr, i) =>
+      shallowEqualFlat(
+        pr as unknown as Record<string, unknown>,
+        next.flatRun.rows[i] as unknown as Record<string, unknown>
+      )
+    );
+  const flatRun =
+    flatRowsSame &&
+    prev.flatRun.running === next.flatRun.running &&
+    prev.flatRun.statusText === next.flatRun.statusText &&
+    prev.flatRun.totalCount === next.flatRun.totalCount &&
+    prev.flatRun.processedCount === next.flatRun.processedCount &&
+    prev.flatRun.sentCount === next.flatRun.sentCount &&
+    prev.flatRun.successCount === next.flatRun.successCount &&
+    prev.flatRun.failCount === next.flatRun.failCount
+      ? prev.flatRun
+      : next.flatRun;
+  const floodRun = shallowEqualFlat(
+    prev.floodRun as unknown as Record<string, unknown>,
+    next.floodRun as unknown as Record<string, unknown>
+  )
+    ? prev.floodRun
+    : next.floodRun;
+  const prevBan = prev.guard.banRun;
+  const nextBan = next.guard.banRun;
+  const guardBanRun =
+    prevBan === nextBan ||
+    (prevBan !== undefined &&
+      nextBan !== undefined &&
+      shallowEqualFlat(
+        prevBan as unknown as Record<string, unknown>,
+        nextBan as unknown as Record<string, unknown>
+      ))
+      ? prevBan
+      : nextBan;
+  const guard =
+    guardBanRun === prev.guard.banRun &&
+    prev.guard.loggedIn === next.guard.loggedIn &&
+    prev.guard.username === next.guard.username &&
+    prev.guard.phase === next.guard.phase &&
+    prev.guard.activeRoom === next.guard.activeRoom &&
+    prev.guard.latencyMs === next.guard.latencyMs &&
+    prev.guard.lastError === next.guard.lastError &&
+    prev.guard.roomId === next.guard.roomId &&
+    prev.guard.kickDelayMs === next.guard.kickDelayMs &&
+    prev.guard.autoListingUsers === next.guard.autoListingUsers &&
+    prev.guard.autoKickOnEnter === next.guard.autoKickOnEnter &&
+    sameStringArray(prev.guard.joinedRooms, next.guard.joinedRooms) &&
+    sameStringArray(prev.guard.targets, next.guard.targets) &&
+    sameStringArray(prev.guard.filters, next.guard.filters) &&
+    sameParticipants(prev.guard.roomUsers, next.guard.roomUsers)
+      ? prev.guard
+      : { ...next.guard, banRun: guardBanRun };
+
+  if (
+    config === prev.config &&
+    accounts === prev.accounts &&
+    rooms === prev.rooms &&
+    voteKickConfig === prev.voteKickConfig &&
+    voteKickRun === prev.voteKickRun &&
+    voteTimer === prev.voteTimer &&
+    kickedTargets === prev.kickedTargets &&
+    bank === prev.bank &&
+    flatRun === prev.flatRun &&
+    floodRun === prev.floodRun &&
+    guard === prev.guard
+  ) {
+    return prev;
+  }
+
+  return {
+    ...next,
+    config,
+    accounts,
+    rooms,
+    roomEvents: next.roomEvents.length === 0 && prev.roomEvents.length === 0 ? prev.roomEvents : next.roomEvents,
+    voteKickConfig,
+    voteKickRun,
+    voteTimer,
+    kickedTargets,
+    bank,
+    flatRun,
+    floodRun,
+    guard,
+    logs: next.logs.length === 0 && prev.logs.length === 0 ? prev.logs : next.logs,
+  };
+}
+
+function isUrgentSnapshot(prev: MigPyEngineSnapshot, next: MigPyEngineSnapshot): boolean {
+  return (
+    prev.engineInstanceId !== next.engineInstanceId ||
+    prev.accounts.length !== next.accounts.length ||
+    prev.voteTimer.runSeq !== next.voteTimer.runSeq ||
+    prev.voteTimer.running !== next.voteTimer.running ||
+    prev.voteTimer.awaitingReset !== next.voteTimer.awaitingReset ||
+    prev.voteTimer.triggeredKickAll !== next.voteTimer.triggeredKickAll ||
+    prev.voteKickRun.running !== next.voteKickRun.running ||
+    prev.floodRun.running !== next.floodRun.running ||
+    prev.flatRun.running !== next.flatRun.running ||
+    prev.bank.loggedIn !== next.bank.loggedIn ||
+    prev.guard.loggedIn !== next.guard.loggedIn ||
+    Boolean(prev.guard.banRun?.running) !== Boolean(next.guard.banRun?.running)
+  );
+}
+
+const SNAPSHOT_THROTTLE_MS = 90;
+
 export function useMigPyEngine() {
   const [snapshot, setSnapshot] = useState<MigPyEngineSnapshot>(EMPTY_SNAPSHOT);
   const [bridgeConnected, setBridgeConnected] = useState(false);
   const lastInstanceIdRef = useRef<string>('');
   const lastSeqRef = useRef<number>(0);
+  const lastAppliedSnapshotRef = useRef<MigPyEngineSnapshot>(EMPTY_SNAPSHOT);
 
   useEffect(() => {
     let active = true;
@@ -326,14 +625,58 @@ export function useMigPyEngine() {
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let pingTimer: ReturnType<typeof setInterval> | null = null;
     let rafId: number | null = null;
+    let throttleTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastFlushPerf = 0;
     let pendingSnapshot: MigPyEngineSnapshot | null = null;
 
     const flushPendingSnapshot = () => {
       rafId = null;
+      if (throttleTimer) {
+        clearTimeout(throttleTimer);
+        throttleTimer = null;
+      }
       if (!active || !pendingSnapshot) return;
       const next = pendingSnapshot;
       pendingSnapshot = null;
-      setSnapshot(next);
+      lastFlushPerf = getClientPerfNow();
+      setSnapshot((prev) => {
+        const stabilized = stabilizeSnapshot(prev, next);
+        lastAppliedSnapshotRef.current = stabilized;
+        return stabilized;
+      });
+    };
+
+    const scheduleFlush = (urgent: boolean) => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && !urgent) {
+        return;
+      }
+      const elapsed = getClientPerfNow() - lastFlushPerf;
+      if (urgent || elapsed >= SNAPSHOT_THROTTLE_MS) {
+        if (throttleTimer) {
+          clearTimeout(throttleTimer);
+          throttleTimer = null;
+        }
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          if (rafId === null) {
+            rafId = window.requestAnimationFrame(flushPendingSnapshot);
+          }
+        } else {
+          flushPendingSnapshot();
+        }
+        return;
+      }
+      if (!throttleTimer && rafId === null) {
+        const waitMs = Math.max(16, SNAPSHOT_THROTTLE_MS - elapsed);
+        throttleTimer = setTimeout(() => {
+          throttleTimer = null;
+          if (!active || !pendingSnapshot) return;
+          if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+            rafId = window.requestAnimationFrame(flushPendingSnapshot);
+          } else {
+            flushPendingSnapshot();
+          }
+        }, waitMs);
+      }
     };
 
     const applySnapshot = (next: MigPyEngineSnapshot) => {
@@ -350,14 +693,9 @@ export function useMigPyEngine() {
       if (typeof next.serverTimeMs === 'number' && Number.isFinite(next.serverTimeMs)) {
         seedFallbackServerClock(next.serverTimeMs);
       }
+      const urgent = isUrgentSnapshot(lastAppliedSnapshotRef.current, next);
       pendingSnapshot = next;
-      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-        if (rafId === null) {
-          rafId = window.requestAnimationFrame(flushPendingSnapshot);
-        }
-      } else {
-        flushPendingSnapshot();
-      }
+      scheduleFlush(urgent);
     };
 
     snapshotListeners.add(applySnapshot);
@@ -571,6 +909,9 @@ export function useMigPyEngine() {
 
     const onVisibilityWake = () => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (pendingSnapshot) {
+        scheduleFlush(true);
+      }
       if (ws && ws.readyState === WebSocket.OPEN) {
         const seq = nextPingSeq++;
         pendingPingPerf.set(seq, getClientPerfNow());
@@ -600,6 +941,10 @@ export function useMigPyEngine() {
       }
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityWake);
+      }
+      if (throttleTimer) {
+        clearTimeout(throttleTimer);
+        throttleTimer = null;
       }
       if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
         window.cancelAnimationFrame(rafId);

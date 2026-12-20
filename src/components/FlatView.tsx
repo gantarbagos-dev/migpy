@@ -37,7 +37,6 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
   const [bankPin, setBankPin] = useState('');
   const [jumlahFlat, setJumlahFlat] = useState('3');
   const [troopPin, setTroopPin] = useState('');
-  const [pinTarget, setPinTarget] = useState('bank');
   const [pinPassword, setPinPassword] = useState('');
   const [newPin, setNewPin] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
@@ -69,11 +68,6 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
     }
     return { accountByUsername: byName, tokenAccounts: withToken };
   }, [accounts]);
-
-  const resolvedPinTarget =
-    pinTarget === 'bank' || tokenAccounts.some((acc) => acc.id === pinTarget)
-      ? pinTarget
-      : 'bank';
 
   const displayRows = useMemo(() => {
     if (flatRun.rows.length === 0) {
@@ -189,17 +183,55 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
   };
 
   const handleSetPin = async () => {
-    if (!pinPassword || !newPin.trim()) {
-      onNotify('error', 'Masukkan password akun dan PIN baru.');
+    if (tokenAccounts.length === 0) {
+      onNotify('error', 'Belum ada akun multi yang login.');
+      return;
+    }
+    if (!newPin.trim()) {
+      onNotify('error', 'Masukkan PIN baru.');
       return;
     }
     setBusy('set_pin');
     try {
-      await apiRequest('/api/bank/pin', 'POST', {
-        target: resolvedPinTarget,
+      const res = await apiRequest<{
+        result?: {
+          total: number;
+          succeeded: number;
+          failed: Array<{ username: string; error: string }>;
+        };
+      }>('/api/bank/pin', 'POST', {
+        target: 'all_multi',
         password: pinPassword,
         newPin: newPin.trim(),
       });
+      const result = res.result;
+      if (result) {
+        if (result.succeeded === 0) {
+          const firstErr = result.failed[0];
+          onNotify(
+            'error',
+            firstErr
+              ? `Gagal update PIN (${result.failed.length}/${result.total}): ${firstErr.username} - ${firstErr.error}`
+              : 'Gagal memperbarui PIN transfer.'
+          );
+          return;
+        }
+        setPinPassword('');
+        setNewPin('');
+        if (result.failed.length > 0) {
+          const failedNames = result.failed.map((f) => f.username).join(', ');
+          onNotify(
+            'error',
+            `PIN diperbarui ${result.succeeded}/${result.total} akun. Gagal: ${failedNames}.`
+          );
+          return;
+        }
+        onNotify(
+          'success',
+          `PIN transfer berhasil diperbarui untuk semua ${result.succeeded} akun multi.`
+        );
+        return;
+      }
       setPinPassword('');
       setNewPin('');
       onNotify('success', 'PIN transfer berhasil diperbarui.');
@@ -355,30 +387,16 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
                 ATUR PIN TRANSFER
               </span>
             </div>
-            <span className={`font-mono text-[10px] ${theme.textMuted}`}>
-              /v1/transfer/pin
+            <span className={`font-mono text-[10px] ${tokenAccounts.length > 0 ? 'text-emerald-400' : theme.textMuted}`}>
+              {tokenAccounts.length} akun login
             </span>
           </div>
 
-          <label className="block space-y-1">
-            <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-              AKUN TARGET
-            </span>
-            <select
-              value={resolvedPinTarget}
-              onChange={(e) => setPinTarget(e.target.value)}
-              className={`h-9 sm:h-10 w-full rounded-lg border px-3 text-xs font-medium outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
-            >
-              <option value="bank">
-                Akun Bank{bank.username ? ` (${bank.username})` : ''}
-              </option>
-              {tokenAccounts.map((acc) => (
-                <option key={acc.id} value={acc.id}>
-                  {acc.username}
-                </option>
-              ))}
-            </select>
-          </label>
+          <p className={`text-[11px] ${theme.textMuted}`}>
+            {tokenAccounts.length > 0
+              ? `Memperbarui PIN untuk semua ${tokenAccounts.length} akun multi yang login sekaligus.`
+              : 'Belum ada akun multi yang login.'}
+          </p>
 
           <div className="grid grid-cols-2 gap-2.5">
             <label className="block space-y-1">
@@ -387,6 +405,7 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
               </span>
               <input
                 type="password"
+                placeholder="Opsional"
                 value={pinPassword}
                 onChange={(e) => setPinPassword(e.target.value)}
                 className={`h-9 sm:h-10 w-full rounded-lg border px-3 text-xs font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
@@ -407,12 +426,16 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
 
           <button
             type="button"
-            disabled={busy === 'set_pin' || flatRun.running}
+            disabled={busy === 'set_pin' || flatRun.running || tokenAccounts.length === 0}
             onClick={() => void handleSetPin()}
             className={`flex h-10 w-full items-center justify-center gap-2 rounded-lg text-xs font-extrabold uppercase tracking-wider transition-colors disabled:opacity-50 ${theme.darkBtn}`}
           >
             <KeyRound className="h-3.5 w-3.5" />
-            <span>{busy === 'set_pin' ? 'MENYIMPAN PIN...' : 'UPDATE PIN TRANSFER'}</span>
+            <span>
+              {busy === 'set_pin'
+                ? 'MENYIMPAN PIN...'
+                : 'UPDATE PIN SEMUA MULTI'}
+            </span>
           </button>
         </section>
       </div>

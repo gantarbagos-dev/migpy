@@ -75,6 +75,21 @@ const NUMERIC_MIN: Record<NumericFieldKey, number> = {
   loopCount: 1,
 };
 
+const DECIMAL_FIELDS = new Set<NumericFieldKey>(['delaySocketMs', 'delayTargetMs']);
+
+function sanitizeDecimalInput(raw: string): string {
+  const normalized = raw.replace(/,/g, '.').replace(/[^\d.]/g, '');
+  const dotIdx = normalized.indexOf('.');
+  if (dotIdx === -1) return normalized;
+  const intPart = normalized.slice(0, dotIdx);
+  const fracPart = normalized.slice(dotIdx + 1).replace(/\./g, '').slice(0, 3);
+  return `${intPart}.${fracPart}`;
+}
+
+function roundDelayMs(val: number): number {
+  return Math.round(val * 1000) / 1000;
+}
+
 const NUMERIC_MAX: Record<NumericFieldKey, number> = {
   timerKickAllMs: 600_000,
   delaySocketMs: 10_000,
@@ -122,10 +137,19 @@ function normalizeDuelConfigPatch(raw: Record<string, unknown>): Partial<VoteKic
   };
   for (const key of numFields) {
     const val = raw[key];
-    const parsed = typeof val === 'number' ? val : typeof val === 'string' ? Number(val.trim()) : NaN;
+    const parsed =
+      typeof val === 'number'
+        ? val
+        : typeof val === 'string'
+          ? Number(val.trim().replace(/,/g, '.'))
+          : NaN;
     if (Number.isFinite(parsed)) {
       const min = key === 'loopCount' || key === 'kickLimitPerSec' ? 1 : 0;
-      out[key] = Math.max(min, Math.min(numMaxMap[key], Math.floor(parsed)));
+      const clamped = Math.max(min, Math.min(numMaxMap[key], parsed));
+      out[key] =
+        key === 'delaySocketMs' || key === 'delayTargetMs'
+          ? roundDelayMs(clamped)
+          : Math.floor(clamped);
     }
   }
   if (raw.targetOrder === 'ascending' || raw.targetOrder === 'descending' || raw.targetOrder === 'random') {
@@ -204,18 +228,25 @@ function loadDuelPresets(): SavedDuelPreset[] {
 function clampNumericField(key: NumericFieldKey, raw: string, fallback: number): number {
   const min = NUMERIC_MIN[key];
   const max = NUMERIC_MAX[key];
-  const trimmed = raw.trim();
-  if (!trimmed) return Math.max(min, Math.min(max, fallback));
+  const isDecimal = DECIMAL_FIELDS.has(key);
+  const trimmed = raw.trim().replace(/,/g, '.');
+  if (!trimmed || trimmed === '.') {
+    const clampedFallback = Math.max(min, Math.min(max, fallback));
+    return isDecimal ? roundDelayMs(clampedFallback) : Math.floor(clampedFallback);
+  }
   const parsed = Number(trimmed);
-  if (!Number.isFinite(parsed)) return Math.max(min, Math.min(max, fallback));
-  return Math.max(min, Math.min(max, Math.floor(parsed)));
+  if (!Number.isFinite(parsed)) {
+    const clampedFallback = Math.max(min, Math.min(max, fallback));
+    return isDecimal ? roundDelayMs(clampedFallback) : Math.floor(clampedFallback);
+  }
+  const clamped = Math.max(min, Math.min(max, parsed));
+  return isDecimal ? roundDelayMs(clamped) : Math.floor(clamped);
 }
 
 interface ServerCountdownRowProps {
   theme: UiThemeTokens;
   voteTimer: VoteTimerState;
   serverTimeMs: number;
-  timerKickAllMs: number;
   onResetTimer: () => void;
 }
 
@@ -224,7 +255,6 @@ const ServerCountdownRow: React.FC<ServerCountdownRowProps> = memo(
     theme,
     voteTimer,
     serverTimeMs,
-    timerKickAllMs,
     onResetTimer,
   }) => {
     const inputRef = useRef<HTMLInputElement | null>(null);
@@ -244,8 +274,8 @@ const ServerCountdownRow: React.FC<ServerCountdownRowProps> = memo(
       const fallbackDeadlinePerf =
         vt.serverDeadlineMs === null ? performance.now() + Math.max(0, vt.remainingMs) : null;
 
-      let rafId = 0;
       let stopped = false;
+      let timer: ReturnType<typeof setInterval> | null = null;
 
       const updateDom = () => {
         if (stopped) return;
@@ -260,18 +290,18 @@ const ServerCountdownRow: React.FC<ServerCountdownRowProps> = memo(
             inputRef.current.value = nextStr;
           }
         }
-        if (remaining > 0) {
-          rafId = requestAnimationFrame(updateDom);
+        if (remaining <= 0 && timer) {
+          clearInterval(timer);
+          timer = null;
         }
       };
 
       const onWake = () => {
-        if (rafId) cancelAnimationFrame(rafId);
         updateDom();
       };
 
       updateDom();
-      const backupInterval = setInterval(updateDom, 50);
+      timer = setInterval(updateDom, 33);
       if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', onWake);
       }
@@ -280,8 +310,7 @@ const ServerCountdownRow: React.FC<ServerCountdownRowProps> = memo(
       }
       return () => {
         stopped = true;
-        if (rafId) cancelAnimationFrame(rafId);
-        clearInterval(backupInterval);
+        if (timer) clearInterval(timer);
         if (typeof document !== 'undefined') {
           document.removeEventListener('visibilitychange', onWake);
         }
@@ -339,11 +368,6 @@ const ServerCountdownRow: React.FC<ServerCountdownRowProps> = memo(
                   ? `Server Vote${voteTimer.detectedTarget ? ` (${voteTimer.detectedTarget})` : ''} · Jeda -${voteTimer.detectedLagMs}ms`
                   : 'Timer Server'}
             </span>
-            <span className={voteTimer.triggeredKickAll ? 'font-bold text-emerald-400' : 'text-sky-400'}>
-              {voteTimer.triggeredKickAll
-                ? `KickAll Terpicu (<= ${timerKickAllMs}ms)`
-                : `Auto KickAll <= ${timerKickAllMs}ms`}
-            </span>
           </div>
         )}
       </div>
@@ -351,7 +375,6 @@ const ServerCountdownRow: React.FC<ServerCountdownRowProps> = memo(
   },
   (prev, next) =>
     prev.theme === next.theme &&
-    prev.timerKickAllMs === next.timerKickAllMs &&
     prev.voteTimer.runSeq === next.voteTimer.runSeq &&
     prev.voteTimer.running === next.voteTimer.running &&
     prev.voteTimer.awaitingReset === next.voteTimer.awaitingReset &&
@@ -550,25 +573,6 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     () => accounts.filter((a) => a.phase === 'ready').length,
     [accounts]
   );
-  const inRoomCount = useMemo(() => {
-    const targetLower = roomInput.trim().toLowerCase();
-    const targetCompact = targetLower.replace(/\s+/g, ' ');
-    const targetHyphen = targetCompact.replace(/[\s-]+/g, '-');
-    const matchesRoom = (r?: string | null) => {
-      if (!r) return false;
-      const rl = r.trim().toLowerCase();
-      return (
-        rl === targetLower ||
-        rl.replace(/\s+/g, ' ') === targetCompact ||
-        rl.replace(/[\s-]+/g, '-') === targetHyphen
-      );
-    };
-    return accounts.filter((a) => {
-      if (a.phase !== 'ready') return false;
-      if (!targetLower) return a.joinedRooms.length > 0;
-      return a.joinedRooms.some((r) => matchesRoom(r)) || matchesRoom(a.activeRoom);
-    }).length;
-  }, [accounts, roomInput]);
   const totalCount = accounts.length;
   const targetSet = useMemo(
     () => new Set(localCfg.targets.map((t) => t.toLowerCase())),
@@ -664,13 +668,14 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
   };
 
   const handleNumericDraftChange = (key: NumericFieldKey, value: string) => {
-    // Allow empty string or natural digit editing without jumping to 0 or 1 mid-typing
-    const cleaned = value.replace(/[^\d]/g, '');
+    const isDecimal = DECIMAL_FIELDS.has(key);
+    const cleaned = isDecimal ? sanitizeDecimalInput(value) : value.replace(/[^\d]/g, '');
     dirtyFieldsRef.current.add(key);
     const nextDrafts = { ...latestDraftsRef.current, [key]: cleaned };
     latestDraftsRef.current = nextDrafts;
     setNumDrafts(nextDrafts);
-    if (cleaned !== '') {
+    const readyToParse = cleaned !== '' && cleaned !== '.' && !cleaned.endsWith('.');
+    if (readyToParse) {
       const parsed = clampNumericField(key, cleaned, localCfg[key]);
       setLocalCfg((prev) => ({ ...prev, [key]: parsed }));
     }
@@ -679,7 +684,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     }
     debounceTimerRef.current = setTimeout(() => {
       debounceTimerRef.current = null;
-      if (cleaned !== '') {
+      if (readyToParse) {
         flushDirtyNumericPatch(nextDrafts);
       }
     }, 400);
@@ -1245,7 +1250,6 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
             theme={theme}
             voteTimer={voteTimer}
             serverTimeMs={serverTimeMs}
-            timerKickAllMs={localCfg.timerKickAllMs}
             onResetTimer={stableResetTimer}
           />
         </section>
@@ -1257,11 +1261,6 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
               Socket{' '}
               <span className={readyCount > 0 ? 'font-bold text-emerald-400' : 'font-bold text-rose-400'}>
                 {readyCount}/{totalCount}
-              </span>
-              {' · '}
-              Room{' '}
-              <span className={inRoomCount > 0 ? 'font-bold text-sky-400' : theme.textMuted}>
-                {inRoomCount}/{readyCount}
               </span>
             </span>
             <div>
@@ -1317,7 +1316,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
               </span>
               <input
                 type="text"
-                inputMode="numeric"
+                inputMode="decimal"
                 value={numDrafts.delaySocketMs}
                 onFocus={() => {
                   focusedFieldRef.current = 'delaySocketMs';
@@ -1333,7 +1332,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
               </span>
               <input
                 type="text"
-                inputMode="numeric"
+                inputMode="decimal"
                 value={numDrafts.delayTargetMs}
                 onFocus={() => {
                   focusedFieldRef.current = 'delayTargetMs';

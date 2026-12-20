@@ -44,8 +44,8 @@ import {
   redactLogPayload,
 } from './migPyProtocol.ts';
 
-const MAX_LOGS = 200;
-const MAX_ROOM_EVENTS = 100;
+const MAX_LOGS = 80;
+const MAX_ROOM_EVENTS = 50;
 const MAX_TARGET_LIST = 10;
 
 interface PendingJoinRequest {
@@ -543,8 +543,8 @@ export class MigPyEngine {
     };
   }
 
-  private scheduleEmit(delayMs = 120): void {
-    if (this.destroyed || this.broadcastTimer || this.fastBroadcastTimer) return;
+  private scheduleEmit(delayMs = 200): void {
+    if (this.destroyed || this.listeners.size === 0 || this.broadcastTimer || this.fastBroadcastTimer) return;
     this.broadcastTimer = setTimeout(() => {
       this.broadcastTimer = null;
       if (this.destroyed || this.listeners.size === 0) return;
@@ -559,7 +559,7 @@ export class MigPyEngine {
     }, delayMs);
   }
 
-  private scheduleFastEmit(delayMs = 16): void {
+  private scheduleFastEmit(delayMs = 75): void {
     if (this.destroyed || this.listeners.size === 0) return;
     if (this.broadcastTimer) {
       clearTimeout(this.broadcastTimer);
@@ -577,7 +577,7 @@ export class MigPyEngine {
           // ignore
         }
       }
-    }, Math.max(0, delayMs));
+    }, Math.max(16, delayMs));
   }
 
   private emitNow(): void {
@@ -625,9 +625,6 @@ export class MigPyEngine {
     if (this.logs.length > MAX_LOGS) {
       this.logs.length = MAX_LOGS;
     }
-    if (!params.silent) {
-      this.scheduleEmit();
-    }
   }
 
   private addRoomEvent(event: Omit<RoomTextEvent, 'id' | 'timestamp'>): void {
@@ -639,48 +636,52 @@ export class MigPyEngine {
     if (this.roomEvents.length > MAX_ROOM_EVENTS) {
       this.roomEvents.length = MAX_ROOM_EVENTS;
     }
-    this.scheduleEmit();
   }
 
-  public getSnapshot(): MigPyEngineSnapshot {
+  private mapAccountState(a: InternalAccount, now = Date.now()): MigPyAccountState {
+    const cooldownObj: Record<string, number> = {};
+    for (const [rm, until] of a.cooldownUntilByRoom.entries()) {
+      if (until > now) cooldownObj[rm] = until;
+    }
+    return {
+      id: a.id,
+      slotIndex: a.slotIndex,
+      username: a.username,
+      invisible: a.invisible,
+      phase: a.phase,
+      hasToken: Boolean(a.token),
+      hasRefreshToken: Boolean(a.refreshToken),
+      tokenExpiresAtMs: a.tokenExpiresAtMs,
+      udpSessionId: a.udpSessionId !== null ? a.udpSessionId.toString() : null,
+      joinedRooms: Array.from(a.joinedRooms),
+      activeRoom: a.activeRoom,
+      balance: a.balance,
+      lastError: a.lastError,
+      lastErrorCode: a.lastErrorCode,
+      lastPingSentAt: a.lastPingSentAt,
+      lastPongAt: a.lastPongAt,
+      lastIncomingAtMs: a.lastIncomingAtMs,
+      latencyMs: a.latencyMs,
+      reconnectAttempt: a.reconnectAttempt,
+      authRetryCount: a.authRetryCount,
+      autoReconnect: a.autoReconnect,
+      cooldownUntilByRoom: cooldownObj,
+      profile: a.profile,
+      messagesSent: a.messagesSent,
+      kicksSent: a.kicksSent,
+      connectedAt: a.connectedAt,
+    };
+  }
+
+  public getSnapshot(options?: {
+    includeLogs?: boolean;
+    includeRoomEvents?: boolean;
+  }): MigPyEngineSnapshot {
     this.snapshotSeq += 1;
+    const snapshotNowMs = Date.now();
     const accountList: MigPyAccountState[] = Array.from(this.accounts.values())
       .sort((a, b) => (a.slotIndex ?? 999) - (b.slotIndex ?? 999) || a.username.localeCompare(b.username))
-      .map((a) => {
-        const cooldownObj: Record<string, number> = {};
-        const now = Date.now();
-        for (const [rm, until] of a.cooldownUntilByRoom.entries()) {
-          if (until > now) cooldownObj[rm] = until;
-        }
-        return {
-          id: a.id,
-          slotIndex: a.slotIndex,
-          username: a.username,
-          invisible: a.invisible,
-          phase: a.phase,
-          hasToken: Boolean(a.token),
-          hasRefreshToken: Boolean(a.refreshToken),
-          tokenExpiresAtMs: a.tokenExpiresAtMs,
-          udpSessionId: a.udpSessionId !== null ? a.udpSessionId.toString() : null,
-          joinedRooms: Array.from(a.joinedRooms),
-          activeRoom: a.activeRoom,
-          balance: a.balance,
-          lastError: a.lastError,
-          lastErrorCode: a.lastErrorCode,
-          lastPingSentAt: a.lastPingSentAt,
-          lastPongAt: a.lastPongAt,
-          lastIncomingAtMs: a.lastIncomingAtMs,
-          latencyMs: a.latencyMs,
-          reconnectAttempt: a.reconnectAttempt,
-          authRetryCount: a.authRetryCount,
-          autoReconnect: a.autoReconnect,
-          cooldownUntilByRoom: cooldownObj,
-          profile: a.profile,
-          messagesSent: a.messagesSent,
-          kicksSent: a.kicksSent,
-          connectedAt: a.connectedAt,
-        };
-      });
+      .map((a) => this.mapAccountState(a, snapshotNowMs));
 
     const roomsObj: Record<string, RoomDetails> = {};
     for (const [k, v] of this.rooms.entries()) {
@@ -690,7 +691,6 @@ export class MigPyEngine {
       };
     }
 
-    const snapshotNowMs = Date.now();
     return {
       engineInstanceId: this.engineInstanceId,
       snapshotSeq: this.snapshotSeq,
@@ -698,7 +698,7 @@ export class MigPyEngine {
       config: { ...this.config },
       accounts: accountList,
       rooms: roomsObj,
-      roomEvents: [...this.roomEvents],
+      roomEvents: options?.includeRoomEvents ? [...this.roomEvents] : [],
       voteKickConfig: {
         ...this.voteKickConfig,
         targets: [...this.voteKickConfig.targets],
@@ -714,7 +714,7 @@ export class MigPyEngine {
       },
       floodRun: { ...this.floodRun },
       guard: this.getGuardSnapshot(),
-      logs: [...this.logs],
+      logs: options?.includeLogs ? [...this.logs] : [],
     };
   }
 
@@ -1010,7 +1010,7 @@ export class MigPyEngine {
       } else {
         this.emitNow();
       }
-      return this.getSnapshot().accounts.find((a) => a.id === acc.id)!;
+      return this.mapAccountState(acc);
     } catch (err) {
       const typedErr = err as Error & { code?: string };
       acc.phase = 'error';
@@ -1048,7 +1048,9 @@ export class MigPyEngine {
 
     const seenUsers = new Set<string>();
     const uniqueSlots: Array<{ slotIndex: number; username: string; password: string; invisible?: boolean }> = [];
+    const MAX_MULTI_LOGIN_SLOTS = 10;
     for (const slot of valid) {
+      if (uniqueSlots.length >= MAX_MULTI_LOGIN_SLOTS) break;
       const cleanUser = slot.username.trim();
       const lower = cleanUser.toLowerCase();
       if (seenUsers.has(lower)) continue;
@@ -4658,10 +4660,10 @@ export class MigPyEngine {
       this.voteKickConfig.kickLimitPerSec = Math.max(1, Math.min(500, Math.floor(patch.kickLimitPerSec)));
     }
     if (typeof patch.delaySocketMs === 'number' && Number.isFinite(patch.delaySocketMs)) {
-      this.voteKickConfig.delaySocketMs = Math.max(0, Math.min(10_000, Math.floor(patch.delaySocketMs)));
+      this.voteKickConfig.delaySocketMs = Math.max(0, Math.min(10_000, Math.round(patch.delaySocketMs * 1000) / 1000));
     }
     if (typeof patch.delayTargetMs === 'number' && Number.isFinite(patch.delayTargetMs)) {
-      this.voteKickConfig.delayTargetMs = Math.max(0, Math.min(10_000, Math.floor(patch.delayTargetMs)));
+      this.voteKickConfig.delayTargetMs = Math.max(0, Math.min(10_000, Math.round(patch.delayTargetMs * 1000) / 1000));
     }
     if (typeof patch.delayMs === 'number' && Number.isFinite(patch.delayMs)) {
       this.voteKickConfig.delayMs = Math.max(0, Math.min(10_000, Math.floor(patch.delayMs)));
@@ -8273,11 +8275,83 @@ export class MigPyEngine {
       headers,
       body: JSON.stringify({ password: params.password, newPin: params.newPin }),
     });
-    const body = (await res.json()) as Record<string, unknown>;
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) {
       const dataObj = (body.data && typeof body.data === 'object' ? body.data : {}) as Record<string, unknown>;
-      throw new Error(typeof dataObj.message === 'string' ? dataObj.message : 'Gagal set PIN transfer.');
+      const msg =
+        typeof dataObj.message === 'string'
+          ? dataObj.message
+          : typeof body.message === 'string'
+            ? body.message
+            : 'Gagal set PIN transfer.';
+      throw new Error(msg);
     }
+  }
+
+  public async setTransferPinAllMulti(params: {
+    password?: string;
+    newPin: string;
+  }): Promise<{
+    total: number;
+    succeeded: number;
+    failed: Array<{ username: string; error: string }>;
+  }> {
+    const newPin = params.newPin.trim();
+    if (!newPin) throw new Error('Masukkan PIN baru.');
+
+    const loggedInAccounts = Array.from(this.accounts.values()).filter((acc) => Boolean(acc.token));
+    if (loggedInAccounts.length === 0) {
+      throw new Error('Belum ada akun multi yang login.');
+    }
+
+    const overridePassword = typeof params.password === 'string' ? params.password : '';
+    const settled = await Promise.allSettled(
+      loggedInAccounts.map(async (acc) => {
+        const effectivePassword = overridePassword.length > 0 ? overridePassword : acc.password;
+        if (!effectivePassword) {
+          throw new Error('Password akun tidak tersedia.');
+        }
+        await this.setTransferPin({
+          target: acc.id,
+          password: effectivePassword,
+          newPin,
+        });
+        return acc.username;
+      })
+    );
+
+    let succeeded = 0;
+    const failed: Array<{ username: string; error: string }> = [];
+    settled.forEach((entry, idx) => {
+      const username = loggedInAccounts[idx]?.username || `akun-${idx + 1}`;
+      if (entry.status === 'fulfilled') {
+        succeeded += 1;
+      } else {
+        failed.push({
+          username,
+          error: (entry.reason as Error)?.message || 'Gagal set PIN transfer.',
+        });
+      }
+    });
+
+    this.addLog({
+      direction: 'system',
+      accountId: 'transfer',
+      username: 'ALL_MULTI',
+      channel: 'REST',
+      frameType: 'BATCH_SET_TRANSFER_PIN',
+      payload: {
+        total: loggedInAccounts.length,
+        succeeded,
+        failedCount: failed.length,
+      },
+    });
+
+    return {
+      total: loggedInAccounts.length,
+      succeeded,
+      failed,
+    };
   }
 
   public async runFlatTransfer(params: {

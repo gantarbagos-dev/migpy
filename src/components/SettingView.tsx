@@ -44,11 +44,11 @@ interface SavedPresetEntry {
 }
 
 const PRESET_STORAGE_KEY = 'migpy_account_presets_v1';
+const MAX_LOGIN_SLOTS = 10;
 
 function normalizePresetSlots(raw: unknown): AccountSlotDraft[] {
   const arr = Array.isArray(raw) ? raw : [];
-  const targetLen = Math.max(10, arr.length);
-  return Array.from({ length: targetLen }, (_, idx) => {
+  return Array.from({ length: MAX_LOGIN_SLOTS }, (_, idx) => {
     const item = (arr[idx] && typeof arr[idx] === 'object'
       ? arr[idx]
       : {}) as Partial<AccountSlotDraft>;
@@ -61,42 +61,12 @@ function normalizePresetSlots(raw: unknown): AccountSlotDraft[] {
   });
 }
 
-function appendAccountSlots(
-  current: AccountSlotDraft[],
+function replaceAccountSlots(
   incoming: AccountSlotDraft[]
-): { nextSlots: AccountSlotDraft[]; addedCount: number } {
-  const incomingAccounts = incoming.filter((s) => s.username.trim() || s.password);
-  if (incomingAccounts.length === 0) {
-    return { nextSlots: current, addedCount: 0 };
-  }
-
-  let lastFilledIdx = -1;
-  for (let i = current.length - 1; i >= 0; i--) {
-    if (current[i].username.trim() || current[i].password) {
-      lastFilledIdx = i;
-      break;
-    }
-  }
-
-  const insertAt = lastFilledIdx + 1;
-  const totalLen = Math.max(10, current.length, insertAt + incomingAccounts.length);
-  const nextSlots: AccountSlotDraft[] = Array.from({ length: totalLen }, (_, idx) => {
-    const existing = current[idx];
-    if (idx >= insertAt && idx - insertAt < incomingAccounts.length) {
-      const inc = incomingAccounts[idx - insertAt];
-      return {
-        slotIndex: idx + 1,
-        username: inc.username.trim(),
-        password: inc.password,
-        invisible: Boolean(inc.invisible),
-      };
-    }
-    return existing
-      ? { ...existing, slotIndex: idx + 1 }
-      : { slotIndex: idx + 1, username: '', password: '', invisible: false };
-  });
-
-  return { nextSlots, addedCount: incomingAccounts.length };
+): { nextSlots: AccountSlotDraft[]; loadedCount: number } {
+  const normalized = normalizePresetSlots(incoming);
+  const loadedCount = normalized.filter((s) => s.username.trim() || s.password).length;
+  return { nextSlots: normalized, loadedCount };
 }
 
 function readSavedPresets(): SavedPresetEntry[] {
@@ -202,6 +172,10 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
   };
 
   const handleAddSlot = () => {
+    if (slots.length >= MAX_LOGIN_SLOTS) {
+      onNotify('error', `Maksimal daftar login multi adalah ${MAX_LOGIN_SLOTS} slot.`);
+      return;
+    }
     const nextIdx = slots.length + 1;
     onChangeSlots([
       ...slots,
@@ -290,9 +264,9 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
         const lines = text
           .split(/\r?\n/)
           .map((l) => l.trim())
-          .filter(Boolean);
-        const targetLen = Math.max(10, lines.length);
-        merged = Array.from({ length: targetLen }, (_, idx) => {
+          .filter(Boolean)
+          .slice(0, MAX_LOGIN_SLOTS);
+        merged = Array.from({ length: MAX_LOGIN_SLOTS }, (_, idx) => {
           const line = lines[idx];
           if (!line) {
             return { slotIndex: idx + 1, username: '', password: '', invisible: false };
@@ -325,14 +299,14 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
       setPresetName(importedName);
       setPresetFormat(importedFormat);
 
-      const { nextSlots, addedCount } = appendAccountSlots(slots, merged);
+      const { nextSlots, loadedCount } = replaceAccountSlots(merged);
       onChangeSlots(nextSlots);
       setShowLoadDrawer(false);
       onNotify(
         'success',
-        addedCount > 0
-          ? `${addedCount} akun dari "${file.name}" ditambahkan (total ${nextSlots.length} slot).`
-          : `File "${file.name}" tidak memiliki akun untuk ditambahkan.`
+        loadedCount > 0
+          ? `${loadedCount} akun dari "${file.name}" dimuat (maksimal ${MAX_LOGIN_SLOTS} slot).`
+          : `File "${file.name}" tidak memiliki akun untuk dimuat.`
       );
     } catch {
       onNotify('error', 'Format file preset tidak valid.');
@@ -597,15 +571,15 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
                       <button
                         type="button"
                         onClick={() => {
-                          const { nextSlots, addedCount } = appendAccountSlots(slots, p.slots);
+                          const { nextSlots, loadedCount } = replaceAccountSlots(p.slots);
                           onChangeSlots(nextSlots);
                           setPresetName(p.name);
                           setPresetFormat(p.format);
                           setShowLoadDrawer(false);
                           onNotify(
                             'success',
-                            addedCount > 0
-                              ? `${addedCount} akun dari "${p.name}" ditambahkan (total ${nextSlots.length} slot).`
+                            loadedCount > 0
+                              ? `${loadedCount} akun dari "${p.name}" dimuat (maksimal ${MAX_LOGIN_SLOTS} slot).`
                               : `Preset "${p.name}" kosong.`
                           );
                         }}
@@ -751,14 +725,15 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
           {/* Slot List Footer: Slot Count + Tambah Slot (+) + Hapus Semua ke 10 Slot (Sampah) */}
           <div className={`flex items-center justify-between gap-2 border-t px-3 py-2 sm:px-4 ${theme.cardBorder}`}>
             <span className={`font-mono text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-              SLOT LOGIN: <strong className={theme.textPrimary}>{slots.length}</strong>
+              SLOT LOGIN: <strong className={theme.textPrimary}>{slots.length}/{MAX_LOGIN_SLOTS}</strong>
             </span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                disabled={slots.length >= MAX_LOGIN_SLOTS}
                 onClick={handleAddSlot}
                 aria-label="Tambah slot login socket"
-                className={`inline-flex h-8 w-9 items-center justify-center rounded-lg text-xs font-extrabold transition-colors ${theme.limeBtn}`}
+                className={`inline-flex h-8 w-9 items-center justify-center rounded-lg text-xs font-extrabold transition-colors disabled:opacity-40 ${theme.limeBtn}`}
               >
                 <Plus className="h-4 w-4 stroke-[2.5]" />
               </button>

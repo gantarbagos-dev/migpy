@@ -1,16 +1,15 @@
-import React, { memo, useCallback, useEffect, useState } from 'react';
+import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertCircle,
-  CheckCircle2,
   Flame,
+  Lock,
   Settings,
   ShieldCheck,
   Swords,
   TrendingUp,
 } from 'lucide-react';
 import type { UiThemeId } from './types';
-import { UI_THEMES } from './lib/themes';
-import { useMigPyEngine } from './lib/api';
+import { UI_THEMES, type UiThemeTokens } from './lib/themes';
+import { apiRequest, subscribeFeatureUnlock, useMigPyEngine } from './lib/api';
 import { SettingView, type AccountSlotDraft } from './components/SettingView';
 import { DuelView } from './components/DuelView';
 import { FloodView } from './components/FloodView';
@@ -37,30 +36,115 @@ const TabFreezeGate = memo<{ active: boolean; children: React.ReactNode }>(
   (prev, next) => !prev.active && !next.active
 );
 
+const MAX_LOGIN_SLOTS = 10;
+const LOCKED_TABS: ReadonlySet<MainTab> = new Set<MainTab>(['flood', 'guard']);
+
+function clampSlotsToMaxTen(raw: Array<Partial<AccountSlotDraft>>): AccountSlotDraft[] {
+  return Array.from({ length: MAX_LOGIN_SLOTS }, (_, idx) => {
+    const item = raw[idx];
+    return {
+      slotIndex: idx + 1,
+      username: typeof item?.username === 'string' ? item.username : '',
+      password: typeof item?.password === 'string' ? item.password : '',
+      invisible: Boolean(item?.invisible),
+    };
+  });
+}
+
 function createDefaultSlots(): AccountSlotDraft[] {
   try {
     const saved = localStorage.getItem('migpy_active_slots_v1');
     if (saved) {
       const parsed = JSON.parse(saved) as Array<Partial<AccountSlotDraft>>;
-      if (Array.isArray(parsed) && parsed.length >= 10) {
-        return parsed.map((item, idx) => ({
-          slotIndex: idx + 1,
-          username: typeof item?.username === 'string' ? item.username : '',
-          password: typeof item?.password === 'string' ? item.password : '',
-          invisible: Boolean(item?.invisible),
-        }));
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return clampSlotsToMaxTen(parsed);
       }
     }
   } catch {
     // ignore
   }
-  return Array.from({ length: 10 }, (_, idx) => ({
-    slotIndex: idx + 1,
-    username: '',
-    password: '',
-    invisible: false,
-  }));
+  return clampSlotsToMaxTen([]);
 }
+
+interface PinLockCardProps {
+  theme: UiThemeTokens;
+  tabLabel: 'FLOOD' | 'GUARD';
+  onUnlocked: () => void;
+  onNotify: (type: 'success' | 'error', message: string) => void;
+}
+
+const PinLockCard: React.FC<PinLockCardProps> = memo(({ theme, tabLabel, onUnlocked, onNotify }) => {
+  const [pin, setPin] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = pin.trim();
+    if (!clean) {
+      setErrorMsg('Masukkan PIN terlebih dahulu.');
+      return;
+    }
+    setSubmitting(true);
+    setErrorMsg(null);
+    try {
+      await apiRequest('/api/lock/unlock', 'POST', { pin: clean });
+      setPin('');
+      onUnlocked();
+      onNotify('success', 'Tab FLOOD & GUARD berhasil dibuka.');
+    } catch (err) {
+      const msg = (err as Error).message || 'PIN salah.';
+      setErrorMsg(msg);
+      onNotify('error', msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <section
+      className={`mx-auto max-w-sm rounded-xl border p-5 text-center space-y-4 ${theme.cardBg} ${theme.cardBorder}`}
+    >
+      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-400">
+        <Lock className="h-5 w-5" />
+      </div>
+      <div className="space-y-1">
+        <h2 className="text-sm font-extrabold uppercase tracking-wider">
+          Tab {tabLabel} Terkunci
+        </h2>
+        <p className={`text-xs ${theme.textMuted}`}>
+          Masukkan PIN untuk membuka dan menggunakan fitur FLOOD &amp; GUARD.
+        </p>
+      </div>
+      <form onSubmit={(e) => void handleSubmit(e)} className="space-y-2.5">
+        <input
+          type="password"
+          inputMode="numeric"
+          autoComplete="off"
+          maxLength={12}
+          aria-label="PIN buka kunci tab Flood dan Guard"
+          value={pin}
+          onChange={(e) => {
+            setPin(e.target.value.replace(/[^\d]/g, ''));
+            if (errorMsg) setErrorMsg(null);
+          }}
+          className={`h-10 w-full rounded-xl border px-3 text-center font-mono text-base font-bold tracking-[0.35em] outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+        />
+        {errorMsg && (
+          <p className="text-xs font-medium text-rose-400">{errorMsg}</p>
+        )}
+        <button
+          type="submit"
+          disabled={submitting}
+          className={`flex h-10 w-full items-center justify-center gap-2 rounded-xl text-xs font-extrabold uppercase tracking-wider disabled:opacity-50 ${theme.limeBtn}`}
+        >
+          <Lock className="h-3.5 w-3.5" />
+          <span>{submitting ? 'MEMERIKSA...' : 'BUKA KUNCI'}</span>
+        </button>
+      </form>
+    </section>
+  );
+});
 
 export default function App() {
   const { snapshot, bridgeConnected } = useMigPyEngine();
@@ -71,9 +155,15 @@ export default function App() {
   });
   const [slots, setSlots] = useState<AccountSlotDraft[]>(createDefaultSlots);
   const [roomInput, setRoomInput] = useState<string>('goths');
-  const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [featureUnlocked, setFeatureUnlocked] = useState<boolean>(false);
 
   const theme = UI_THEMES[themeId];
+
+  useEffect(() => {
+    return subscribeFeatureUnlock((unlocked) => {
+      setFeatureUnlocked(unlocked);
+    });
+  }, []);
 
   useEffect(() => {
     if (theme.isDark) {
@@ -83,14 +173,32 @@ export default function App() {
     }
   }, [theme.isDark]);
 
-  const handleChangeSlots = useCallback((next: AccountSlotDraft[]) => {
-    setSlots(next);
-    if (localStorage.getItem('migpy_device_lock') === '1') {
-      try {
-        localStorage.setItem('migpy_active_slots_v1', JSON.stringify(next));
-      } catch {
-        // ignore quota errors
+  const slotPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (slotPersistTimerRef.current) {
+        clearTimeout(slotPersistTimerRef.current);
+        slotPersistTimerRef.current = null;
       }
+    };
+  }, []);
+
+  const handleChangeSlots = useCallback((next: AccountSlotDraft[]) => {
+    const clamped = clampSlotsToMaxTen(next);
+    setSlots(clamped);
+    if (localStorage.getItem('migpy_device_lock') === '1') {
+      if (slotPersistTimerRef.current) {
+        clearTimeout(slotPersistTimerRef.current);
+      }
+      slotPersistTimerRef.current = setTimeout(() => {
+        slotPersistTimerRef.current = null;
+        try {
+          localStorage.setItem('migpy_active_slots_v1', JSON.stringify(clamped));
+        } catch {
+          // ignore quota errors
+        }
+      }, 250);
     }
   }, []);
 
@@ -99,15 +207,18 @@ export default function App() {
     localStorage.setItem('migpy_ui_theme', next);
   }, []);
 
-  const notify = useCallback((type: 'success' | 'error', message: string) => {
-    setToast({ type, message });
+  const notify = useCallback((_type: 'success' | 'error', _message: string) => {
+    // Penjelasan toast saat tombol ditekan dinonaktifkan
   }, []);
 
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 4000);
-    return () => clearTimeout(timer);
-  }, [toast]);
+  const handleLockFeatures = useCallback(async () => {
+    try {
+      await apiRequest('/api/lock/lock', 'POST');
+    } catch {
+      // still lock locally
+    }
+    setFeatureUnlocked(false);
+  }, []);
 
   return (
     <div className={`min-h-screen flex flex-col ${theme.pageBg}`}>
@@ -122,6 +233,7 @@ export default function App() {
           >
             {NAV_ITEMS.map(({ id, label, Icon }) => {
               const active = activeTab === id;
+              const isLocked = LOCKED_TABS.has(id) && !featureUnlocked;
               return (
                 <button
                   key={id}
@@ -131,7 +243,11 @@ export default function App() {
                     active ? theme.limeBtn : theme.tabInactive
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  {isLocked ? (
+                    <Lock className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                  ) : (
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                  )}
                   <span>{label}</span>
                 </button>
               );
@@ -176,24 +292,66 @@ export default function App() {
 
           <div className={activeTab === 'flood' ? '' : 'hidden'} aria-hidden={activeTab !== 'flood'}>
             <TabFreezeGate active={activeTab === 'flood'}>
-              <FloodView
-                theme={theme}
-                accounts={snapshot.accounts}
-                floodRun={snapshot.floodRun}
-                roomInput={roomInput}
-                onChangeRoomInput={setRoomInput}
-                onNotify={notify}
-              />
+              {featureUnlocked ? (
+                <div className="space-y-2.5">
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => void handleLockFeatures()}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[11px] font-bold uppercase tracking-wider ${theme.darkBtn}`}
+                    >
+                      <Lock className="h-3 w-3" />
+                      <span>KUNCI TAB</span>
+                    </button>
+                  </div>
+                  <FloodView
+                    theme={theme}
+                    accounts={snapshot.accounts}
+                    floodRun={snapshot.floodRun}
+                    roomInput={roomInput}
+                    onChangeRoomInput={setRoomInput}
+                    onNotify={notify}
+                  />
+                </div>
+              ) : (
+                <PinLockCard
+                  theme={theme}
+                  tabLabel="FLOOD"
+                  onUnlocked={() => setFeatureUnlocked(true)}
+                  onNotify={notify}
+                />
+              )}
             </TabFreezeGate>
           </div>
 
           <div className={activeTab === 'guard' ? '' : 'hidden'} aria-hidden={activeTab !== 'guard'}>
             <TabFreezeGate active={activeTab === 'guard'}>
-              <GuardView
-                theme={theme}
-                guard={snapshot.guard}
-                onNotify={notify}
-              />
+              {featureUnlocked ? (
+                <div className="space-y-2.5">
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => void handleLockFeatures()}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[11px] font-bold uppercase tracking-wider ${theme.darkBtn}`}
+                    >
+                      <Lock className="h-3 w-3" />
+                      <span>KUNCI TAB</span>
+                    </button>
+                  </div>
+                  <GuardView
+                    theme={theme}
+                    guard={snapshot.guard}
+                    onNotify={notify}
+                  />
+                </div>
+              ) : (
+                <PinLockCard
+                  theme={theme}
+                  tabLabel="GUARD"
+                  onUnlocked={() => setFeatureUnlocked(true)}
+                  onNotify={notify}
+                />
+              )}
             </TabFreezeGate>
           </div>
 
@@ -211,24 +369,6 @@ export default function App() {
           </div>
         </main>
       </div>
-
-      {toast && (
-        <div
-          role="status"
-          className={`fixed bottom-4 right-4 z-50 flex max-w-sm items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-sm ${
-            toast.type === 'success'
-              ? 'border-emerald-500/40 bg-emerald-950/95 text-emerald-200'
-              : 'border-rose-500/40 bg-rose-950/95 text-rose-200'
-          }`}
-        >
-          {toast.type === 'success' ? (
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-          ) : (
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
-          )}
-          <span className="break-words">{toast.message}</span>
-        </div>
-      )}
 
       <OfflineIndicator />
     </div>

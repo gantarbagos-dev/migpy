@@ -252,7 +252,7 @@ async function startServer(): Promise<void> {
       res.status(403).json({
         ok: false,
         code: 'PIN_REQUIRED',
-        error: 'Masukkan PIN terlebih dahulu untuk membuka tab FLOOD / GUARD.',
+        error: 'Masukkan PIN terlebih dahulu untuk membuka tab DUEL / FLOOD / GUARD.',
       });
       return;
     }
@@ -279,7 +279,7 @@ async function startServer(): Promise<void> {
       res.status(403).json({
         ok: false,
         code: 'INVALID_PIN',
-        error: 'PIN salah. Tab FLOOD dan GUARD tetap terkunci.',
+        error: 'PIN salah. Tab DUEL, FLOOD, dan GUARD tetap terkunci.',
       });
       return;
     }
@@ -295,6 +295,7 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, unlocked: false });
   });
 
+  app.use('/api/votekick', requireGuardFloodUnlock);
   app.use('/api/flood', requireGuardFloodUnlock);
   app.use('/api/guard', requireGuardFloodUnlock);
 

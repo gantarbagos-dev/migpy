@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Flame,
   Lock,
   Settings,
@@ -156,8 +157,20 @@ export default function App() {
   const [slots, setSlots] = useState<AccountSlotDraft[]>(createDefaultSlots);
   const [roomInput, setRoomInput] = useState<string>('goths');
   const [featureUnlocked, setFeatureUnlocked] = useState<boolean>(false);
+  const [showCacheWarning, setShowCacheWarning] = useState<boolean>(true);
 
   const theme = UI_THEMES[themeId];
+
+  useEffect(() => {
+    if (!showCacheWarning) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowCacheWarning(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showCacheWarning]);
 
   useEffect(() => {
     return subscribeFeatureUnlock((unlocked) => {
@@ -369,6 +382,43 @@ export default function App() {
           </div>
         </main>
       </div>
+
+      {showCacheWarning && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={() => setShowCacheWarning(false)}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="cache-warning-title"
+            className={`w-full max-w-sm rounded-xl border p-5 text-center space-y-4 ${theme.cardBg} ${theme.cardBorder}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-amber-500/35 bg-amber-500/10 text-amber-400">
+              <AlertTriangle className="h-5 w-5" />
+            </div>
+            <div className="space-y-1.5">
+              <h2
+                id="cache-warning-title"
+                className={`text-sm font-extrabold uppercase tracking-wider ${theme.textPrimary}`}
+              >
+                Peringatan Update
+              </h2>
+              <p className={`text-xs leading-relaxed ${theme.textMuted}`}>
+                Hapus cache browser Anda untuk update fitur terbaru.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCacheWarning(false)}
+              className={`flex h-10 w-full items-center justify-center rounded-lg text-xs font-extrabold uppercase tracking-wider ${theme.limeBtn}`}
+            >
+              MENGERTI
+            </button>
+          </div>
+        </div>
+      )}
 
       <OfflineIndicator />
     </div>

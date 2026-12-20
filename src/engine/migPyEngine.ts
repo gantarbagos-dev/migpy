@@ -2820,12 +2820,6 @@ export class MigPyEngine {
             this.rooms.set(serverRoomId, details);
 
             const presentSet = new Set(participants.map((p) => p.username.toLowerCase()));
-            for (const participant of participants) {
-              const lower = participant.username.toLowerCase();
-              if (this.kickedTargets.has(lower)) {
-                this.clearKickedForReenteredUser(participant.username, serverRoomId);
-              }
-            }
 
             const attemptedSet = new Set<string>();
             for (const [k, set] of this.kickAttemptedByRoom.entries()) {
@@ -4025,7 +4019,7 @@ export class MigPyEngine {
     });
     acc.kicksSent += 1;
     if (this.voteKickRun.running) {
-      this.scheduleFastEmit(16);
+      this.scheduleFastEmit();
     } else {
       this.scheduleEmit();
     }
@@ -4097,7 +4091,7 @@ export class MigPyEngine {
     const targetRoom = (roomId || acc.activeRoom || this.voteKickConfig.roomId).trim();
     if (!targetRoom) return false;
 
-    const roomKey = targetRoom.toLowerCase();
+    const roomKey = this.normalizeRoomKey(targetRoom).replace(/[\s-]+/g, '-');
     const targetKey = cleanTarget.toLowerCase();
     const cacheKey = `${roomKey}:${targetKey}`;
     let set = this.targetAbsentSocketsByRoom.get(cacheKey);
@@ -4207,6 +4201,19 @@ export class MigPyEngine {
         const kRoom = key.slice(0, -(lower.length + 1));
         if (kRoom === roomLowerKey || this.roomsLooselyMatch(kRoom, roomId)) {
           this.targetAbsentSocketsByRoom.delete(key);
+        }
+      }
+      if (!isOwnTroop) {
+        for (const cachedRoom of this.rooms.values()) {
+          if (
+            this.roomsLooselyMatch(cachedRoom.roomId, roomId) ||
+            (cachedRoom.roomName && this.roomsLooselyMatch(cachedRoom.roomName, roomId))
+          ) {
+            const nextUsers = cachedRoom.users.filter((u) => u.username.toLowerCase() !== lower);
+            if (nextUsers.length !== cachedRoom.users.length) {
+              cachedRoom.users = nextUsers;
+            }
+          }
         }
       }
     }
@@ -5233,10 +5240,6 @@ export class MigPyEngine {
     this.lastDetectedVoteKey = dedupKey;
     this.lastDetectedVoteAtMs = nowMs;
 
-    if (params.target && this.kickedTargets.has(targetLower)) {
-      this.clearKickedForReenteredUser(params.target, params.roomId);
-    }
-
     let pingLagMs = params.acc.latencyMs;
     if (pingLagMs === null) {
       const roomLatencies = Array.from(this.accounts.values())
@@ -5378,20 +5381,6 @@ export class MigPyEngine {
     if (eligibleTargets.length === 0) {
       throw new Error('Daftar TARGET kosong (tap user di daftar USER untuk memilih target).');
     }
-    // Clear stale KICKED marks for targets confirmed present in the cached roster of this room
-    for (const cachedRoom of this.rooms.values()) {
-      if (
-        this.roomsLooselyMatch(cachedRoom.roomId, roomId) ||
-        (cachedRoom.roomName && this.roomsLooselyMatch(cachedRoom.roomName, roomId))
-      ) {
-        const presentSet = new Set(cachedRoom.users.map((u) => u.username.toLowerCase()));
-        for (const t of eligibleTargets) {
-          if (presentSet.has(t.toLowerCase()) && this.kickedTargets.has(t.toLowerCase())) {
-            this.clearKickedForReenteredUser(t, cachedRoom.roomId);
-          }
-        }
-      }
-    }
     const rawTargets = eligibleTargets.filter((t) => !this.isTargetKicked(t));
     if (rawTargets.length === 0) {
       throw new Error(
@@ -5435,9 +5424,20 @@ export class MigPyEngine {
       // LOOP = pengulangan putaran kick
       let allCompletedByKick = false;
       let abortedNoSockets = false;
+      let latestTargets = rawTargets;
       for (let loop = 1; loop <= loops; loop++) {
         if (isDuelCancelled()) break;
-        const activeLoopTargets = rawTargets.filter((t) => !this.isTargetKicked(t));
+        const liveWhitelistSet = new Set(this.voteKickConfig.whitelist.map((w) => w.toLowerCase()));
+        const liveSelfSet = new Set(Array.from(this.accounts.values()).map((a) => a.username.toLowerCase()));
+        const liveTargets =
+          loop === 1
+            ? rawTargets
+            : this.voteKickConfig.targets
+                .filter((t) => !liveWhitelistSet.has(t.toLowerCase()) && !liveSelfSet.has(t.toLowerCase()))
+                .slice(0, MAX_TARGET_LIST);
+        const activeTargetsSource = liveTargets.length > 0 ? liveTargets : rawTargets;
+        latestTargets = activeTargetsSource;
+        const activeLoopTargets = activeTargetsSource.filter((t) => !this.isTargetKicked(t));
         if (activeLoopTargets.length === 0) {
           allCompletedByKick = true;
           break;
@@ -5449,7 +5449,7 @@ export class MigPyEngine {
         }
         this.voteKickRun.currentLoop = loop;
         this.voteKickRun.lastResult = `Putaran ${loop}/${loops} (${this.voteKickConfig.kickMethod})...`;
-        this.scheduleFastEmit(loop === 1 ? 0 : 16);
+        this.scheduleFastEmit(loop === 1 ? 16 : 75);
 
         const orderedTargets = orderTargets(activeLoopTargets, this.voteKickConfig.targetOrder);
 
@@ -5509,7 +5509,7 @@ export class MigPyEngine {
               break;
             }
 
-            if (!rawTargets.some((t) => !this.isTargetKicked(t))) {
+            if (!activeTargetsSource.some((t) => !this.isTargetKicked(t))) {
               allCompletedByKick = true;
               break;
             }
@@ -5524,7 +5524,7 @@ export class MigPyEngine {
                   interTargetDelayMs,
                   () =>
                     isDuelCancelled() ||
-                    !rawTargets.some((t) => !this.isTargetKicked(t)) ||
+                    !activeTargetsSource.some((t) => !this.isTargetKicked(t)) ||
                     (loop === loops && !remainingAfterTarget.some((t) => !this.isTargetKicked(t)))
                 );
               } else {
@@ -5570,7 +5570,7 @@ export class MigPyEngine {
             }
 
             // DELAY TARGET (MS) = jeda antar target yang diatur di UI
-            const hasMoreTargetsLeft = rawTargets.some((t) => !this.isTargetKicked(t));
+            const hasMoreTargetsLeft = activeTargetsSource.some((t) => !this.isTargetKicked(t));
             if (!hasMoreTargetsLeft) {
               allCompletedByKick = true;
               break;
@@ -5585,7 +5585,7 @@ export class MigPyEngine {
                   interTargetDelayMs,
                   () =>
                     isDuelCancelled() ||
-                    !rawTargets.some((t) => !this.isTargetKicked(t)) ||
+                    !activeTargetsSource.some((t) => !this.isTargetKicked(t)) ||
                     (loop === loops && !remainingAfterTarget.some((t) => !this.isTargetKicked(t)))
                 );
               } else {
@@ -5598,7 +5598,7 @@ export class MigPyEngine {
         if (
           loop < loops &&
           !isDuelCancelled() &&
-          rawTargets.some((t) => !this.isTargetKicked(t)) &&
+          activeTargetsSource.some((t) => !this.isTargetKicked(t)) &&
           Date.now() - this.duelLastRosterVerifyAtMs >= 1400
         ) {
           void this.verifyDuelKickedTargetsViaRest(roomId, myVerifyEpoch);
@@ -5616,7 +5616,7 @@ export class MigPyEngine {
                 ? `Selesai lebih cepat: semua target sudah ditandai KICKED (${this.voteKickRun.sent} kick terkirim).`
                 : `Selesai ${loops} putaran (${this.voteKickRun.sent} kick terkirim).`;
       }
-      if (rawTargets.some((t) => !this.isTargetKicked(t))) {
+      if (latestTargets.some((t) => !this.isTargetKicked(t))) {
         this.scheduleDuelPostRunVerify(roomId, myVerifyEpoch);
       }
       return { sent: this.voteKickRun.sent };

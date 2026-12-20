@@ -21,8 +21,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'MigPy Console',
-          short_name: 'MigPy',
+          name: 'migsockpy trial',
+          short_name: 'migsockpy trial',
           description:
             'Konsol klien MigPy berbasis REST API (https://api.migpy.com) dan transport UDP (gateway.migpy.com:9191) untuk login multi-akun, keep alive ganda, chat room, dan moderasi slash command.',
           theme_color: '#070B13',

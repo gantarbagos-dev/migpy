@@ -40,6 +40,8 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
   const [pinPassword, setPinPassword] = useState('');
   const [newPin, setNewPin] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [pinFeedback, setPinFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const bankUserFocusedRef = useRef(false);
   const lastSyncedBankUserRef = useRef(bank.username || '');
 
@@ -94,21 +96,25 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
 
   const handleLoginBank = async () => {
     if (!bankUsername.trim() || !bankPassword) {
-      onNotify('error', 'Isi USERNAMEBANK dan PASSWORDBANK.');
+      const msg = 'Isi USERNAMEBANK dan PASSWORDBANK.';
+      setActionFeedback({ type: 'error', text: msg });
+      onNotify('error', msg);
       return;
     }
     setBusy('login_bank');
+    setActionFeedback(null);
     try {
       const res = await apiRequest<{ bank: BankAccountState }>('/api/bank/login', 'POST', {
         username: bankUsername.trim(),
         password: bankPassword,
       });
-      onNotify(
-        'success',
-        `Bank "${res.bank.username}" berhasil login (Saldo: ${res.bank.balance}).`
-      );
+      const msg = `Bank "${res.bank.username}" berhasil login (Saldo: ${res.bank.balance}).`;
+      setActionFeedback({ type: 'success', text: msg });
+      onNotify('success', msg);
     } catch (err) {
-      onNotify('error', (err as Error).message);
+      const msg = (err as Error).message;
+      setActionFeedback({ type: 'error', text: msg });
+      onNotify('error', msg);
     } finally {
       setBusy(null);
     }
@@ -116,11 +122,16 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
 
   const handleLogoutBank = async () => {
     setBusy('logout_bank');
+    setActionFeedback(null);
     try {
       await apiRequest('/api/bank/logout', 'POST');
-      onNotify('success', 'Bank logout: daftar username dan progres flat dihapus.');
+      const msg = 'Bank logout: daftar username dan progres flat dihapus.';
+      setActionFeedback({ type: 'success', text: msg });
+      onNotify('success', msg);
     } catch (err) {
-      onNotify('error', (err as Error).message);
+      const msg = (err as Error).message;
+      setActionFeedback({ type: 'error', text: msg });
+      onNotify('error', msg);
     } finally {
       setBusy(null);
     }
@@ -139,11 +150,14 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
           }));
 
     if (fallbackAccounts.length === 0) {
-      onNotify('error', 'Belum ada username troop di tab SETTING.');
+      const msg = 'Belum ada username troop di tab SETTING.';
+      setActionFeedback({ type: 'error', text: msg });
+      onNotify('error', msg);
       return;
     }
 
     setBusy('flat');
+    setActionFeedback(null);
     try {
       const res = await apiRequest<{ flatRun: FlatRunState }>('/api/bank/flat', 'POST', {
         pin: bankPin,
@@ -152,13 +166,17 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
         bankUsername: bankUsername.trim() || undefined,
         bankPassword: bankPassword || undefined,
       });
-      if (res.flatRun.failCount > 0 && res.flatRun.successCount === 0) {
+      if (res.flatRun.failCount > 0) {
+        setActionFeedback({ type: 'error', text: res.flatRun.statusText });
         onNotify('error', res.flatRun.statusText);
       } else {
+        setActionFeedback({ type: 'success', text: res.flatRun.statusText });
         onNotify('success', res.flatRun.statusText);
       }
     } catch (err) {
-      onNotify('error', (err as Error).message);
+      const msg = (err as Error).message;
+      setActionFeedback({ type: 'error', text: msg });
+      onNotify('error', msg);
     } finally {
       setBusy(null);
     }
@@ -166,17 +184,22 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
 
   const handleEvenOut = async () => {
     setBusy('even_out');
+    setActionFeedback(null);
     try {
       const res = await apiRequest<{ flatRun: FlatRunState }>('/api/bank/even-out', 'POST', {
         pin: troopPin,
       });
-      if (res.flatRun.failCount > 0 && res.flatRun.successCount === 0) {
+      if (res.flatRun.failCount > 0) {
+        setActionFeedback({ type: 'error', text: res.flatRun.statusText });
         onNotify('error', res.flatRun.statusText);
       } else {
+        setActionFeedback({ type: 'success', text: res.flatRun.statusText });
         onNotify('success', res.flatRun.statusText);
       }
     } catch (err) {
-      onNotify('error', (err as Error).message);
+      const msg = (err as Error).message;
+      setActionFeedback({ type: 'error', text: msg });
+      onNotify('error', msg);
     } finally {
       setBusy(null);
     }
@@ -184,14 +207,19 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
 
   const handleSetPin = async () => {
     if (tokenAccounts.length === 0) {
-      onNotify('error', 'Belum ada akun multi yang login.');
+      const msg = 'Belum ada akun multi yang login.';
+      setPinFeedback({ type: 'error', text: msg });
+      onNotify('error', msg);
       return;
     }
     if (!newPin.trim()) {
-      onNotify('error', 'Masukkan PIN baru.');
+      const msg = 'Masukkan PIN baru.';
+      setPinFeedback({ type: 'error', text: msg });
+      onNotify('error', msg);
       return;
     }
     setBusy('set_pin');
+    setPinFeedback(null);
     try {
       const res = await apiRequest<{
         result?: {
@@ -208,35 +236,36 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
       if (result) {
         if (result.succeeded === 0) {
           const firstErr = result.failed[0];
-          onNotify(
-            'error',
-            firstErr
-              ? `Gagal update PIN (${result.failed.length}/${result.total}): ${firstErr.username} - ${firstErr.error}`
-              : 'Gagal memperbarui PIN transfer.'
-          );
+          const msg = firstErr
+            ? `Gagal update PIN (${result.failed.length}/${result.total}): ${firstErr.username} - ${firstErr.error}`
+            : 'Gagal memperbarui PIN transfer.';
+          setPinFeedback({ type: 'error', text: msg });
+          onNotify('error', msg);
+          return;
+        }
+        if (result.failed.length > 0) {
+          const failedNames = result.failed.map((f) => f.username).join(', ');
+          const msg = `PIN diperbarui ${result.succeeded}/${result.total} akun. Gagal: ${failedNames}.`;
+          setPinFeedback({ type: 'error', text: msg });
+          onNotify('error', msg);
           return;
         }
         setPinPassword('');
         setNewPin('');
-        if (result.failed.length > 0) {
-          const failedNames = result.failed.map((f) => f.username).join(', ');
-          onNotify(
-            'error',
-            `PIN diperbarui ${result.succeeded}/${result.total} akun. Gagal: ${failedNames}.`
-          );
-          return;
-        }
-        onNotify(
-          'success',
-          `PIN transfer berhasil diperbarui untuk semua ${result.succeeded} akun multi.`
-        );
+        const msg = `PIN transfer berhasil diperbarui untuk semua ${result.succeeded} akun multi.`;
+        setPinFeedback({ type: 'success', text: msg });
+        onNotify('success', msg);
         return;
       }
       setPinPassword('');
       setNewPin('');
-      onNotify('success', 'PIN transfer berhasil diperbarui.');
+      const msg = 'PIN transfer berhasil diperbarui.';
+      setPinFeedback({ type: 'success', text: msg });
+      onNotify('success', msg);
     } catch (err) {
-      onNotify('error', (err as Error).message);
+      const msg = (err as Error).message;
+      setPinFeedback({ type: 'error', text: msg });
+      onNotify('error', msg);
     } finally {
       setBusy(null);
     }
@@ -376,6 +405,18 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
               </span>
             </button>
           </div>
+
+          {actionFeedback && (
+            <p
+              className={`rounded-lg border px-2.5 py-2 text-xs font-medium ${
+                actionFeedback.type === 'error'
+                  ? 'border-rose-500/30 bg-rose-500/10 text-rose-400'
+                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
+              }`}
+            >
+              {actionFeedback.text}
+            </p>
+          )}
         </section>
 
         {/* Card 2: Atur PIN Transfer */}
@@ -437,6 +478,18 @@ export const FlatView: React.FC<FlatViewProps> = memo(({
                 : 'UPDATE PIN SEMUA MULTI'}
             </span>
           </button>
+
+          {pinFeedback && (
+            <p
+              className={`rounded-lg border px-2.5 py-2 text-xs font-medium ${
+                pinFeedback.type === 'error'
+                  ? 'border-rose-500/30 bg-rose-500/10 text-rose-400'
+                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
+              }`}
+            >
+              {pinFeedback.text}
+            </p>
+          )}
         </section>
       </div>
 

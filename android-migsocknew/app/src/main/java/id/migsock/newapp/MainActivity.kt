@@ -634,9 +634,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val VPS_HOST = "13.140.175.236"
-        private const val VPS_PORT = 24002
-        private const val VPS_SERVER_URL = "http://13.140.175.236:24002/"
-        private const val VPS_HEALTH_URL = "http://13.140.175.236:24002/api/health"
+        private const val VPS_HOST = "43.128.92.248"
+        private const val VPS_PORT = 3005
+        private const val VPS_SERVER_URL = "http://43.128.92.248:3005/"
+        private const val VPS_HEALTH_URL = "http://43.128.92.248:3005/api/health"
     }
 }

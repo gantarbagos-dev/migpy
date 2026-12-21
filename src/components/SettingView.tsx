@@ -768,7 +768,7 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
               className={`flex h-10 sm:h-11 items-center justify-center gap-2 rounded-xl text-xs font-extrabold uppercase tracking-wider transition-transform active:scale-[0.98] disabled:opacity-50 ${theme.coralBtn}`}
             >
               <LogOut className="h-4 w-4" />
-              <span>LOGOUT ALL</span>
+              <span>{busyAction === 'logout_all' ? 'MEMPROSES...' : 'LOGOUT ALL'}</span>
             </button>
           </div>
         </section>

@@ -116,6 +116,7 @@ export interface VoteKickConfig {
   delayTargetMs: number;
   delayMs: number;
   loopCount: number;
+  autoLoop?: boolean;
   targetOrder: TargetOrder;
   kickMethod: KickMethod;
   targets: string[];

@@ -1,7 +1,7 @@
 # migsockpy — Proyek Android (VPS & Latar Belakang)
 
-Aplikasi Android Kotlin **`migsockpy`** (`id.migsockpy.app`) yang otomatis terhubung ke VPS **`http://13.140.175.236:24002/`** (dengan fallback ke `LocalMigServer` bila server VPS sedang tidak terjangkau):
-- **Koneksi Langsung ke VPS (`13.140.175.236:24002`)**: antarmuka, persetujuan device lock, dan sesi berjalan langsung dari VPS kamu.
+Aplikasi Android Kotlin **`migsockpy`** (`id.migsockpy.app`) yang otomatis terhubung ke VPS **`http://43.128.92.248:3005/`** (dengan fallback ke `LocalMigServer` bila server VPS sedang tidak terjangkau):
+- **Koneksi Langsung ke VPS (`43.128.92.248:3005`)**: antarmuka, persetujuan device lock, dan sesi berjalan langsung dari VPS kamu.
 - **Foreground Service (`KeepAliveForegroundService`)**: aktif di latar belakang dengan `PARTIAL_WAKE_LOCK`, `WifiLock`, dan notifikasi persisten agar WebSocket & timer tetap jalan saat layar mati atau diminimalkan.
 
 ## Cara Build `migsockpy.apk`

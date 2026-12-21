@@ -152,6 +152,13 @@ function normalizeDuelConfigPatch(raw: Record<string, unknown>): Partial<VoteKic
           : Math.floor(clamped);
     }
   }
+  if (typeof raw.autoLoop === 'boolean') {
+    out.autoLoop = raw.autoLoop;
+  } else if (typeof raw.autoLoop === 'string') {
+    const lower = raw.autoLoop.trim().toLowerCase();
+    if (lower === 'true' || lower === '1' || lower === 'on') out.autoLoop = true;
+    else if (lower === 'false' || lower === '0' || lower === 'off') out.autoLoop = false;
+  }
   if (raw.targetOrder === 'ascending' || raw.targetOrder === 'descending' || raw.targetOrder === 'random') {
     out.targetOrder = raw.targetOrder;
   }
@@ -246,7 +253,6 @@ function clampNumericField(key: NumericFieldKey, raw: string, fallback: number):
 interface ServerCountdownRowProps {
   theme: UiThemeTokens;
   voteTimer: VoteTimerState;
-  serverTimeMs: number;
   onResetTimer: () => void;
 }
 
@@ -254,49 +260,66 @@ const ServerCountdownRow: React.FC<ServerCountdownRowProps> = memo(
   ({
     theme,
     voteTimer,
-    serverTimeMs,
     onResetTimer,
   }) => {
     const inputRef = useRef<HTMLInputElement | null>(null);
     const latestVoteTimerRef = useRef<VoteTimerState>(voteTimer);
+    const deadlinePerfRef = useRef<number | null>(null);
     latestVoteTimerRef.current = voteTimer;
+
+    const computeRemainingFromTimer = (vt: VoteTimerState): number => {
+      if (vt.serverDeadlineMs !== null) {
+        const syncedNow = getSyncedServerNowMs();
+        const serverRem = vt.serverDeadlineMs - syncedNow;
+        if (Number.isFinite(serverRem) && serverRem >= -500 && serverRem <= vt.initialMs + 5000) {
+          return Math.max(0, serverRem);
+        }
+      }
+      return Math.max(0, vt.remainingMs);
+    };
+
+    // Smoothly correct deadline drift on incoming snapshots without restarting the interval
+    useEffect(() => {
+      if (!voteTimer.running || deadlinePerfRef.current === null) return;
+      const impliedRem = computeRemainingFromTimer(voteTimer);
+      const currentLocalRem = deadlinePerfRef.current - performance.now();
+      if (Math.abs(impliedRem - currentLocalRem) > 120) {
+        deadlinePerfRef.current = performance.now() + impliedRem;
+      }
+    }, [voteTimer.serverDeadlineMs, voteTimer.remainingMs, voteTimer.running, voteTimer.initialMs]);
 
     useEffect(() => {
       const vt = latestVoteTimerRef.current;
       if (!vt.running) {
+        deadlinePerfRef.current = null;
         const displayVal = String(vt.awaitingReset ? 0 : vt.remainingMs);
-        if (inputRef.current) {
+        if (inputRef.current && inputRef.current.value !== displayVal) {
           inputRef.current.value = displayVal;
         }
         return;
       }
 
-      const fallbackDeadlinePerf =
-        vt.serverDeadlineMs === null ? performance.now() + Math.max(0, vt.remainingMs) : null;
+      deadlinePerfRef.current = performance.now() + computeRemainingFromTimer(vt);
 
       let stopped = false;
       let timer: ReturnType<typeof setInterval> | null = null;
 
       const updateDom = () => {
-        if (stopped) return;
-        const rawRemaining =
-          vt.serverDeadlineMs !== null
-            ? vt.serverDeadlineMs - getSyncedServerNowMs()
-            : (fallbackDeadlinePerf ?? performance.now()) - performance.now();
-        const remaining = Math.max(0, Math.round(rawRemaining));
+        if (stopped || deadlinePerfRef.current === null) return;
+        const remaining = Math.max(0, Math.round(deadlinePerfRef.current - performance.now()));
         if (inputRef.current) {
           const nextStr = String(remaining);
           if (inputRef.current.value !== nextStr) {
             inputRef.current.value = nextStr;
           }
         }
-        if (remaining <= 0 && timer) {
-          clearInterval(timer);
-          timer = null;
-        }
       };
 
       const onWake = () => {
+        const cur = latestVoteTimerRef.current;
+        if (cur.running) {
+          deadlinePerfRef.current = performance.now() + computeRemainingFromTimer(cur);
+        }
         updateDom();
       };
 
@@ -318,7 +341,7 @@ const ServerCountdownRow: React.FC<ServerCountdownRowProps> = memo(
           window.removeEventListener('focus', onWake);
         }
       };
-    }, [voteTimer.runSeq, voteTimer.running, voteTimer.awaitingReset, voteTimer.serverDeadlineMs]);
+    }, [voteTimer.runSeq, voteTimer.running, voteTimer.awaitingReset]);
 
     const lockedAtZero = voteTimer.awaitingReset && !voteTimer.running;
 
@@ -382,7 +405,11 @@ const ServerCountdownRow: React.FC<ServerCountdownRowProps> = memo(
     prev.voteTimer.source === next.voteTimer.source &&
     prev.voteTimer.detectedLagMs === next.voteTimer.detectedLagMs &&
     prev.voteTimer.detectedTarget === next.voteTimer.detectedTarget &&
-    prev.voteTimer.serverDeadlineMs === next.voteTimer.serverDeadlineMs &&
+    (prev.voteTimer.serverDeadlineMs === next.voteTimer.serverDeadlineMs ||
+      (next.voteTimer.running &&
+        prev.voteTimer.serverDeadlineMs !== null &&
+        next.voteTimer.serverDeadlineMs !== null &&
+        Math.abs(prev.voteTimer.serverDeadlineMs - next.voteTimer.serverDeadlineMs) <= 20)) &&
     (prev.voteTimer.running || prev.voteTimer.remainingMs === next.voteTimer.remainingMs)
 );
 
@@ -468,6 +495,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
           focusedFieldRef.current === 'loopCount'
             ? prev.loopCount
             : voteKickConfig.loopCount,
+        autoLoop: pending.autoLoop ? prev.autoLoop : Boolean(voteKickConfig.autoLoop),
       };
       if (
         prev.roomId === next.roomId &&
@@ -475,6 +503,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         prev.delaySocketMs === next.delaySocketMs &&
         prev.delayTargetMs === next.delayTargetMs &&
         prev.loopCount === next.loopCount &&
+        Boolean(prev.autoLoop) === Boolean(next.autoLoop) &&
         prev.targetOrder === next.targetOrder &&
         prev.kickMethod === next.kickMethod &&
         prev.targets.length === next.targets.length &&
@@ -1249,7 +1278,6 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
           <ServerCountdownRow
             theme={theme}
             voteTimer={voteTimer}
-            serverTimeMs={serverTimeMs}
             onResetTimer={stableResetTimer}
           />
         </section>
@@ -1349,16 +1377,37 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
               <input
                 type="text"
                 inputMode="numeric"
+                disabled={Boolean(localCfg.autoLoop)}
                 value={numDrafts.loopCount}
                 onFocus={() => {
                   focusedFieldRef.current = 'loopCount';
                 }}
                 onBlur={() => handleNumericBlur('loopCount')}
                 onChange={(e) => handleNumericDraftChange('loopCount', e.target.value)}
-                className={`h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] disabled:opacity-45 ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
           </div>
+
+          {/* AUTO LOOP */}
+          <button
+            type="button"
+            aria-pressed={Boolean(localCfg.autoLoop)}
+            onClick={() => pushConfigPatch({ autoLoop: !localCfg.autoLoop })}
+            className={`flex h-9 w-full items-center justify-between rounded-lg border px-3 text-xs font-bold uppercase tracking-wider transition-colors ${
+              localCfg.autoLoop
+                ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-400'
+                : `${theme.inputBg} ${theme.inputBorder} ${theme.textMuted} hover:bg-slate-500/10`
+            }`}
+          >
+            <span className="flex items-center gap-1.5">
+              <RotateCw className="h-3.5 w-3.5 shrink-0" />
+              <span>AUTO LOOP</span>
+            </span>
+            <span className="font-mono text-[11px]">
+              {localCfg.autoLoop ? 'ON' : 'OFF'}
+            </span>
+          </button>
 
           {/* TARGET ORDER */}
           <div className="space-y-1">

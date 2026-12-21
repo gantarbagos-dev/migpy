@@ -57,7 +57,7 @@ function seedFallbackServerClock(serverTimeMs: number): void {
 
 export function getSyncedServerNowMs(): number {
   const nowPerf = getClientPerfNow();
-  if (bestClockSample) {
+  if (bestClockSample && Date.now() - bestClockSample.recordedAtWallMs <= CLOCK_SAMPLE_MAX_AGE_MS) {
     return bestClockSample.serverAtRecvMs + (nowPerf - bestClockSample.perfAtRecvMs);
   }
   if (fallbackClockSample) {
@@ -248,6 +248,7 @@ const EMPTY_SNAPSHOT: MigPyEngineSnapshot = {
     delayTargetMs: 5,
     delayMs: 250,
     loopCount: 50,
+    autoLoop: false,
     targetOrder: 'ascending',
     kickMethod: 'rotary',
     targets: [],
@@ -465,6 +466,7 @@ function stabilizeSnapshot(
     prev.voteKickConfig.delayTargetMs === next.voteKickConfig.delayTargetMs &&
     prev.voteKickConfig.delayMs === next.voteKickConfig.delayMs &&
     prev.voteKickConfig.loopCount === next.voteKickConfig.loopCount &&
+    Boolean(prev.voteKickConfig.autoLoop) === Boolean(next.voteKickConfig.autoLoop) &&
     prev.voteKickConfig.targetOrder === next.voteKickConfig.targetOrder &&
     prev.voteKickConfig.kickMethod === next.voteKickConfig.kickMethod &&
     sameStringArray(prev.voteKickConfig.targets, next.voteKickConfig.targets) &&
@@ -477,13 +479,19 @@ function stabilizeSnapshot(
   )
     ? prev.voteKickRun
     : next.voteKickRun;
+  const sameDeadline =
+    prev.voteTimer.serverDeadlineMs === next.voteTimer.serverDeadlineMs ||
+    (next.voteTimer.running &&
+      prev.voteTimer.serverDeadlineMs !== null &&
+      next.voteTimer.serverDeadlineMs !== null &&
+      Math.abs(prev.voteTimer.serverDeadlineMs - next.voteTimer.serverDeadlineMs) <= 20);
   const voteTimer =
     prev.voteTimer.runSeq === next.voteTimer.runSeq &&
     prev.voteTimer.awaitingReset === next.voteTimer.awaitingReset &&
     prev.voteTimer.running === next.voteTimer.running &&
     prev.voteTimer.initialMs === next.voteTimer.initialMs &&
     prev.voteTimer.detectedLagMs === next.voteTimer.detectedLagMs &&
-    prev.voteTimer.serverDeadlineMs === next.voteTimer.serverDeadlineMs &&
+    sameDeadline &&
     prev.voteTimer.source === next.voteTimer.source &&
     prev.voteTimer.triggeredKickAll === next.voteTimer.triggeredKickAll &&
     prev.voteTimer.detectedRoomId === next.voteTimer.detectedRoomId &&
@@ -656,7 +664,9 @@ export function useMigPyEngine() {
           clearTimeout(throttleTimer);
           throttleTimer = null;
         }
-        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          flushPendingSnapshot();
+        } else if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
           if (rafId === null) {
             rafId = window.requestAnimationFrame(flushPendingSnapshot);
           }

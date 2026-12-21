@@ -38,7 +38,7 @@ const TabFreezeGate = memo<{ active: boolean; children: React.ReactNode }>(
 );
 
 const MAX_LOGIN_SLOTS = 10;
-const LOCKED_TABS: ReadonlySet<MainTab> = new Set<MainTab>(['duel', 'flood', 'guard']);
+const LOCKED_TABS: ReadonlySet<MainTab> = new Set<MainTab>(['flood', 'guard']);
 
 function clampSlotsToMaxTen(raw: Array<Partial<AccountSlotDraft>>): AccountSlotDraft[] {
   return Array.from({ length: MAX_LOGIN_SLOTS }, (_, idx) => {
@@ -69,7 +69,7 @@ function createDefaultSlots(): AccountSlotDraft[] {
 
 interface PinLockCardProps {
   theme: UiThemeTokens;
-  tabLabel: 'DUEL' | 'FLOOD' | 'GUARD';
+  tabLabel: 'FLOOD' | 'GUARD';
   onUnlocked: () => void;
   onNotify: (type: 'success' | 'error', message: string) => void;
 }
@@ -92,7 +92,7 @@ const PinLockCard: React.FC<PinLockCardProps> = memo(({ theme, tabLabel, onUnloc
       await apiRequest('/api/lock/unlock', 'POST', { pin: clean });
       setPin('');
       onUnlocked();
-      onNotify('success', 'Tab DUEL, FLOOD & GUARD berhasil dibuka.');
+      onNotify('success', 'Tab FLOOD & GUARD berhasil dibuka.');
     } catch (err) {
       const msg = (err as Error).message || 'PIN salah.';
       setErrorMsg(msg);
@@ -114,7 +114,7 @@ const PinLockCard: React.FC<PinLockCardProps> = memo(({ theme, tabLabel, onUnloc
           Tab {tabLabel} Terkunci
         </h2>
         <p className={`text-xs ${theme.textMuted}`}>
-          Masukkan PIN untuk membuka dan menggunakan fitur DUEL, FLOOD &amp; GUARD.
+          Masukkan PIN untuk membuka dan menggunakan fitur FLOOD &amp; GUARD.
         </p>
       </div>
       <form onSubmit={(e) => void handleSubmit(e)} className="space-y-2.5">
@@ -123,7 +123,7 @@ const PinLockCard: React.FC<PinLockCardProps> = memo(({ theme, tabLabel, onUnloc
           inputMode="numeric"
           autoComplete="off"
           maxLength={12}
-          aria-label="PIN buka kunci tab Duel, Flood, dan Guard"
+          aria-label="PIN buka kunci tab Flood dan Guard"
           value={pin}
           onChange={(e) => {
             setPin(e.target.value.replace(/[^\d]/g, ''));
@@ -287,40 +287,19 @@ export default function App() {
 
           <div className={activeTab === 'duel' ? '' : 'hidden'} aria-hidden={activeTab !== 'duel'}>
             <TabFreezeGate active={activeTab === 'duel'}>
-              {featureUnlocked ? (
-                <div className="space-y-2.5">
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => void handleLockFeatures()}
-                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[11px] font-bold uppercase tracking-wider ${theme.darkBtn}`}
-                    >
-                      <Lock className="h-3 w-3" />
-                      <span>KUNCI TAB</span>
-                    </button>
-                  </div>
-                  <DuelView
-                    theme={theme}
-                    accounts={snapshot.accounts}
-                    rooms={snapshot.rooms}
-                    voteKickConfig={snapshot.voteKickConfig}
-                    voteKickRun={snapshot.voteKickRun}
-                    voteTimer={snapshot.voteTimer}
-                    serverTimeMs={snapshot.serverTimeMs}
-                    kickedTargets={snapshot.kickedTargets}
-                    roomInput={roomInput}
-                    onChangeRoomInput={setRoomInput}
-                    onNotify={notify}
-                  />
-                </div>
-              ) : (
-                <PinLockCard
-                  theme={theme}
-                  tabLabel="DUEL"
-                  onUnlocked={() => setFeatureUnlocked(true)}
-                  onNotify={notify}
-                />
-              )}
+              <DuelView
+                theme={theme}
+                accounts={snapshot.accounts}
+                rooms={snapshot.rooms}
+                voteKickConfig={snapshot.voteKickConfig}
+                voteKickRun={snapshot.voteKickRun}
+                voteTimer={snapshot.voteTimer}
+                serverTimeMs={snapshot.serverTimeMs}
+                kickedTargets={snapshot.kickedTargets}
+                roomInput={roomInput}
+                onChangeRoomInput={setRoomInput}
+                onNotify={notify}
+              />
             </TabFreezeGate>
           </div>
 

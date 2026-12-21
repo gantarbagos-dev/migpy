@@ -14,6 +14,8 @@ interface ClientSession {
   engine: MigPyEngine;
   activeWs: WebSocket | null;
   cleanCloseTimer: ReturnType<typeof setTimeout> | null;
+  backpressureTimer: ReturnType<typeof setTimeout> | null;
+  pendingBackpressureSnapshot: unknown;
   unsubscribe: () => void;
   createdAt: number;
   lastActivityAt: number;
@@ -116,6 +118,11 @@ async function startServer(): Promise<void> {
       clearTimeout(session.cleanCloseTimer);
       session.cleanCloseTimer = null;
     }
+    if (session.backpressureTimer) {
+      clearTimeout(session.backpressureTimer);
+      session.backpressureTimer = null;
+    }
+    session.pendingBackpressureSnapshot = null;
     session.unsubscribe();
     const ws = session.activeWs;
     session.activeWs = null;
@@ -155,6 +162,8 @@ async function startServer(): Promise<void> {
       engine,
       activeWs: null,
       cleanCloseTimer: null,
+      backpressureTimer: null,
+      pendingBackpressureSnapshot: null,
       unsubscribe: () => {},
       createdAt: now,
       lastActivityAt: now,
@@ -162,15 +171,39 @@ async function startServer(): Promise<void> {
       destroyed: false,
       unlockedGuardFlood: false,
     };
-    session.unsubscribe = engine.subscribe((snapshot) => {
+    const sendWsSnapshot = (snapshot: unknown) => {
       const client = session.activeWs;
-      if (session.destroyed || !client || client.readyState !== WebSocket.OPEN) return;
-      if (client.bufferedAmount > 128 * 1024) return;
+      if (session.destroyed || !client || client.readyState !== WebSocket.OPEN) {
+        session.pendingBackpressureSnapshot = null;
+        return;
+      }
+      if (client.bufferedAmount > 128 * 1024) {
+        session.pendingBackpressureSnapshot = snapshot;
+        if (!session.backpressureTimer) {
+          session.backpressureTimer = setTimeout(() => {
+            session.backpressureTimer = null;
+            const pending = session.pendingBackpressureSnapshot;
+            session.pendingBackpressureSnapshot = null;
+            if (pending !== null) {
+              sendWsSnapshot(pending);
+            }
+          }, 120);
+        }
+        return;
+      }
+      session.pendingBackpressureSnapshot = null;
+      if (session.backpressureTimer) {
+        clearTimeout(session.backpressureTimer);
+        session.backpressureTimer = null;
+      }
       try {
         client.send(JSON.stringify({ type: 'snapshot', data: snapshot }));
       } catch {
         // ignore send errors
       }
+    };
+    session.unsubscribe = engine.subscribe((snapshot) => {
+      sendWsSnapshot(snapshot);
     });
     sessions.set(id, session);
     return session;
@@ -252,7 +285,7 @@ async function startServer(): Promise<void> {
       res.status(403).json({
         ok: false,
         code: 'PIN_REQUIRED',
-        error: 'Masukkan PIN terlebih dahulu untuk membuka tab DUEL / FLOOD / GUARD.',
+        error: 'Masukkan PIN terlebih dahulu untuk membuka tab FLOOD / GUARD.',
       });
       return;
     }
@@ -279,7 +312,7 @@ async function startServer(): Promise<void> {
       res.status(403).json({
         ok: false,
         code: 'INVALID_PIN',
-        error: 'PIN salah. Tab DUEL, FLOOD, dan GUARD tetap terkunci.',
+        error: 'PIN salah. Tab FLOOD dan GUARD tetap terkunci.',
       });
       return;
     }
@@ -295,7 +328,6 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, unlocked: false });
   });
 
-  app.use('/api/votekick', requireGuardFloodUnlock);
   app.use('/api/flood', requireGuardFloodUnlock);
   app.use('/api/guard', requireGuardFloodUnlock);
 

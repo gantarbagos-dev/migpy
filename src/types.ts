@@ -106,7 +106,7 @@ export interface ProtocolLogEntry {
 }
 
 export type TargetOrder = 'ascending' | 'descending' | 'random';
-export type KickMethod = 'paralel' | 'rotary';
+export type KickMethod = 'paralel' | 'rotary' | 'wave';
 
 export interface VoteKickConfig {
   roomId: string;

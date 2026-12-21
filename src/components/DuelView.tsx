@@ -17,6 +17,7 @@ import {
   Square,
   Trash2,
   Users,
+  Waves,
   Zap,
 } from 'lucide-react';
 import type {
@@ -164,6 +165,8 @@ function normalizeDuelConfigPatch(raw: Record<string, unknown>): Partial<VoteKic
   }
   if (raw.kickMethod === 'rotary') {
     out.kickMethod = 'rotary';
+  } else if (raw.kickMethod === 'wave') {
+    out.kickMethod = 'wave';
   } else if (raw.kickMethod === 'paralel' || raw.kickMethod === 'parallel' || raw.kickMethod === 'loop-tail') {
     out.kickMethod = 'paralel';
   }
@@ -1052,7 +1055,12 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         ? 'Urutan 10-1'
         : 'Acak';
 
-  const methodSummaryLabel = localCfg.kickMethod === 'rotary' ? 'Rotary' : 'Paralel';
+  const methodSummaryLabel =
+    localCfg.kickMethod === 'rotary'
+      ? 'Rotary'
+      : localCfg.kickMethod === 'wave'
+        ? 'Wave (10 Target)'
+        : 'Paralel';
 
   return (
     <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-start">
@@ -1455,11 +1463,12 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                 {methodSummaryLabel}
               </span>
             </div>
-            <div className={`grid grid-cols-2 gap-1 rounded-lg border p-1 ${theme.inputBg} ${theme.inputBorder}`}>
+            <div className={`grid grid-cols-3 gap-1 rounded-lg border p-1 ${theme.inputBg} ${theme.inputBorder}`}>
               {(
                 [
                   { id: 'paralel', label: 'Paralel', Icon: Zap },
                   { id: 'rotary', label: 'Rotary', Icon: RotateCw },
+                  { id: 'wave', label: 'Wave', Icon: Waves },
                 ] as Array<{ id: KickMethod; label: string; Icon: React.ComponentType<{ className?: string }> }>
               ).map(({ id, label, Icon }) => {
                 const active = localCfg.kickMethod === id;

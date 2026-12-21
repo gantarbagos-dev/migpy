@@ -4822,6 +4822,8 @@ export class MigPyEngine {
     const rawKickMethod = patch.kickMethod as unknown as string | undefined;
     if (rawKickMethod === 'rotary') {
       this.voteKickConfig.kickMethod = 'rotary';
+    } else if (rawKickMethod === 'wave') {
+      this.voteKickConfig.kickMethod = 'wave';
     } else if (
       rawKickMethod === 'paralel' ||
       rawKickMethod === 'parallel' ||
@@ -5743,6 +5745,108 @@ export class MigPyEngine {
                     (!isAutoLoopNow() &&
                       loop === loops &&
                       !remainingAfterTarget.some((t) => !this.isTargetKicked(t)))
+                );
+              } else {
+                await new Promise<void>((resolve) => setImmediate(resolve));
+              }
+            }
+          }
+          if (allCompletedByKick || abortedNoSockets) break;
+        } else if (this.voteKickConfig.kickMethod === 'wave') {
+          const WAVE_TARGET_BATCH = 10;
+          for (let waveStart = 0; waveStart < orderedTargets.length; waveStart += WAVE_TARGET_BATCH) {
+            if (isDuelCancelled()) break;
+            const waveIdx = Math.floor(waveStart / WAVE_TARGET_BATCH);
+            const waveTargets = orderedTargets.slice(waveStart, waveStart + WAVE_TARGET_BATCH);
+            const pendingWaveTargets = waveTargets.filter((t) => !this.isTargetKicked(t));
+            if (pendingWaveTargets.length === 0) continue;
+
+            const stopForWave = () =>
+              isDuelCancelled() || !pendingWaveTargets.some((t) => !this.isTargetKicked(t));
+            const livePool = waveIdx === 0 ? loopAccounts : this.getActiveKickAccountsForRoom(roomId);
+            const waveAccounts =
+              waveIdx === 0
+                ? livePool.map((_, idx) => livePool[(idx + loop - 1) % livePool.length])
+                : livePool.map((_, idx) => livePool[(idx + loop + waveIdx - 1) % livePool.length]);
+            let sentAnyInWave = false;
+
+            if (delaySocketMs === 0) {
+              // Fire all ready sockets across the up-to-10 targets in this wave in one tight burst
+              for (const acc of waveAccounts) {
+                if (stopForWave()) break;
+                if (acc.phase !== 'ready' || !acc.udpSocket) continue;
+                for (const target of pendingWaveTargets) {
+                  if (isDuelCancelled()) break;
+                  if (this.isTargetKicked(target)) continue;
+                  if (acc.phase !== 'ready' || !acc.udpSocket) break;
+                  sentAnyInWave = true;
+                  try {
+                    this.sendKickCommand({ accountId: acc.id, roomId, target, reason: 'KickAll' });
+                    this.voteKickRun.sent += 1;
+                    this.voteKickRun.succeeded += 1;
+                  } catch {
+                    this.voteKickRun.failed += 1;
+                  }
+                }
+              }
+            } else {
+              // Paced socket slots: each socket hits all remaining targets in the 10-target wave together
+              const waveStartNs = process.hrtime.bigint();
+              let sentWaveSlot = 0;
+              for (let sockIdx = 0; sockIdx < waveAccounts.length; sockIdx++) {
+                if (stopForWave()) break;
+                const acc = waveAccounts[sockIdx];
+                if (acc.phase !== 'ready' || !acc.udpSocket) continue;
+                if (sentWaveSlot > 0) {
+                  await waitPreciseMs(sentWaveSlot * delaySocketMs, stopForWave, waveStartNs);
+                  if (stopForWave()) break;
+                  if (acc.phase !== 'ready' || !acc.udpSocket) continue;
+                }
+                let dispatchedFromAcc = false;
+                for (const target of pendingWaveTargets) {
+                  if (isDuelCancelled()) break;
+                  if (this.isTargetKicked(target)) continue;
+                  if (acc.phase !== 'ready' || !acc.udpSocket) break;
+                  dispatchedFromAcc = true;
+                  sentAnyInWave = true;
+                  try {
+                    this.sendKickCommand({ accountId: acc.id, roomId, target, reason: 'KickAll' });
+                    this.voteKickRun.sent += 1;
+                    this.voteKickRun.succeeded += 1;
+                  } catch {
+                    this.voteKickRun.failed += 1;
+                  }
+                }
+                if (dispatchedFromAcc) sentWaveSlot += 1;
+              }
+            }
+
+            if (!sentAnyInWave && this.getActiveKickAccountsForRoom(roomId).length === 0) {
+              abortedNoSockets = true;
+              break;
+            }
+
+            if (!activeTargetsSource.some((t) => !this.isTargetKicked(t))) {
+              allCompletedByKick = true;
+              break;
+            }
+
+            const remainingAfterWave = orderedTargets.slice(waveStart + WAVE_TARGET_BATCH);
+            const isLastActionOverall =
+              !isAutoLoopNow() &&
+              loop === loops &&
+              !remainingAfterWave.some((t) => !this.isTargetKicked(t));
+            if (sentAnyInWave && !isLastActionOverall && !isDuelCancelled()) {
+              const interWaveDelayMs = delayTargetMs > 0 ? delayTargetMs : delaySocketMs;
+              if (interWaveDelayMs > 0) {
+                await waitPreciseMs(
+                  interWaveDelayMs,
+                  () =>
+                    isDuelCancelled() ||
+                    !activeTargetsSource.some((t) => !this.isTargetKicked(t)) ||
+                    (!isAutoLoopNow() &&
+                      loop === loops &&
+                      !remainingAfterWave.some((t) => !this.isTargetKicked(t)))
                 );
               } else {
                 await new Promise<void>((resolve) => setImmediate(resolve));

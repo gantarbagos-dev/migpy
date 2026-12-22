@@ -240,6 +240,9 @@ export function encodeRoutingToken(params: {
   return Buffer.concat([body, encodeBytesField(7, sig)]);
 }
 
+const EMPTY_AUTH_TAG_FIELD = Buffer.from([0x42, 0x00]); // field 8, bytes, len 0
+const AUTH_TAG_FIELD_HEADER = Buffer.from([0x42, 0x10]); // field 8, bytes, len 16
+
 export function buildAuthenticatedEnvelopeV4(params: {
   sessionKey: Buffer;
   opcode: number;
@@ -265,33 +268,28 @@ export function buildAuthenticatedEnvelopeV4(params: {
           roomId: params.roomId,
           sessionKey: params.sessionKey,
         });
-  const base = encodeEnvelopeV4({
-    version: 4,
-    opcode: params.opcode,
-    flags,
-    sessionId: params.sessionId,
-    sequence: params.sequence,
-    ack,
-    timestamp,
-    authTag: Buffer.alloc(0),
-    bodyFieldNumber: params.bodyFieldNumber,
-    bodyBytes: params.bodyBytes,
-    routingToken,
-  });
-  const tag = crypto.createHmac('sha256', params.sessionKey).update(base).digest().subarray(0, 16);
-  return encodeEnvelopeV4({
-    version: 4,
-    opcode: params.opcode,
-    flags,
-    sessionId: params.sessionId,
-    sequence: params.sequence,
-    ack,
-    timestamp,
-    authTag: tag,
-    bodyFieldNumber: params.bodyFieldNumber,
-    bodyBytes: params.bodyBytes,
-    routingToken,
-  });
+  const prefix = Buffer.concat([
+    encodeVarintField(1, 4),
+    encodeVarintField(2, params.opcode),
+    encodeVarintField(3, flags),
+    encodeVarintField(4, params.sessionId),
+    encodeVarintField(5, params.sequence),
+    encodeVarintField(6, ack),
+    encodeVarintField(7, timestamp),
+  ]);
+  const bodyField = encodeBytesField(params.bodyFieldNumber, params.bodyBytes);
+  const suffix =
+    routingToken.length > 0
+      ? Buffer.concat([encodeBytesField(9, routingToken), bodyField])
+      : bodyField;
+  const tag = crypto
+    .createHmac('sha256', params.sessionKey)
+    .update(prefix)
+    .update(EMPTY_AUTH_TAG_FIELD)
+    .update(suffix)
+    .digest()
+    .subarray(0, 16);
+  return Buffer.concat([prefix, AUTH_TAG_FIELD_HEADER, tag, suffix]);
 }
 
 // Body Encoders (matching migpy_demo_5200e7fa.py)

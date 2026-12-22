@@ -1842,8 +1842,10 @@ export class MigPyEngine {
           username: m.username,
           role: m.role,
           badge: m.badge || undefined,
-        }))
-        .sort((a, b) => compareUsernames(a.username, b.username));
+        }));
+      if (!this.voteKickRun.running) {
+        participants.sort((a, b) => compareUsernames(a.username, b.username));
+      }
 
       const roomLowerState = roomId.trim().toLowerCase();
       const isWantedRoom = Array.from(acc.desiredRooms).some(
@@ -1950,23 +1952,25 @@ export class MigPyEngine {
         acc.pendingJoin = null;
       }
 
-      this.addRoomEvent({
-        roomId,
-        action: 'joined',
-        username: acc.username,
-        text: `Bergabung ke room ${roomId} (${participants.length} pengguna).`,
-        receivedBy: acc.username,
-      });
-      this.addLog({
-        direction: 'recv',
-        accountId: acc.id,
-        username: acc.username,
-        channel: 'APP_FRAME',
-        opcode,
-        frameType: 'OP_ROOM_STATE',
-        payload: { roomId, memberCount: participants.length },
-      });
-      if (this.floodRun.running) {
+      if (!this.voteKickRun.running) {
+        this.addRoomEvent({
+          roomId,
+          action: 'joined',
+          username: acc.username,
+          text: `Bergabung ke room ${roomId} (${participants.length} pengguna).`,
+          receivedBy: acc.username,
+        });
+        this.addLog({
+          direction: 'recv',
+          accountId: acc.id,
+          username: acc.username,
+          channel: 'APP_FRAME',
+          opcode,
+          frameType: 'OP_ROOM_STATE',
+          payload: { roomId, memberCount: participants.length },
+        });
+      }
+      if (this.floodRun.running || this.voteKickRun.running) {
         this.scheduleEmit();
       } else {
         this.scheduleFastEmit(16);
@@ -2084,23 +2088,27 @@ export class MigPyEngine {
             });
           }
         }
-        this.addRoomEvent({
-          roomId,
-          action: isKickNotice ? 'kicked' : 'message',
-          username: sender || 'room',
-          text: txt || eventNoticeText,
-          receivedBy: acc.username,
+        if (!this.voteKickRun.running || isKickNotice) {
+          this.addRoomEvent({
+            roomId,
+            action: isKickNotice ? 'kicked' : 'message',
+            username: sender || 'room',
+            text: txt || eventNoticeText,
+            receivedBy: acc.username,
+          });
+        }
+      }
+      if (!this.voteKickRun.running) {
+        this.addLog({
+          direction: 'recv',
+          accountId: acc.id,
+          username: acc.username,
+          channel: 'APP_FRAME',
+          opcode,
+          frameType: 'OP_ROOM_EVENT',
+          payload: { roomId, sender, text: txt },
         });
       }
-      this.addLog({
-        direction: 'recv',
-        accountId: acc.id,
-        username: acc.username,
-        channel: 'APP_FRAME',
-        opcode,
-        frameType: 'OP_ROOM_EVENT',
-        payload: { roomId, sender, text: txt },
-      });
       return;
     }
 
@@ -2159,15 +2167,17 @@ export class MigPyEngine {
           eventText: combinedAppText,
         });
       }
-      this.addLog({
-        direction: 'recv',
-        accountId: acc.id,
-        username: acc.username,
-        channel: 'APP_FRAME',
-        opcode,
-        frameType: 'OP_APP_EVENT',
-        payload: { event: evtName, error: errName || null, text: combinedAppText || undefined },
-      });
+      if (!this.voteKickRun.running || errName) {
+        this.addLog({
+          direction: 'recv',
+          accountId: acc.id,
+          username: acc.username,
+          channel: 'APP_FRAME',
+          opcode,
+          frameType: 'OP_APP_EVENT',
+          payload: { event: evtName, error: errName || null, text: combinedAppText || undefined },
+        });
+      }
       if (errName) {
         const hadPendingKick = acc.pendingKickSeq !== null && acc.pendingKickRunId === this.voteKickRunId;
         this.clearPendingKickRetry(acc);
@@ -2217,7 +2227,7 @@ export class MigPyEngine {
           receivedBy: acc.username,
         });
         if (this.voteKickRun.running) {
-          this.scheduleFastEmit(50);
+          this.scheduleEmit();
         } else {
           this.emitNow();
         }
@@ -5008,7 +5018,9 @@ export class MigPyEngine {
       this.voteKickConfig.targetOrder = patch.targetOrder;
     }
     const rawKickMethod = patch.kickMethod as unknown as string | undefined;
-    if (rawKickMethod === 'wave') {
+    if (rawKickMethod === 'smart') {
+      this.voteKickConfig.kickMethod = 'smart';
+    } else if (rawKickMethod === 'wave') {
       this.voteKickConfig.kickMethod = 'wave';
     } else if (
       rawKickMethod === 'paralel' ||
@@ -6083,6 +6095,64 @@ export class MigPyEngine {
               allCompletedByKick = true;
               break;
             }
+          }
+          if (allCompletedByKick || abortedNoSockets) break;
+        } else if (this.voteKickConfig.kickMethod === 'smart') {
+          // Smart method: interleaved per-account rotation prioritizing confirmed in-room accounts,
+          // immediate skip on kicked targets, non-blocking event-loop yield, and throttled UI emits.
+          const [inShift, fbShift] = computeShifts(loop - 1);
+          let sentAnyInLoop = false;
+
+          for (let tIdx = 0; tIdx < orderedTargets.length; tIdx++) {
+            if (isDuelCancelled()) break;
+            const target = orderedTargets[tIdx];
+            if (this.isTargetKicked(target)) continue;
+
+            let sentAnyForTarget = false;
+            const stopForTarget = () => isDuelCancelled() || this.isTargetKicked(target);
+
+            for (let sockIdx = 0; sockIdx < loopTotalAccounts; sockIdx++) {
+              if (stopForTarget()) break;
+              const acc = getRotatedSlotAccount(inShift, fbShift, sockIdx);
+              if (acc.phase !== 'ready' || !acc.udpSocket) continue;
+              sentAnyForTarget = true;
+              sentAnyInLoop = true;
+              try {
+                dispatchBurstKick(acc, target);
+              } catch {
+                this.voteKickRun.failed += 1;
+              }
+            }
+
+            if (sentAnyForTarget) sentTargetSlots += 1;
+
+            if (!activeTargetsSource.some((t) => !this.isTargetKicked(t))) {
+              allCompletedByKick = true;
+              break;
+            }
+
+            const hasRemainingAfterTarget = hasPendingTargetFrom(tIdx + 1);
+            const isLastActionOverall = loop === loops && !hasRemainingAfterTarget;
+            if (sentAnyForTarget && !isLastActionOverall && !isDuelCancelled()) {
+              if (delayTargetMs > 0) {
+                await waitBetweenTargets(
+                  () =>
+                    isDuelCancelled() ||
+                    !activeTargetsSource.some((t) => !this.isTargetKicked(t)) ||
+                    (loop === loops && !hasPendingTargetFrom(tIdx + 1))
+                );
+              } else {
+                // Brief non-blocking yield so incoming kick/leave packets are processed promptly
+                await sleep(1);
+              }
+            }
+          }
+
+          this.scheduleEmit();
+
+          if (!sentAnyInLoop && this.getActiveKickAccountsForRoom(roomId).length === 0) {
+            abortedNoSockets = true;
+            break;
           }
           if (allCompletedByKick || abortedNoSockets) break;
         }

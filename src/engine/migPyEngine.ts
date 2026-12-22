@@ -437,12 +437,12 @@ export class MigPyEngine {
     timerKickAllMs: 1000,
     kickLimitPerSec: 50,
     delaySocketMs: 4,
-    delayTargetMs: 5,
+    delayTargetMs: 0,
     delayMs: 250,
     loopCount: 50,
     autoLoop: false,
     targetOrder: 'ascending',
-    kickMethod: 'rotary',
+    kickMethod: 'paralel',
     targets: [],
     whitelist: [],
   };
@@ -4160,6 +4160,9 @@ export class MigPyEngine {
     const roomId =
       params.preResolvedRoomId || this.resolveCanonicalJoinedRoom(acc, requestedRoom);
     const target = params.target.trim();
+    if (!target || this.isTargetKicked(target)) {
+      return;
+    }
     this.recordKickAttempt(acc, roomId, target);
     if (requestedRoom.toLowerCase() !== roomId.toLowerCase()) {
       this.recordKickAttempt(acc, requestedRoom, target);
@@ -4382,6 +4385,7 @@ export class MigPyEngine {
     }
 
     let isNew = false;
+    let removedFromVoteTargets = false;
     if (!isOwnTroop) {
       const configuredCanonical =
         this.voteKickConfig.targets.find((t) => t.toLowerCase() === lower) ||
@@ -4389,6 +4393,13 @@ export class MigPyEngine {
       const canonical = configuredCanonical || this.kickedTargets.get(lower) || clean;
       isNew = !this.kickedTargets.has(lower);
       this.kickedTargets.set(lower, canonical);
+      const nextVoteTargets = this.voteKickConfig.targets.filter(
+        (t) => t.trim().length > 0 && t.trim().toLowerCase() !== lower
+      );
+      if (nextVoteTargets.length !== this.voteKickConfig.targets.length) {
+        this.voteKickConfig.targets = nextVoteTargets;
+        removedFromVoteTargets = true;
+      }
     }
     if (roomId) {
       const roomLowerKey = roomId.trim().toLowerCase();
@@ -4421,10 +4432,10 @@ export class MigPyEngine {
 
     if (movedToGuardFilter) {
       this.emitNow();
-    } else if (isNew) {
+    } else if (isNew || removedFromVoteTargets) {
       this.scheduleFastEmit(16);
     }
-    return isNew || movedToGuardFilter;
+    return isNew || movedToGuardFilter || removedFromVoteTargets;
   }
 
   public clearKickedTargets(username?: string): string[] {
@@ -4871,9 +4882,7 @@ export class MigPyEngine {
     if (typeof patch.delaySocketMs === 'number' && Number.isFinite(patch.delaySocketMs)) {
       this.voteKickConfig.delaySocketMs = Math.max(0, Math.min(10_000, Math.round(patch.delaySocketMs * 1000) / 1000));
     }
-    if (typeof patch.delayTargetMs === 'number' && Number.isFinite(patch.delayTargetMs)) {
-      this.voteKickConfig.delayTargetMs = Math.max(0, Math.min(10_000, Math.round(patch.delayTargetMs * 1000) / 1000));
-    }
+    this.voteKickConfig.delayTargetMs = 0;
     if (typeof patch.delayMs === 'number' && Number.isFinite(patch.delayMs)) {
       this.voteKickConfig.delayMs = Math.max(0, Math.min(10_000, Math.floor(patch.delayMs)));
     }
@@ -4887,14 +4896,13 @@ export class MigPyEngine {
       this.voteKickConfig.targetOrder = patch.targetOrder;
     }
     const rawKickMethod = patch.kickMethod as unknown as string | undefined;
-    if (rawKickMethod === 'rotary') {
-      this.voteKickConfig.kickMethod = 'rotary';
-    } else if (rawKickMethod === 'wave') {
+    if (rawKickMethod === 'wave') {
       this.voteKickConfig.kickMethod = 'wave';
     } else if (
       rawKickMethod === 'paralel' ||
       rawKickMethod === 'parallel' ||
-      rawKickMethod === 'loop-tail'
+      rawKickMethod === 'loop-tail' ||
+      rawKickMethod === 'rotary'
     ) {
       this.voteKickConfig.kickMethod = 'paralel';
     }
@@ -4904,7 +4912,7 @@ export class MigPyEngine {
       for (const rawTarget of patch.targets) {
         const trimmed = String(rawTarget).trim();
         const lower = trimmed.toLowerCase();
-        if (!trimmed || seenTargets.has(lower)) continue;
+        if (!trimmed || seenTargets.has(lower) || this.kickedTargets.has(lower)) continue;
         seenTargets.add(lower);
         cleanTargets.push(trimmed);
         if (cleanTargets.length >= MAX_TARGET_LIST) break;
@@ -5666,7 +5674,8 @@ export class MigPyEngine {
     const whitelistSet = new Set(this.voteKickConfig.whitelist.map((w) => w.toLowerCase()));
     const selfSet = new Set(Array.from(this.accounts.values()).map((a) => a.username.toLowerCase()));
     const eligibleTargets = this.voteKickConfig.targets
-      .filter((t) => !whitelistSet.has(t.toLowerCase()) && !selfSet.has(t.toLowerCase()))
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0 && !whitelistSet.has(t.toLowerCase()) && !selfSet.has(t.toLowerCase()))
       .slice(0, MAX_TARGET_LIST);
     if (eligibleTargets.length === 0) {
       throw new Error('Daftar TARGET kosong (tap user di daftar USER untuk memilih target).');
@@ -5680,7 +5689,6 @@ export class MigPyEngine {
 
     const loops = Math.max(1, this.voteKickConfig.loopCount);
     const delaySocketMs = Math.max(0, this.voteKickConfig.delaySocketMs);
-    const delayTargetMs = Math.max(0, this.voteKickConfig.delayTargetMs);
     const startDelayMs = options?.skipStartDelay ? 0 : Math.max(0, this.voteKickConfig.timerKickAllMs);
     const isAutoLoopNow = () => Boolean(this.voteKickConfig.autoLoop);
 
@@ -5728,11 +5736,20 @@ export class MigPyEngine {
           loop === 1
             ? rawTargets
             : this.voteKickConfig.targets
-                .filter((t) => !liveWhitelistSet.has(t.toLowerCase()) && !liveSelfSet.has(t.toLowerCase()))
+                .map((t) => t.trim())
+                .filter(
+                  (t) =>
+                    t.length > 0 &&
+                    !liveWhitelistSet.has(t.toLowerCase()) &&
+                    !liveSelfSet.has(t.toLowerCase()) &&
+                    !this.isTargetKicked(t)
+                )
                 .slice(0, MAX_TARGET_LIST);
-        const activeTargetsSource = liveTargets.length > 0 ? liveTargets : rawTargets;
+        const activeTargetsSource = loop === 1 ? rawTargets : liveTargets;
         latestTargets = activeTargetsSource;
-        const activeLoopTargets = activeTargetsSource.filter((t) => !this.isTargetKicked(t));
+        const activeLoopTargets = activeTargetsSource.filter(
+          (t) => t.trim().length > 0 && !this.isTargetKicked(t)
+        );
         if (activeLoopTargets.length === 0) {
           allCompletedByKick = true;
           break;
@@ -5765,10 +5782,14 @@ export class MigPyEngine {
           this.voteKickRun.failed += 1;
         };
         const dispatchBurstKick = (acc: InternalAccount, target: string): void => {
+          const cleanTarget = target.trim();
+          if (!cleanTarget || this.isTargetKicked(cleanTarget)) {
+            return;
+          }
           this.sendKickCommand({
             accountId: acc.id,
             roomId,
-            target,
+            target: cleanTarget,
             reason: 'KickAll',
             skipRetry: true,
             skipLog: true,
@@ -5848,10 +5869,9 @@ export class MigPyEngine {
               loop === loops &&
               !remainingAfterTarget.some((t) => !this.isTargetKicked(t));
             if (sentAnyForTarget && !isLastActionOverall && !isDuelCancelled()) {
-              const interTargetDelayMs = delayTargetMs > 0 ? delayTargetMs : delaySocketMs;
-              if (interTargetDelayMs > 0) {
+              if (delaySocketMs > 0) {
                 await waitPreciseMs(
-                  interTargetDelayMs,
+                  delaySocketMs,
                   () =>
                     isDuelCancelled() ||
                     !activeTargetsSource.some((t) => !this.isTargetKicked(t)) ||
@@ -5866,7 +5886,7 @@ export class MigPyEngine {
           }
           if (allCompletedByKick || abortedNoSockets) break;
         } else if (this.voteKickConfig.kickMethod === 'wave') {
-          const WAVE_TARGET_BATCH = 10;
+          const WAVE_TARGET_BATCH = 5;
           for (let waveStart = 0; waveStart < orderedTargets.length; waveStart += WAVE_TARGET_BATCH) {
             if (isDuelCancelled()) break;
             const waveIdx = Math.floor(waveStart / WAVE_TARGET_BATCH);
@@ -5880,7 +5900,7 @@ export class MigPyEngine {
             let sentAnyInWave = false;
 
             if (delaySocketMs === 0) {
-              // Interleave ready sockets across the up-to-10 targets in this wave (avoids per-socket consecutive bursts)
+              // Interleave ready sockets across the up-to-5 targets in this wave (avoids per-socket consecutive bursts)
               for (const target of pendingWaveTargets) {
                 if (isDuelCancelled()) break;
                 if (this.isTargetKicked(target)) continue;
@@ -5897,7 +5917,7 @@ export class MigPyEngine {
                 }
               }
             } else {
-              // Paced socket slots: each socket hits all remaining targets in the 10-target wave together
+              // Paced socket slots: each socket hits all remaining targets in the 5-target wave together
               const waveStartNs = process.hrtime.bigint();
               let sentWaveSlot = 0;
               for (let sockIdx = 0; sockIdx < waveAccounts.length; sockIdx++) {
@@ -5944,82 +5964,15 @@ export class MigPyEngine {
               loop === loops &&
               !remainingAfterWave.some((t) => !this.isTargetKicked(t));
             if (sentAnyInWave && !isLastActionOverall && !isDuelCancelled()) {
-              const interWaveDelayMs = delayTargetMs > 0 ? delayTargetMs : delaySocketMs;
-              if (interWaveDelayMs > 0) {
+              if (delaySocketMs > 0) {
                 await waitPreciseMs(
-                  interWaveDelayMs,
+                  delaySocketMs,
                   () =>
                     isDuelCancelled() ||
                     !activeTargetsSource.some((t) => !this.isTargetKicked(t)) ||
                     (!isAutoLoopNow() &&
                       loop === loops &&
                       !remainingAfterWave.some((t) => !this.isTargetKicked(t)))
-                );
-              } else {
-                await sleep(1);
-              }
-            }
-          }
-          if (allCompletedByKick || abortedNoSockets) break;
-        } else {
-          for (let targetIdx = 0; targetIdx < orderedTargets.length; targetIdx++) {
-            if (isDuelCancelled()) break;
-            const target = orderedTargets[targetIdx];
-            if (this.isTargetKicked(target)) continue;
-            const stopForTarget = () => isDuelCancelled() || this.isTargetKicked(target);
-            let sentAnyForTarget = false;
-            const targetWaveStartNs = process.hrtime.bigint();
-            let sentWaveIdx = 0;
-
-            const liveRotaryPool = this.getRotatedKickAccountsForRoom(roomId, targetIdx + loop - 1);
-            for (let sockIdx = 0; sockIdx < liveRotaryPool.length; sockIdx++) {
-              if (stopForTarget()) break;
-              const acc = liveRotaryPool[sockIdx];
-              if (acc.phase !== 'ready' || !acc.udpSocket) continue;
-
-              if (delaySocketMs > 0 && sentWaveIdx > 0) {
-                await waitPreciseMs(sentWaveIdx * delaySocketMs, stopForTarget, targetWaveStartNs);
-                if (stopForTarget()) break;
-                if (acc.phase !== 'ready' || !acc.udpSocket) continue;
-              }
-              sentWaveIdx += 1;
-              sentAnyForTarget = true;
-              try {
-                dispatchBurstKick(acc, target);
-              } catch {
-                this.voteKickRun.failed += 1;
-              }
-            }
-
-            this.scheduleFastEmit(120);
-
-            if (!sentAnyForTarget && this.getActiveKickAccountsForRoom(roomId).length === 0) {
-              abortedNoSockets = true;
-              break;
-            }
-
-            // DELAY TARGET (MS) = jeda antar target yang diatur di UI
-            const hasMoreTargetsLeft = activeTargetsSource.some((t) => !this.isTargetKicked(t));
-            if (!hasMoreTargetsLeft) {
-              allCompletedByKick = true;
-              break;
-            }
-            const remainingAfterTarget = orderedTargets.slice(targetIdx + 1);
-            const isLastActionOverall =
-              !isAutoLoopNow() &&
-              loop === loops &&
-              !remainingAfterTarget.some((t) => !this.isTargetKicked(t));
-            if (sentAnyForTarget && !isLastActionOverall && !isDuelCancelled()) {
-              const interTargetDelayMs = delayTargetMs > 0 ? delayTargetMs : delaySocketMs;
-              if (interTargetDelayMs > 0) {
-                await waitPreciseMs(
-                  interTargetDelayMs,
-                  () =>
-                    isDuelCancelled() ||
-                    !activeTargetsSource.some((t) => !this.isTargetKicked(t)) ||
-                    (!isAutoLoopNow() &&
-                      loop === loops &&
-                      !remainingAfterTarget.some((t) => !this.isTargetKicked(t)))
                 );
               } else {
                 await sleep(1);
@@ -6059,7 +6012,7 @@ export class MigPyEngine {
         // Guarantee event-loop & CPU breathing room between loops (prevents 100% CPU lock in autoLoop/0ms mode)
         if ((isAutoLoopNow() || loop < loops) && !isDuelCancelled()) {
           const loopFloorMs =
-            delaySocketMs === 0 && delayTargetMs === 0 ? (isAutoLoopNow() ? 10 : 4) : 1;
+            delaySocketMs === 0 ? (isAutoLoopNow() ? 10 : 4) : 1;
           await waitPreciseMs(
             loopFloorMs,
             () => isDuelCancelled() || !activeTargetsSource.some((t) => !this.isTargetKicked(t))

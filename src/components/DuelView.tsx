@@ -1013,7 +1013,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
             .join('\n');
     const filename = `${name}.${presetFormat.toLowerCase()}`;
     const mime = presetFormat === 'JSON' ? 'application/json' : 'text/plain';
-    const res = exportPresetFile(filename, content, mime, 'set');
+    const res = exportPresetFile(filename, content, mime, 'download');
     if (res.ok) {
       onNotify(
         'success',
@@ -1062,13 +1062,6 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       : localCfg.targetOrder === 'descending'
         ? 'Urutan 10-1'
         : 'Acak';
-
-  const methodSummaryLabel =
-    localCfg.kickMethod === 'smart'
-      ? 'Smart (Cepat & Ringan)'
-      : localCfg.kickMethod === 'wave'
-        ? 'Wave (10 Target)'
-        : 'Paralel';
 
   return (
     <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-start">
@@ -1431,14 +1424,9 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
 
           {/* METODE KICK */}
           <div className="space-y-1">
-            <div className="flex items-center justify-between gap-2">
-              <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-                METODE KICK
-              </span>
-              <span className={`font-mono text-[11px] ${theme.textMuted}`}>
-                {methodSummaryLabel}
-              </span>
-            </div>
+            <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+              METODE KICK
+            </span>
             <div className={`grid grid-cols-3 gap-1 rounded-lg border p-1 ${theme.inputBg} ${theme.inputBorder}`}>
               {(
                 [

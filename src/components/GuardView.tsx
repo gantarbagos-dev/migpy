@@ -42,7 +42,7 @@ const PHASE_LABEL: Record<string, string> = {
 export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotify }) => {
   const [usernameInput, setUsernameInput] = useState(guard.username || '');
   const [passwordInput, setPasswordInput] = useState('');
-  const [roomInput, setRoomInput] = useState(guard.roomId || 'goths');
+  const [roomInput, setRoomInput] = useState(guard.roomId || '');
   const [roomFocused, setRoomFocused] = useState(false);
   const [kickDelayInput, setKickDelayInput] = useState(String(guard.kickDelayMs ?? 2));
   const [kickDelayFocused, setKickDelayFocused] = useState(false);

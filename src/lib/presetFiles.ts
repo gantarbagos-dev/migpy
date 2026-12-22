@@ -9,7 +9,7 @@ interface MigSockAndroidBridge {
   ) => string;
 }
 
-export type PresetSaveFolder = 'migsock' | 'set';
+export type PresetSaveFolder = 'download' | 'migsock' | 'set';
 
 export interface SaveFileResult {
   ok: boolean;
@@ -22,23 +22,33 @@ export function exportPresetFile(
   filename: string,
   content: string,
   mimeType = 'application/json',
-  folder: PresetSaveFolder = 'migsock'
+  folder: PresetSaveFolder = 'download'
 ): SaveFileResult {
-  const safeFilename = filename.trim() || 'preset.json';
-  const safeFolder: PresetSaveFolder = folder === 'set' ? 'set' : 'migsock';
+  const safeFilename =
+    filename
+      .trim()
+      .replace(/[\\/:*?"<>|]+/g, '_')
+      .replace(/\s+/g, ' ') || 'preset.json';
+  const safeFolder: PresetSaveFolder =
+    folder === 'set' || folder === 'migsock' ? folder : 'download';
+  const androidFolderArg = safeFolder === 'download' ? '' : safeFolder;
+  const fallbackLocation =
+    safeFolder === 'download'
+      ? `Download/${safeFilename}`
+      : `Download/${safeFolder}/${safeFilename}`;
   const bridge = (window as unknown as { MigSockAndroidBridge?: MigSockAndroidBridge })
     .MigSockAndroidBridge;
   if (bridge?.saveFileToFolder || bridge?.saveFile) {
     try {
       const raw = bridge.saveFileToFolder
-        ? bridge.saveFileToFolder(safeFilename, content, mimeType, safeFolder)
+        ? bridge.saveFileToFolder(safeFilename, content, mimeType, androidFolderArg)
         : bridge.saveFile!(safeFilename, content, mimeType);
       const parsed = JSON.parse(raw) as { ok?: boolean; location?: string; error?: string };
       if (parsed.ok) {
         return {
           ok: true,
           savedToAndroid: true,
-          location: parsed.location || `Download/${safeFolder}/${safeFilename}`,
+          location: parsed.location || fallbackLocation,
           folder: safeFolder,
         };
       }

@@ -155,7 +155,7 @@ export default function App() {
     return saved && UI_THEMES[saved] ? saved : 'midnight';
   });
   const [slots, setSlots] = useState<AccountSlotDraft[]>(createDefaultSlots);
-  const [roomInput, setRoomInput] = useState<string>('goths');
+  const [roomInput, setRoomInput] = useState<string>('');
   const [featureUnlocked, setFeatureUnlocked] = useState<boolean>(false);
   const [showCacheWarning, setShowCacheWarning] = useState<boolean>(true);
 

@@ -149,7 +149,7 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun saveFile(filename: String, content: String, mimeType: String): String {
-            return saveFileToFolder(filename, content, mimeType, "migsock")
+            return saveFileToFolder(filename, content, mimeType, "")
         }
 
         @JavascriptInterface
@@ -164,14 +164,18 @@ class MainActivity : AppCompatActivity() {
                 .replace(Regex("[^a-zA-Z0-9._-]"), "_")
                 .ifBlank { "preset.json" }
             val safeFolder = when (folder.trim().lowercase()) {
-                "set" -> "set"
-                "migsock" -> "migsock"
+                "", "download", "downloads", "root", "migsock", "set" -> ""
                 else -> folder
                     .trim()
                     .lowercase()
                     .replace(Regex("[^a-z0-9._-]"), "")
-                    .ifBlank { "migsock" }
             }
+            val relativeDownloadPath = if (safeFolder.isEmpty()) {
+                Environment.DIRECTORY_DOWNLOADS
+            } else {
+                "${Environment.DIRECTORY_DOWNLOADS}/$safeFolder"
+            }
+            val displayFolder = if (safeFolder.isEmpty()) "Download" else "Download/$safeFolder"
             val cleanMime = mimeType
                 .substringBefore(';')
                 .trim()
@@ -183,17 +187,14 @@ class MainActivity : AppCompatActivity() {
                     val values = ContentValues().apply {
                         put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
                         put(MediaStore.MediaColumns.MIME_TYPE, cleanMime)
-                        put(
-                            MediaStore.MediaColumns.RELATIVE_PATH,
-                            "${Environment.DIRECTORY_DOWNLOADS}/$safeFolder"
-                        )
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDownloadPath)
                         put(MediaStore.MediaColumns.IS_PENDING, 1)
                     }
                     val resolver = applicationContext.contentResolver
                     val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                         ?: return JSONObject().apply {
                             put("ok", false)
-                            put("error", "Gagal membuat file di folder Download/$safeFolder.")
+                            put("error", "Gagal membuat file di folder $displayFolder.")
                         }.toString()
 
                     try {
@@ -209,7 +210,7 @@ class MainActivity : AppCompatActivity() {
                         throw err
                     }
 
-                    val locationText = "Download/$safeFolder/$safeName"
+                    val locationText = "$displayFolder/$safeName"
                     showDownloadNotification(safeName, locationText)
                     JSONObject().apply {
                         put("ok", true)
@@ -219,7 +220,11 @@ class MainActivity : AppCompatActivity() {
                     @Suppress("DEPRECATION")
                     val publicDownloads =
                         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                    val targetDir = File(publicDownloads, safeFolder)
+                    val targetDir = if (safeFolder.isEmpty()) {
+                        publicDownloads
+                    } else {
+                        File(publicDownloads, safeFolder)
+                    }
                     val writtenLocation: String = try {
                         if (!targetDir.exists()) targetDir.mkdirs()
                         val outFile = File(targetDir, safeName)
@@ -238,13 +243,15 @@ class MainActivity : AppCompatActivity() {
                             )
                         } catch (_: Throwable) {
                         }
-                        "Download/$safeFolder/$safeName"
+                        "$displayFolder/$safeName"
                     } catch (_: Throwable) {
-                        val fallbackDir = File(
-                            applicationContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                                ?: applicationContext.filesDir,
-                            safeFolder
-                        )
+                        val baseFallback = applicationContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                            ?: applicationContext.filesDir
+                        val fallbackDir = if (safeFolder.isEmpty()) {
+                            baseFallback
+                        } else {
+                            File(baseFallback, safeFolder)
+                        }
                         if (!fallbackDir.exists()) fallbackDir.mkdirs()
                         val outFile = File(fallbackDir, safeName)
                         outFile.writeBytes(bytes)
@@ -400,7 +407,7 @@ class MainActivity : AppCompatActivity() {
                         setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                         setDestinationInExternalPublicDir(
                             Environment.DIRECTORY_DOWNLOADS,
-                            "migsock/$fileName"
+                            fileName
                         )
                     }
                     val dm = getSystemService(DOWNLOAD_SERVICE) as? DownloadManager

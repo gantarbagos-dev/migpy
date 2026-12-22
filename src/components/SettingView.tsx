@@ -225,7 +225,7 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
             .join('\n');
     const filename = `${cleanName}.${presetFormat.toLowerCase()}`;
     const mime = presetFormat === 'JSON' ? 'application/json' : 'text/plain';
-    const res = exportPresetFile(filename, content, mime, 'migsock');
+    const res = exportPresetFile(filename, content, mime, 'download');
 
     if (res.ok) {
       onNotify(

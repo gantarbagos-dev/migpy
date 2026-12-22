@@ -290,7 +290,7 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
           ].join('\n');
     const filename = `${cleanName}.${presetFormat.toLowerCase()}`;
     const mime = presetFormat === 'JSON' ? 'application/json' : 'text/plain';
-    const res = exportPresetFile(filename, content, mime, 'set');
+    const res = exportPresetFile(filename, content, mime, 'download');
     if (res.ok) {
       onNotify(
         'success',

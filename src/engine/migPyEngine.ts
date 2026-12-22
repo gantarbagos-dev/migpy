@@ -435,13 +435,13 @@ export class MigPyEngine {
   private logs: ProtocolLogEntry[] = [];
 
   private voteKickConfig: VoteKickConfig = {
-    roomId: 'goths',
+    roomId: '',
     timerKickAllMs: 1000,
     kickLimitPerSec: 50,
     delaySocketMs: 0,
-    delayTargetMs: 0,
+    delayTargetMs: 5,
     delayMs: 0,
-    loopCount: 50,
+    loopCount: 120,
     targetOrder: 'ascending',
     kickMethod: 'paralel',
     targets: [],
@@ -541,7 +541,7 @@ export class MigPyEngine {
   private floodAbortCallbacks = new Set<() => void>();
 
   private guardAccount: InternalAccount | null = null;
-  private guardRoomId = 'goths';
+  private guardRoomId = '';
   private guardKickDelayMs = 2;
   private guardAutoKickOnEnter = false;
   private guardRoomUsers: RoomParticipant[] = [];

@@ -10,7 +10,6 @@ import {
   FolderOpen,
   List,
   RotateCcw,
-  RotateCw,
   Save,
   Send,
   Shuffle,
@@ -66,17 +65,15 @@ interface SavedDuelPreset {
 type NumericFieldKey =
   | 'timerKickAllMs'
   | 'delaySocketMs'
-  | 'delayMs'
   | 'loopCount';
 
 const NUMERIC_MIN: Record<NumericFieldKey, number> = {
   timerKickAllMs: 0,
   delaySocketMs: 0,
-  delayMs: 0,
   loopCount: 1,
 };
 
-const DECIMAL_FIELDS = new Set<NumericFieldKey>(['delaySocketMs', 'delayMs']);
+const DECIMAL_FIELDS = new Set<NumericFieldKey>(['delaySocketMs']);
 
 function sanitizeDecimalInput(raw: string): string {
   const normalized = raw.replace(/,/g, '.').replace(/[^\d.]/g, '');
@@ -94,7 +91,6 @@ function roundDelayMs(val: number): number {
 const NUMERIC_MAX: Record<NumericFieldKey, number> = {
   timerKickAllMs: 600_000,
   delaySocketMs: 10_000,
-  delayMs: 10_000,
   loopCount: 5000,
 };
 
@@ -124,14 +120,12 @@ function normalizeDuelConfigPatch(raw: Record<string, unknown>): Partial<VoteKic
     'timerKickAllMs',
     'kickLimitPerSec',
     'delaySocketMs',
-    'delayMs',
     'loopCount',
   ] as const;
   const numMaxMap: Record<(typeof numFields)[number], number> = {
     timerKickAllMs: 600_000,
     kickLimitPerSec: 500,
     delaySocketMs: 10_000,
-    delayMs: 10_000,
     loopCount: 5000,
   };
   for (const key of numFields) {
@@ -145,15 +139,8 @@ function normalizeDuelConfigPatch(raw: Record<string, unknown>): Partial<VoteKic
     if (Number.isFinite(parsed)) {
       const min = key === 'loopCount' || key === 'kickLimitPerSec' ? 1 : 0;
       const clamped = Math.max(min, Math.min(numMaxMap[key], parsed));
-      out[key] = key === 'delaySocketMs' || key === 'delayMs' ? roundDelayMs(clamped) : Math.floor(clamped);
+      out[key] = key === 'delaySocketMs' ? roundDelayMs(clamped) : Math.floor(clamped);
     }
-  }
-  if (typeof raw.autoLoop === 'boolean') {
-    out.autoLoop = raw.autoLoop;
-  } else if (typeof raw.autoLoop === 'string') {
-    const lower = raw.autoLoop.trim().toLowerCase();
-    if (lower === 'true' || lower === '1' || lower === 'on') out.autoLoop = true;
-    else if (lower === 'false' || lower === '0' || lower === 'off') out.autoLoop = false;
   }
   if (raw.targetOrder === 'ascending' || raw.targetOrder === 'descending' || raw.targetOrder === 'random') {
     out.targetOrder = raw.targetOrder;
@@ -431,7 +418,6 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
   const [numDrafts, setNumDrafts] = useState<Record<NumericFieldKey, string>>({
     timerKickAllMs: String(voteKickConfig.timerKickAllMs),
     delaySocketMs: String(voteKickConfig.delaySocketMs),
-    delayMs: String(voteKickConfig.delayMs ?? 0),
     loopCount: String(voteKickConfig.loopCount),
   });
   const [quickMsg, setQuickMsg] = useState<string>('');
@@ -447,7 +433,6 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
   const latestDraftsRef = useRef<Record<NumericFieldKey, string>>({
     timerKickAllMs: String(voteKickConfig.timerKickAllMs),
     delaySocketMs: String(voteKickConfig.delaySocketMs),
-    delayMs: String(voteKickConfig.delayMs ?? 0),
     loopCount: String(voteKickConfig.loopCount),
   });
   const pendingConfigEpochRef = useRef<Partial<Record<keyof VoteKickConfig, number>>>({});
@@ -487,27 +472,18 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
           focusedFieldRef.current === 'delaySocketMs'
             ? prev.delaySocketMs
             : voteKickConfig.delaySocketMs,
-        delayMs:
-          pending.delayMs ||
-          dirtyFieldsRef.current.has('delayMs') ||
-          focusedFieldRef.current === 'delayMs'
-            ? prev.delayMs
-            : voteKickConfig.delayMs ?? 0,
         loopCount:
           pending.loopCount ||
           dirtyFieldsRef.current.has('loopCount') ||
           focusedFieldRef.current === 'loopCount'
             ? prev.loopCount
             : voteKickConfig.loopCount,
-        autoLoop: pending.autoLoop ? prev.autoLoop : Boolean(voteKickConfig.autoLoop),
       };
       if (
         prev.roomId === next.roomId &&
         prev.timerKickAllMs === next.timerKickAllMs &&
         prev.delaySocketMs === next.delaySocketMs &&
-        prev.delayMs === next.delayMs &&
         prev.loopCount === next.loopCount &&
-        Boolean(prev.autoLoop) === Boolean(next.autoLoop) &&
         prev.targetOrder === next.targetOrder &&
         prev.kickMethod === next.kickMethod &&
         prev.targets.length === next.targets.length &&
@@ -526,9 +502,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       let changed = false;
       (Object.keys(NUMERIC_MIN) as NumericFieldKey[]).forEach((key) => {
         if (pending[key] || focusedFieldRef.current === key || dirtyFieldsRef.current.has(key)) return;
-        const incoming = String(
-          key === 'delayMs' ? voteKickConfig.delayMs ?? 0 : voteKickConfig[key]
-        );
+        const incoming = String(voteKickConfig[key]);
         if (updated[key] !== incoming) {
           updated[key] = incoming;
           changed = true;
@@ -675,7 +649,6 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         const revertedDrafts: Record<NumericFieldKey, string> = {
           timerKickAllMs: String(latestServerCfgRef.current.timerKickAllMs),
           delaySocketMs: String(latestServerCfgRef.current.delaySocketMs),
-          delayMs: String(latestServerCfgRef.current.delayMs ?? 0),
           loopCount: String(latestServerCfgRef.current.loopCount),
         };
         latestDraftsRef.current = revertedDrafts;
@@ -705,7 +678,6 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       ...localCfg,
       timerKickAllMs: clampNumericField('timerKickAllMs', drafts.timerKickAllMs, localCfg.timerKickAllMs),
       delaySocketMs: clampNumericField('delaySocketMs', drafts.delaySocketMs, localCfg.delaySocketMs),
-      delayMs: clampNumericField('delayMs', drafts.delayMs, localCfg.delayMs ?? 0),
       loopCount: clampNumericField('loopCount', drafts.loopCount, localCfg.loopCount),
     };
     const dirtyPatch: Partial<VoteKickConfig> = {};
@@ -1373,8 +1345,8 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
             />
           </label>
 
-          {/* Row 2: DELAY KICK, DELAY LOOP, LOOP */}
-          <div className="grid grid-cols-3 gap-2">
+          {/* Row 2: DELAY KICK, LOOP */}
+          <div className="grid grid-cols-2 gap-2">
             <label className="block space-y-1">
               <span className={`block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
                 DELAY KICK (MS)
@@ -1398,63 +1370,21 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
             </label>
             <label className="block space-y-1">
               <span className={`block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
-                DELAY LOOP (MS)
-              </span>
-              <input
-                type="text"
-                inputMode="decimal"
-                autoComplete="off"
-                autoCorrect="off"
-                autoCapitalize="off"
-                spellCheck={false}
-                placeholder="0.0001"
-                value={numDrafts.delayMs}
-                onFocus={() => {
-                  focusedFieldRef.current = 'delayMs';
-                }}
-                onBlur={() => handleNumericBlur('delayMs')}
-                onChange={(e) => handleNumericDraftChange('delayMs', e.target.value)}
-                className={`h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
-              />
-            </label>
-            <label className="block space-y-1">
-              <span className={`block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
                 LOOP
               </span>
               <input
                 type="text"
                 inputMode="numeric"
-                disabled={Boolean(localCfg.autoLoop)}
                 value={numDrafts.loopCount}
                 onFocus={() => {
                   focusedFieldRef.current = 'loopCount';
                 }}
                 onBlur={() => handleNumericBlur('loopCount')}
                 onChange={(e) => handleNumericDraftChange('loopCount', e.target.value)}
-                className={`h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] disabled:opacity-45 ${theme.inputBg} ${theme.inputBorder}`}
+                className={`h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
               />
             </label>
           </div>
-
-          {/* AUTO LOOP */}
-          <button
-            type="button"
-            aria-pressed={Boolean(localCfg.autoLoop)}
-            onClick={() => pushConfigPatch({ autoLoop: !localCfg.autoLoop })}
-            className={`flex h-9 w-full items-center justify-between rounded-lg border px-3 text-xs font-bold uppercase tracking-wider transition-colors ${
-              localCfg.autoLoop
-                ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-400'
-                : `${theme.inputBg} ${theme.inputBorder} ${theme.textMuted} hover:bg-slate-500/10`
-            }`}
-          >
-            <span className="flex items-center gap-1.5">
-              <RotateCw className="h-3.5 w-3.5 shrink-0" />
-              <span>AUTO LOOP</span>
-            </span>
-            <span className="font-mono text-[11px]">
-              {localCfg.autoLoop ? 'ON' : 'OFF'}
-            </span>
-          </button>
 
           {/* TARGET ORDER */}
           <div className="space-y-1">

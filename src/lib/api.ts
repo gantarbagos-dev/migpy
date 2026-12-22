@@ -248,7 +248,6 @@ const EMPTY_SNAPSHOT: MigPyEngineSnapshot = {
     delayTargetMs: 0,
     delayMs: 0,
     loopCount: 50,
-    autoLoop: false,
     targetOrder: 'ascending',
     kickMethod: 'paralel',
     targets: [],
@@ -466,7 +465,6 @@ function stabilizeSnapshot(
     prev.voteKickConfig.delayTargetMs === next.voteKickConfig.delayTargetMs &&
     prev.voteKickConfig.delayMs === next.voteKickConfig.delayMs &&
     prev.voteKickConfig.loopCount === next.voteKickConfig.loopCount &&
-    Boolean(prev.voteKickConfig.autoLoop) === Boolean(next.voteKickConfig.autoLoop) &&
     prev.voteKickConfig.targetOrder === next.voteKickConfig.targetOrder &&
     prev.voteKickConfig.kickMethod === next.voteKickConfig.kickMethod &&
     sameStringArray(prev.voteKickConfig.targets, next.voteKickConfig.targets) &&

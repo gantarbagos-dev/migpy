@@ -438,7 +438,7 @@ export class MigPyEngine {
     roomId: 'goths',
     timerKickAllMs: 1000,
     kickLimitPerSec: 50,
-    delaySocketMs: 4,
+    delaySocketMs: 0,
     delayTargetMs: 0,
     delayMs: 0,
     loopCount: 50,
@@ -4996,10 +4996,10 @@ export class MigPyEngine {
     if (typeof patch.kickLimitPerSec === 'number' && Number.isFinite(patch.kickLimitPerSec)) {
       this.voteKickConfig.kickLimitPerSec = Math.max(1, Math.min(500, Math.floor(patch.kickLimitPerSec)));
     }
-    if (typeof patch.delaySocketMs === 'number' && Number.isFinite(patch.delaySocketMs)) {
-      this.voteKickConfig.delaySocketMs = Math.max(0, Math.min(10_000, Math.round(patch.delaySocketMs * 10_000) / 10_000));
+    this.voteKickConfig.delaySocketMs = 0;
+    if (typeof patch.delayTargetMs === 'number' && Number.isFinite(patch.delayTargetMs)) {
+      this.voteKickConfig.delayTargetMs = Math.max(0, Math.min(10_000, Math.round(patch.delayTargetMs * 10_000) / 10_000));
     }
-    this.voteKickConfig.delayTargetMs = 0;
     this.voteKickConfig.delayMs = 0;
     if (typeof patch.loopCount === 'number' && Number.isFinite(patch.loopCount)) {
       this.voteKickConfig.loopCount = Math.max(1, Math.min(5000, Math.floor(patch.loopCount)));
@@ -5823,7 +5823,7 @@ export class MigPyEngine {
     }
 
     const loops = Math.max(1, this.voteKickConfig.loopCount);
-    const delaySocketMs = Math.max(0, this.voteKickConfig.delaySocketMs);
+    const delayTargetMs = Math.max(0, this.voteKickConfig.delayTargetMs);
     const startDelayMs = options?.skipStartDelay ? 0 : Math.max(0, this.voteKickConfig.timerKickAllMs);
 
     const myRunId = ++this.voteKickRunId;
@@ -5959,7 +5959,20 @@ export class MigPyEngine {
           }
           return false;
         };
-        const delaySocketNs = delaySocketMs > 0 ? BigInt(Math.round(delaySocketMs * 1_000_000)) : 0n;
+        const loopTargetStartNs = process.hrtime.bigint();
+        let sentTargetSlots = 0;
+        const waitBetweenTargets = async (stopCheck: () => boolean): Promise<void> => {
+          if (delayTargetMs <= 0 || stopCheck()) return;
+          if (delayTargetMs >= 1) {
+            await waitPreciseMs(delayTargetMs, stopCheck);
+            return;
+          }
+          const targetNs =
+            loopTargetStartNs + BigInt(Math.round(sentTargetSlots * delayTargetMs * 1_000_000));
+          if (targetNs - process.hrtime.bigint() >= 1_000_000n) {
+            await waitPreciseMs(sentTargetSlots * delayTargetMs, stopCheck, loopTargetStartNs);
+          }
+        };
 
         if (this.voteKickConfig.kickMethod === 'paralel') {
           for (let targetIdx = 0; targetIdx < orderedTargets.length; targetIdx++) {
@@ -5970,45 +5983,20 @@ export class MigPyEngine {
             const [inShift, fbShift] = computeShifts(loop + targetIdx - 1);
             let sentAnyForTarget = false;
 
-            if (delaySocketMs === 0) {
-              // Zero socket delay: fire all ready sockets for this target synchronously in 1 tight burst
-              for (let sockIdx = 0; sockIdx < loopTotalAccounts; sockIdx++) {
-                if (stopForTarget()) break;
-                const acc = getRotatedSlotAccount(inShift, fbShift, sockIdx);
-                if (acc.phase !== 'ready' || !acc.udpSocket) continue;
-                sentAnyForTarget = true;
-                try {
-                  dispatchBurstKick(acc, target);
-                } catch {
-                  this.voteKickRun.failed += 1;
-                }
-              }
-            } else {
-              // Synchronized wave anchor: prevent cross-target interleaving and sub-ms sleep quantization
-              const waveStartNs = process.hrtime.bigint();
-              let sentWaveIdx = 0;
-              for (let sockIdx = 0; sockIdx < loopTotalAccounts; sockIdx++) {
-                if (stopForTarget()) break;
-                const acc = getRotatedSlotAccount(inShift, fbShift, sockIdx);
-                if (acc.phase !== 'ready' || !acc.udpSocket) continue;
-                if (sentWaveIdx > 0) {
-                  const targetNs = waveStartNs + BigInt(Math.round(sentWaveIdx * delaySocketMs * 1_000_000));
-                  if (targetNs - process.hrtime.bigint() >= 1_000_000n) {
-                    await waitPreciseMs(sentWaveIdx * delaySocketMs, stopForTarget, waveStartNs);
-                    if (stopForTarget()) break;
-                    if (acc.phase !== 'ready' || !acc.udpSocket) continue;
-                  }
-                }
-                sentWaveIdx += 1;
-                sentAnyForTarget = true;
-                try {
-                  dispatchBurstKick(acc, target);
-                } catch {
-                  this.voteKickRun.failed += 1;
-                }
+            // Fire OP_KICK from all ready accounts simultaneously for this target
+            for (let sockIdx = 0; sockIdx < loopTotalAccounts; sockIdx++) {
+              if (stopForTarget()) break;
+              const acc = getRotatedSlotAccount(inShift, fbShift, sockIdx);
+              if (acc.phase !== 'ready' || !acc.udpSocket) continue;
+              sentAnyForTarget = true;
+              try {
+                dispatchBurstKick(acc, target);
+              } catch {
+                this.voteKickRun.failed += 1;
               }
             }
 
+            if (sentAnyForTarget) sentTargetSlots += 1;
             this.scheduleFastEmit(120);
 
             if (!sentAnyForTarget && this.getActiveKickAccountsForRoom(roomId).length === 0) {
@@ -6023,9 +6011,8 @@ export class MigPyEngine {
 
             const hasRemainingAfterTarget = hasPendingTargetFrom(targetIdx + 1);
             const isLastActionOverall = loop === loops && !hasRemainingAfterTarget;
-            if (sentAnyForTarget && !isLastActionOverall && !isDuelCancelled() && delaySocketNs >= 1_000_000n) {
-              await waitPreciseMs(
-                delaySocketMs,
+            if (sentAnyForTarget && !isLastActionOverall && !isDuelCancelled()) {
+              await waitBetweenTargets(
                 () =>
                   isDuelCancelled() ||
                   !activeTargetsSource.some((t) => !this.isTargetKicked(t)) ||
@@ -6043,59 +6030,45 @@ export class MigPyEngine {
             const pendingWaveTargets = waveTargets.filter((t) => !this.isTargetKicked(t));
             if (pendingWaveTargets.length === 0) continue;
 
-            const stopForWave = () =>
-              isDuelCancelled() || !pendingWaveTargets.some((t) => !this.isTargetKicked(t));
             const [inShift, fbShift] = computeShifts(loop + waveIdx - 1);
             let sentAnyInWave = false;
 
-            if (delaySocketMs === 0) {
-              // Interleave ready sockets across the up-to-10 targets in this wave (avoids per-socket consecutive bursts)
-              for (const target of pendingWaveTargets) {
-                if (isDuelCancelled()) break;
-                if (this.isTargetKicked(target)) continue;
-                for (let sockIdx = 0; sockIdx < loopTotalAccounts; sockIdx++) {
-                  if (isDuelCancelled()) break;
-                  if (this.isTargetKicked(target)) break;
-                  const acc = getRotatedSlotAccount(inShift, fbShift, sockIdx);
-                  if (acc.phase !== 'ready' || !acc.udpSocket) continue;
-                  sentAnyInWave = true;
-                  try {
-                    dispatchBurstKick(acc, target);
-                  } catch {
-                    this.voteKickRun.failed += 1;
-                  }
-                }
-              }
-            } else {
-              // Paced socket slots: each socket hits all remaining targets in the 10-target wave together
-              const waveStartNs = process.hrtime.bigint();
-              let sentWaveSlot = 0;
+            // Fire OP_KICK from all ready accounts per target in the 10-target wave, pacing by delayTargetMs
+            for (let tIdx = 0; tIdx < pendingWaveTargets.length; tIdx++) {
+              if (isDuelCancelled()) break;
+              const target = pendingWaveTargets[tIdx];
+              if (this.isTargetKicked(target)) continue;
+              let sentAnyForTarget = false;
               for (let sockIdx = 0; sockIdx < loopTotalAccounts; sockIdx++) {
-                if (stopForWave()) break;
+                if (isDuelCancelled()) break;
+                if (this.isTargetKicked(target)) break;
                 const acc = getRotatedSlotAccount(inShift, fbShift, sockIdx);
                 if (acc.phase !== 'ready' || !acc.udpSocket) continue;
-                if (sentWaveSlot > 0) {
-                  const targetNs = waveStartNs + BigInt(Math.round(sentWaveSlot * delaySocketMs * 1_000_000));
-                  if (targetNs - process.hrtime.bigint() >= 1_000_000n) {
-                    await waitPreciseMs(sentWaveSlot * delaySocketMs, stopForWave, waveStartNs);
-                    if (stopForWave()) break;
-                    if (acc.phase !== 'ready' || !acc.udpSocket) continue;
-                  }
+                sentAnyForTarget = true;
+                sentAnyInWave = true;
+                try {
+                  dispatchBurstKick(acc, target);
+                } catch {
+                  this.voteKickRun.failed += 1;
                 }
-                let dispatchedFromAcc = false;
-                for (const target of pendingWaveTargets) {
-                  if (isDuelCancelled()) break;
-                  if (this.isTargetKicked(target)) continue;
-                  if (acc.phase !== 'ready' || !acc.udpSocket) break;
-                  dispatchedFromAcc = true;
-                  sentAnyInWave = true;
-                  try {
-                    dispatchBurstKick(acc, target);
-                  } catch {
-                    this.voteKickRun.failed += 1;
-                  }
-                }
-                if (dispatchedFromAcc) sentWaveSlot += 1;
+              }
+              if (sentAnyForTarget) sentTargetSlots += 1;
+
+              const hasPendingLaterInWave = pendingWaveTargets
+                .slice(tIdx + 1)
+                .some((t) => !this.isTargetKicked(t));
+              const hasPendingAfterWave = hasPendingTargetFrom(waveStart + WAVE_TARGET_BATCH);
+              const isLastActionOverall =
+                loop === loops && !hasPendingLaterInWave && !hasPendingAfterWave;
+              if (sentAnyForTarget && !isLastActionOverall && !isDuelCancelled()) {
+                await waitBetweenTargets(
+                  () =>
+                    isDuelCancelled() ||
+                    !activeTargetsSource.some((t) => !this.isTargetKicked(t)) ||
+                    (loop === loops &&
+                      !pendingWaveTargets.slice(tIdx + 1).some((t) => !this.isTargetKicked(t)) &&
+                      !hasPendingTargetFrom(waveStart + WAVE_TARGET_BATCH))
+                );
               }
             }
 
@@ -6109,18 +6082,6 @@ export class MigPyEngine {
             if (!activeTargetsSource.some((t) => !this.isTargetKicked(t))) {
               allCompletedByKick = true;
               break;
-            }
-
-            const hasRemainingAfterWave = hasPendingTargetFrom(waveStart + WAVE_TARGET_BATCH);
-            const isLastActionOverall = loop === loops && !hasRemainingAfterWave;
-            if (sentAnyInWave && !isLastActionOverall && !isDuelCancelled() && delaySocketNs >= 1_000_000n) {
-              await waitPreciseMs(
-                delaySocketMs,
-                () =>
-                  isDuelCancelled() ||
-                  !activeTargetsSource.some((t) => !this.isTargetKicked(t)) ||
-                  (loop === loops && !hasPendingTargetFrom(waveStart + WAVE_TARGET_BATCH))
-              );
             }
           }
           if (allCompletedByKick || abortedNoSockets) break;

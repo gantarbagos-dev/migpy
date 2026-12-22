@@ -244,7 +244,7 @@ const EMPTY_SNAPSHOT: MigPyEngineSnapshot = {
     roomId: 'goths',
     timerKickAllMs: 1000,
     kickLimitPerSec: 50,
-    delaySocketMs: 4,
+    delaySocketMs: 0,
     delayTargetMs: 0,
     delayMs: 0,
     loopCount: 50,

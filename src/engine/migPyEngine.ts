@@ -4244,11 +4244,19 @@ export class MigPyEngine {
     if (!requestedRoom) throw new Error('Nama Room wajib diisi.');
     const roomId = this.resolveCanonicalJoinedRoom(acc, requestedRoom);
     const cleanArgs = params.args.trim();
-    if (cleanCommand === 'kick' && cleanArgs) {
-      this.recordKickAttempt(acc, roomId, cleanArgs);
-      if (requestedRoom.toLowerCase() !== roomId.toLowerCase()) {
-        this.recordKickAttempt(acc, requestedRoom, cleanArgs);
+    if (cleanCommand === 'kick') {
+      const kickTarget = (params.target || cleanArgs).trim();
+      if (!kickTarget || this.isTargetKicked(kickTarget)) {
+        return;
       }
+      this.sendKickCommand({
+        accountId: acc.id,
+        roomId: requestedRoom,
+        target: kickTarget,
+        preResolvedRoomId: roomId,
+      });
+      this.emitNow();
+      return;
     }
     const encoded = encodeSlashCommandProtobuf({
       roomId,
@@ -4266,7 +4274,6 @@ export class MigPyEngine {
       frameType: `/${cleanCommand}`,
       logPayload: { roomId, command: cleanCommand, args: cleanArgs },
     });
-    if (cleanCommand === 'kick') acc.kicksSent += 1;
     this.emitNow();
   }
 

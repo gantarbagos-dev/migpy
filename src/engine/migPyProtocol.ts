@@ -54,16 +54,78 @@ export function formatOpcodeHex(opcode: number): string {
   return `0x${opcode.toString(16).toUpperCase().padStart(2, '0')}`;
 }
 
-export function encodeVarint(value: number | bigint): Buffer {
-  const bytes: number[] = [];
+function varintByteLengthNumber(value: number): number {
+  let v = value > 0 ? Math.floor(value) : 0;
+  let len = 1;
+  while (v >= 0x80) {
+    v = Math.floor(v / 128);
+    len += 1;
+  }
+  return len;
+}
+
+function varintByteLength(value: number | bigint): number {
+  if (typeof value === 'number') {
+    return value <= 0x1fffffff_ffff ? varintByteLengthNumber(value) : varintByteLength(BigInt(Math.max(0, Math.floor(value))));
+  }
+  let v = value > 0n ? value : 0n;
+  let len = 1;
+  while (v >= 0x80n) {
+    v >>= 7n;
+    len += 1;
+  }
+  return len;
+}
+
+function writeVarint(buf: Buffer, offset: number, value: number | bigint): number {
+  if (typeof value === 'number' && value <= 0x1fffffff_ffff) {
+    let v = value > 0 ? Math.floor(value) : 0;
+    while (v >= 0x80) {
+      buf[offset++] = (v & 0x7f) | 0x80;
+      v = Math.floor(v / 128);
+    }
+    buf[offset++] = v & 0x7f;
+    return offset;
+  }
   let v = typeof value === 'bigint' ? value : BigInt(Math.max(0, Math.floor(value)));
   if (v < 0n) v = 0n;
   while (v >= 0x80n) {
-    bytes.push(Number((v & 0x7fn) | 0x80n));
+    buf[offset++] = Number((v & 0x7fn) | 0x80n);
     v >>= 7n;
   }
-  bytes.push(Number(v & 0x7fn));
-  return Buffer.from(bytes);
+  buf[offset++] = Number(v & 0x7fn);
+  return offset;
+}
+
+function writeVarintField(buf: Buffer, offset: number, fieldNumber: number, value: number | bigint): number {
+  offset = writeVarint(buf, offset, (fieldNumber << 3) | 0);
+  return writeVarint(buf, offset, value);
+}
+
+function writeBytesFieldHeader(buf: Buffer, offset: number, fieldNumber: number, byteLen: number): number {
+  offset = writeVarint(buf, offset, (fieldNumber << 3) | 2);
+  return writeVarint(buf, offset, byteLen);
+}
+
+function writeStringField(
+  buf: Buffer,
+  offset: number,
+  fieldNumber: number,
+  value: string,
+  byteLen: number
+): number {
+  offset = writeBytesFieldHeader(buf, offset, fieldNumber, byteLen);
+  if (byteLen > 0) {
+    buf.write(value, offset, byteLen, 'utf8');
+    offset += byteLen;
+  }
+  return offset;
+}
+
+export function encodeVarint(value: number | bigint): Buffer {
+  const buf = Buffer.allocUnsafe(varintByteLength(value));
+  writeVarint(buf, 0, value);
+  return buf;
 }
 
 export function decodeVarintBig(
@@ -87,16 +149,31 @@ export function decodeVarintBig(
 
 export function encodeVarintField(fieldNumber: number, value: number | bigint): Buffer {
   const tag = (fieldNumber << 3) | 0;
-  return Buffer.concat([encodeVarint(tag), encodeVarint(value)]);
+  const buf = Buffer.allocUnsafe(varintByteLengthNumber(tag) + varintByteLength(value));
+  const off = writeVarint(buf, 0, tag);
+  writeVarint(buf, off, value);
+  return buf;
 }
 
 export function encodeBytesField(fieldNumber: number, value: Buffer): Buffer {
   const tag = (fieldNumber << 3) | 2;
-  return Buffer.concat([encodeVarint(tag), encodeVarint(value.length), value]);
+  const buf = Buffer.allocUnsafe(
+    varintByteLengthNumber(tag) + varintByteLengthNumber(value.length) + value.length
+  );
+  let off = writeVarint(buf, 0, tag);
+  off = writeVarint(buf, off, value.length);
+  value.copy(buf, off);
+  return buf;
 }
 
 export function encodeStringField(fieldNumber: number, value: string): Buffer {
-  return encodeBytesField(fieldNumber, Buffer.from(value, 'utf8'));
+  const byteLen = Buffer.byteLength(value, 'utf8');
+  const tag = (fieldNumber << 3) | 2;
+  const buf = Buffer.allocUnsafe(
+    varintByteLengthNumber(tag) + varintByteLengthNumber(byteLen) + byteLen
+  );
+  writeStringField(buf, 0, fieldNumber, value, byteLen);
+  return buf;
 }
 
 export interface DecodedProtobufEntry {
@@ -268,28 +345,58 @@ export function buildAuthenticatedEnvelopeV4(params: {
           roomId: params.roomId,
           sessionKey: params.sessionKey,
         });
-  const prefix = Buffer.concat([
-    encodeVarintField(1, 4),
-    encodeVarintField(2, params.opcode),
-    encodeVarintField(3, flags),
-    encodeVarintField(4, params.sessionId),
-    encodeVarintField(5, params.sequence),
-    encodeVarintField(6, ack),
-    encodeVarintField(7, timestamp),
-  ]);
-  const bodyField = encodeBytesField(params.bodyFieldNumber, params.bodyBytes);
-  const suffix =
-    routingToken.length > 0
-      ? Buffer.concat([encodeBytesField(9, routingToken), bodyField])
-      : bodyField;
-  const tag = crypto
+  const hasRouting = routingToken.length > 0;
+  const routingTagLen = 1; // field 9, wire type 2 = 0x4A (1 byte)
+  const bodyTag = (params.bodyFieldNumber << 3) | 2;
+  const prefixLen =
+    1 + varintByteLengthNumber(4) +
+    1 + varintByteLengthNumber(params.opcode) +
+    1 + varintByteLengthNumber(flags) +
+    1 + varintByteLength(params.sessionId) +
+    1 + varintByteLengthNumber(params.sequence) +
+    1 + varintByteLengthNumber(ack) +
+    1 + varintByteLengthNumber(timestamp);
+  const authFieldLen = 18; // [0x42, 0x10] + 16-byte HMAC tag
+  const routingFieldLen = hasRouting
+    ? routingTagLen + varintByteLengthNumber(routingToken.length) + routingToken.length
+    : 0;
+  const bodyFieldLen =
+    varintByteLengthNumber(bodyTag) + varintByteLengthNumber(params.bodyBytes.length) + params.bodyBytes.length;
+  const totalLen = prefixLen + authFieldLen + routingFieldLen + bodyFieldLen;
+
+  const out = Buffer.allocUnsafe(totalLen);
+  let off = 0;
+  off = writeVarintField(out, off, 1, 4);
+  off = writeVarintField(out, off, 2, params.opcode);
+  off = writeVarintField(out, off, 3, flags);
+  off = writeVarintField(out, off, 4, params.sessionId);
+  off = writeVarintField(out, off, 5, params.sequence);
+  off = writeVarintField(out, off, 6, ack);
+  off = writeVarintField(out, off, 7, timestamp);
+  const prefixEnd = off;
+
+  out[off++] = AUTH_TAG_FIELD_HEADER[0];
+  out[off++] = AUTH_TAG_FIELD_HEADER[1];
+  const tagOffset = off;
+  off += 16;
+  const suffixStart = off;
+
+  if (hasRouting) {
+    off = writeBytesFieldHeader(out, off, 9, routingToken.length);
+    routingToken.copy(out, off);
+    off += routingToken.length;
+  }
+  off = writeBytesFieldHeader(out, off, params.bodyFieldNumber, params.bodyBytes.length);
+  params.bodyBytes.copy(out, off);
+
+  const digest = crypto
     .createHmac('sha256', params.sessionKey)
-    .update(prefix)
+    .update(out.subarray(0, prefixEnd))
     .update(EMPTY_AUTH_TAG_FIELD)
-    .update(suffix)
-    .digest()
-    .subarray(0, 16);
-  return Buffer.concat([prefix, AUTH_TAG_FIELD_HEADER, tag, suffix]);
+    .update(out.subarray(suffixStart, totalLen))
+    .digest();
+  digest.copy(out, tagOffset, 0, 16);
+  return out;
 }
 
 // Body Encoders (matching migpy_demo_5200e7fa.py)
@@ -347,15 +454,30 @@ export function encodeKickCommandBody(params: {
   initiator?: string;
   reason?: string;
 }): Buffer {
-  const parts: Buffer[] = [encodeStringField(1, params.roomId)];
+  const roomLen = Buffer.byteLength(params.roomId, 'utf8');
+  const initLen = params.initiator ? Buffer.byteLength(params.initiator, 'utf8') : 0;
+  const targetLen = Buffer.byteLength(params.target, 'utf8');
+  const reasonLen = params.reason ? Buffer.byteLength(params.reason, 'utf8') : 0;
+
+  let totalLen = 1 + varintByteLengthNumber(roomLen) + roomLen;
   if (params.initiator) {
-    parts.push(encodeStringField(2, params.initiator));
+    totalLen += 1 + varintByteLengthNumber(initLen) + initLen;
   }
-  parts.push(encodeStringField(3, params.target));
+  totalLen += 1 + varintByteLengthNumber(targetLen) + targetLen;
   if (params.reason) {
-    parts.push(encodeStringField(4, params.reason));
+    totalLen += 1 + varintByteLengthNumber(reasonLen) + reasonLen;
   }
-  return Buffer.concat(parts);
+
+  const out = Buffer.allocUnsafe(totalLen);
+  let off = writeStringField(out, 0, 1, params.roomId, roomLen);
+  if (params.initiator) {
+    off = writeStringField(out, off, 2, params.initiator, initLen);
+  }
+  off = writeStringField(out, off, 3, params.target, targetLen);
+  if (params.reason) {
+    writeStringField(out, off, 4, params.reason, reasonLen);
+  }
+  return out;
 }
 
 export interface SlashCommandInput {

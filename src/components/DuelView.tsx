@@ -607,10 +607,15 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     () => new Set(kickedTargets.map((t) => t.toLowerCase())),
     [kickedTargets]
   );
-  const activeTargetCount = useMemo(
-    () => localCfg.targets.filter((t) => !kickedSet.has(t.toLowerCase())).length,
+  const visibleTargets = useMemo(
+    () =>
+      localCfg.targets.filter((t) => {
+        const clean = t.trim();
+        return clean.length > 0 && !kickedSet.has(clean.toLowerCase());
+      }),
     [localCfg.targets, kickedSet]
   );
+  const activeTargetCount = visibleTargets.length;
 
   const pushConfigPatch = (patch: Partial<VoteKickConfig>) => {
     const seq = ++configMutationSeqRef.current;
@@ -946,9 +951,14 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     }
     const latestCfg = flushDirtyNumericPatch();
     const roomId = roomInput.trim();
+    const filteredTargets = latestCfg.targets.filter((t) => {
+      const clean = t.trim();
+      return clean.length > 0 && !kickedSet.has(clean.toLowerCase());
+    });
     try {
       await apiRequest('/api/votekick/run', 'POST', {
         ...latestCfg,
+        targets: filteredTargets,
         roomId,
       });
       onNotify('success', 'Eksekusi KICK ALL selesai.');
@@ -1145,12 +1155,12 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                 </div>
               </div>
               <div className="flex-1 overflow-y-auto p-1.5 space-y-1 migsock-list-opt">
-                {localCfg.targets.length === 0 ? (
+                {visibleTargets.length === 0 ? (
                   <div className={`flex h-full items-center justify-center px-2 text-center text-xs ${theme.textMuted}`}>
                     Tap user di daftar USER
                   </div>
                 ) : (
-                  localCfg.targets.map((target) => {
+                  visibleTargets.map((target) => {
                     const isKicked = kickedSet.has(target.toLowerCase());
                     return (
                       <button

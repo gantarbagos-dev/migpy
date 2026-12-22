@@ -37,6 +37,7 @@ import {
   encodePingBody,
   encodeRoomMessageBody,
   encodeRoomRefBody,
+  encodeRoutingToken,
   encodeSlashCommandProtobuf,
   formatOpcodeHex,
   parseProtobufMap,
@@ -110,6 +111,13 @@ interface InternalAccount {
   pendingKickRetryTimer?: ReturnType<typeof setTimeout> | null;
   pendingKickSeq?: number | null;
   pendingKickRunId?: number | null;
+  cachedRoutingToken?: {
+    sessionId: bigint;
+    userId: string;
+    roomId: string;
+    token: Buffer;
+    refreshAfterMs: number;
+  } | null;
   connectedAt: string | null;
 }
 
@@ -139,18 +147,11 @@ async function waitPreciseMs(
   while (!shouldCancel()) {
     const remainingNs = targetNs - process.hrtime.bigint();
     if (remainingNs <= 0n) break;
-
-    if (remainingNs > 1_800_000n) {
-      const coarseMs = Math.min(50, Math.max(1, Number((remainingNs - 600_000n) / 1_000_000n)));
-      await sleep(coarseMs);
-    } else if (remainingNs > 400_000n) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    } else {
-      while (!shouldCancel() && process.hrtime.bigint() < targetNs) {
-        // micro-spin < 0.4ms for exact millisecond accuracy
-      }
-      break;
-    }
+    // Always yield via libuv timer phase (no busy-spin or setImmediate CPU saturation)
+    const remainingMs = Number(remainingNs) / 1_000_000;
+    const coarseMs = Math.min(50, Math.max(1, Math.floor(remainingMs)));
+    await sleep(coarseMs);
+    if (remainingMs <= 1.2) break;
   }
 }
 
@@ -1233,6 +1234,7 @@ export class MigPyEngine {
       acc.pendingJoin = null;
     }
     this.clearPendingKickRetry(acc);
+    acc.cachedRoutingToken = null;
   }
 
   private clearPendingKickRetry(acc: InternalAccount): void {
@@ -1347,6 +1349,12 @@ export class MigPyEngine {
     }
 
     const sock = dgram.createSocket('udp4');
+    try {
+      sock.setSendBufferSize(256 * 1024);
+      sock.setRecvBufferSize(256 * 1024);
+    } catch {
+      // Keep OS default if kernel caps UDP buffers lower
+    }
     acc.udpSocket = sock;
 
     sock.on('error', (err) => {
@@ -1437,16 +1445,18 @@ export class MigPyEngine {
     packet: Buffer,
     opcode: number,
     frameType: string,
-    logPayload?: unknown
+    logPayload?: unknown,
+    opts?: { skipLog?: boolean; onSendError?: (err: Error) => void }
   ): void {
     if (!acc.udpSocket) throw new Error('Socket UDP belum aktif.');
     acc.udpSocket.send(packet, this.config.udpPort, this.config.udpHost, (err) => {
       if (err) {
         acc.lastError = `Gagal kirim datagram ${frameType}: ${err.message}`;
+        opts?.onSendError?.(err);
         this.scheduleEmit();
       }
     });
-    if (opcode !== MIGPY_OPCODES.OP_HEARTBEAT) {
+    if (!opts?.skipLog && opcode !== MIGPY_OPCODES.OP_HEARTBEAT) {
       this.addLog({
         direction: 'send',
         accountId: acc.id,
@@ -1464,6 +1474,40 @@ export class MigPyEngine {
     }
   }
 
+  private getOrCreateRoutingToken(acc: InternalAccount, roomId: string): Buffer {
+    if (!acc.udpSessionId || !acc.sessionKey) {
+      return Buffer.alloc(0);
+    }
+    const userId = acc.userId || acc.username;
+    const nowMs = Date.now();
+    const cached = acc.cachedRoutingToken;
+    if (
+      cached &&
+      cached.sessionId === acc.udpSessionId &&
+      cached.userId === userId &&
+      cached.roomId === roomId &&
+      nowMs < cached.refreshAfterMs
+    ) {
+      return cached.token;
+    }
+    const token = encodeRoutingToken({
+      sessionId: acc.udpSessionId,
+      userId,
+      roomId,
+      sessionKey: acc.sessionKey,
+    });
+    if (token.length > 0) {
+      acc.cachedRoutingToken = {
+        sessionId: acc.udpSessionId,
+        userId,
+        roomId,
+        token,
+        refreshAfterMs: nowMs + 60_000,
+      };
+    }
+    return token;
+  }
+
   private sendAuthenticatedFrame(params: {
     acc: InternalAccount;
     opcode: number;
@@ -1473,12 +1517,15 @@ export class MigPyEngine {
     roomId: string;
     frameType: string;
     logPayload?: unknown;
+    skipLog?: boolean;
+    onSendError?: (err: Error) => void;
   }): { packet: Buffer; seq: number } {
     const { acc } = params;
     if (!acc.udpSocket || !acc.udpSessionId || !acc.sessionKey) {
       throw new Error(`Sesi UDP akun ${acc.username} belum terautentikasi.`);
     }
     const seq = acc.sequence++;
+    const routingToken = this.getOrCreateRoutingToken(acc, params.roomId);
     const packet = buildAuthenticatedEnvelopeV4({
       sessionKey: acc.sessionKey,
       opcode: params.opcode,
@@ -1490,8 +1537,12 @@ export class MigPyEngine {
       roomId: params.roomId,
       bodyFieldNumber: params.bodyFieldNumber,
       bodyBytes: params.bodyBytes,
+      routingToken,
     });
-    this.sendDatagram(acc, packet, params.opcode, params.frameType, params.logPayload);
+    this.sendDatagram(acc, packet, params.opcode, params.frameType, params.logPayload, {
+      skipLog: params.skipLog,
+      onSendError: params.onSendError,
+    });
     return { packet, seq };
   }
 
@@ -1713,7 +1764,11 @@ export class MigPyEngine {
           acc.pendingJoin.resolve(false);
           acc.pendingJoin = null;
         }
-        this.emitNow();
+        if (this.voteKickRun.running) {
+          this.scheduleFastEmit(50);
+        } else {
+          this.emitNow();
+        }
       }
       return;
     }
@@ -4090,6 +4145,11 @@ export class MigPyEngine {
     roomId: string;
     target: string;
     reason?: string;
+    skipRetry?: boolean;
+    skipLog?: boolean;
+    skipEmit?: boolean;
+    preResolvedRoomId?: string;
+    onSendError?: (err: Error) => void;
   }): void {
     const acc = this.accounts.get(params.accountId);
     if (!acc || acc.phase !== 'ready') {
@@ -4097,7 +4157,8 @@ export class MigPyEngine {
     }
     const requestedRoom = params.roomId.trim();
     if (!requestedRoom) throw new Error('Nama Room wajib diisi.');
-    const roomId = this.resolveCanonicalJoinedRoom(acc, requestedRoom);
+    const roomId =
+      params.preResolvedRoomId || this.resolveCanonicalJoinedRoom(acc, requestedRoom);
     const target = params.target.trim();
     this.recordKickAttempt(acc, roomId, target);
     if (requestedRoom.toLowerCase() !== roomId.toLowerCase()) {
@@ -4117,44 +4178,50 @@ export class MigPyEngine {
       reliable: true,
       roomId,
       frameType: 'OP_KICK',
-      logPayload: { roomId, target },
+      logPayload: params.skipLog ? undefined : { roomId, target },
+      skipLog: params.skipLog,
+      onSendError: params.onSendError,
     });
-    this.clearPendingKickRetry(acc);
-    acc.pendingKickSeq = seq;
-    acc.pendingKickRunId = this.voteKickRun.running ? this.voteKickRunId : null;
-    const expectedSessionId = acc.udpSessionId;
-    const expectedRunId = acc.pendingKickRunId;
-    const retryDelayMs = Math.max(180, Math.min(450, Math.round((acc.latencyMs ?? 120) * 2)));
-    acc.pendingKickRetryTimer = setTimeout(() => {
-      acc.pendingKickRetryTimer = null;
-      if (
-        this.destroyed ||
-        acc.phase !== 'ready' ||
-        !acc.udpSocket ||
-        acc.udpSessionId !== expectedSessionId ||
-        acc.pendingKickSeq !== seq ||
-        this.isTargetKicked(target) ||
-        (expectedRunId !== null && (this.cancelVoteKick || this.voteKickRunId !== expectedRunId))
-      ) {
-        return;
-      }
-      acc.pendingKickSeq = null;
-      acc.pendingKickRunId = null;
-      try {
-        this.sendDatagram(acc, packet, MIGPY_OPCODES.OP_KICK, 'OP_KICK (retry)', {
-          roomId,
-          target,
-          seq,
-        });
-      } catch {
-        // ignore retry send error
-      }
-    }, retryDelayMs);
+    if (!params.skipRetry) {
+      this.clearPendingKickRetry(acc);
+      acc.pendingKickSeq = seq;
+      acc.pendingKickRunId = this.voteKickRun.running ? this.voteKickRunId : null;
+      const expectedSessionId = acc.udpSessionId;
+      const expectedRunId = acc.pendingKickRunId;
+      const retryDelayMs = Math.max(180, Math.min(450, Math.round((acc.latencyMs ?? 120) * 2)));
+      acc.pendingKickRetryTimer = setTimeout(() => {
+        acc.pendingKickRetryTimer = null;
+        if (
+          this.destroyed ||
+          acc.phase !== 'ready' ||
+          !acc.udpSocket ||
+          acc.udpSessionId !== expectedSessionId ||
+          acc.pendingKickSeq !== seq ||
+          this.isTargetKicked(target) ||
+          (expectedRunId !== null && (this.cancelVoteKick || this.voteKickRunId !== expectedRunId))
+        ) {
+          return;
+        }
+        acc.pendingKickSeq = null;
+        acc.pendingKickRunId = null;
+        try {
+          this.sendDatagram(acc, packet, MIGPY_OPCODES.OP_KICK, 'OP_KICK (retry)', {
+            roomId,
+            target,
+            seq,
+          });
+        } catch {
+          // ignore retry send error
+        }
+      }, retryDelayMs);
+    }
     acc.kicksSent += 1;
-    if (this.voteKickRun.running) {
-      this.scheduleFastEmit();
-    } else {
-      this.scheduleEmit();
+    if (!params.skipEmit) {
+      if (this.voteKickRun.running) {
+        this.scheduleFastEmit(120);
+      } else {
+        this.scheduleEmit();
+      }
     }
   }
 
@@ -4855,7 +4922,9 @@ export class MigPyEngine {
         this.voteKickConfig.targets.length > 0 &&
         this.voteTimer.triggeredKickAll &&
         !this.voteKickRun.running &&
-        this.voteKickRun.lastResult?.startsWith('Auto KickAll gagal:')
+        this.voteKickRun.lastResult &&
+        (this.voteKickRun.lastResult.startsWith('Auto KickAll gagal:') ||
+          this.voteKickRun.lastResult.startsWith('Auto KickAll dilewati:'))
       ) {
         this.voteTimer.triggeredKickAll = false;
       }
@@ -5525,9 +5594,12 @@ export class MigPyEngine {
     }, 350);
   }
 
-  private getActiveKickAccountsForRoom(roomId: string): InternalAccount[] {
+  private splitKickAccountsForRoom(roomId: string): {
+    inRoom: InternalAccount[];
+    fallback: InternalAccount[];
+  } {
     const allReady = this.getSortedReadyAccountsForFlood();
-    if (allReady.length === 0) return [];
+    if (allReady.length === 0) return { inRoom: [], fallback: [] };
     const inRoom: InternalAccount[] = [];
     const desiredOnly: InternalAccount[] = [];
     for (const acc of allReady) {
@@ -5538,9 +5610,26 @@ export class MigPyEngine {
       }
     }
     if (inRoom.length > 0 || desiredOnly.length > 0) {
-      return [...inRoom, ...desiredOnly];
+      return { inRoom, fallback: desiredOnly };
     }
-    return allReady;
+    return { inRoom: [], fallback: allReady };
+  }
+
+  private getActiveKickAccountsForRoom(roomId: string): InternalAccount[] {
+    const { inRoom, fallback } = this.splitKickAccountsForRoom(roomId);
+    return inRoom.length > 0 ? [...inRoom, ...fallback] : fallback;
+  }
+
+  private getRotatedKickAccountsForRoom(roomId: string, offset: number): InternalAccount[] {
+    const { inRoom, fallback } = this.splitKickAccountsForRoom(roomId);
+    const rotate = (list: InternalAccount[]): InternalAccount[] => {
+      if (list.length <= 1) return list;
+      const shift = ((offset % list.length) + list.length) % list.length;
+      if (shift === 0) return list;
+      return [...list.slice(shift), ...list.slice(0, shift)];
+    };
+    // Keep confirmed in-room sockets strictly ahead of fallback/desired-only sockets
+    return inRoom.length > 0 ? [...rotate(inRoom), ...rotate(fallback)] : rotate(fallback);
   }
 
   private triggerRejoinForMissingDesiredSockets(roomId: string): void {
@@ -5662,22 +5751,48 @@ export class MigPyEngine {
         this.scheduleFastEmit(loop === 1 ? 16 : 75);
 
         const orderedTargets = orderTargets(activeLoopTargets, this.voteKickConfig.targetOrder);
+        const resolvedRoomByAcc = new Map<string, string>();
+        const resolveAccRoomCached = (acc: InternalAccount): string => {
+          const cached = resolvedRoomByAcc.get(acc.id);
+          if (cached) return cached;
+          const resolved = this.resolveCanonicalJoinedRoom(acc, roomId);
+          resolvedRoomByAcc.set(acc.id, resolved);
+          return resolved;
+        };
+        const onRunSendError = () => {
+          if (this.voteKickRunId !== myRunId) return;
+          if (this.voteKickRun.succeeded > 0) this.voteKickRun.succeeded -= 1;
+          this.voteKickRun.failed += 1;
+        };
+        const dispatchBurstKick = (acc: InternalAccount, target: string): void => {
+          this.sendKickCommand({
+            accountId: acc.id,
+            roomId,
+            target,
+            reason: 'KickAll',
+            skipRetry: true,
+            skipLog: true,
+            skipEmit: true,
+            preResolvedRoomId: resolveAccRoomCached(acc),
+            onSendError: onRunSendError,
+          });
+          this.voteKickRun.sent += 1;
+          this.voteKickRun.succeeded += 1;
+        };
+        const loopSentStart = this.voteKickRun.sent;
+        const loopFailedStart = this.voteKickRun.failed;
+        // Clear any leftover manual retry timers before starting each controlled loop
+        for (const acc of loopAccounts) {
+          this.clearPendingKickRetry(acc);
+        }
 
         if (this.voteKickConfig.kickMethod === 'paralel') {
-          const rotatedAccounts = loopAccounts.map(
-            (_, idx) => loopAccounts[(idx + loop - 1) % loopAccounts.length]
-          );
-
           for (let targetIdx = 0; targetIdx < orderedTargets.length; targetIdx++) {
             if (isDuelCancelled()) break;
             const target = orderedTargets[targetIdx];
             if (this.isTargetKicked(target)) continue;
             const stopForTarget = () => isDuelCancelled() || this.isTargetKicked(target);
-            const livePool = targetIdx === 0 ? rotatedAccounts : this.getActiveKickAccountsForRoom(roomId);
-            const targetAccounts =
-              targetIdx === 0
-                ? livePool
-                : livePool.map((_, idx) => livePool[(idx + loop + targetIdx - 1) % livePool.length]);
+            const targetAccounts = this.getRotatedKickAccountsForRoom(roomId, loop + targetIdx - 1);
             let sentAnyForTarget = false;
 
             if (delaySocketMs === 0) {
@@ -5687,9 +5802,7 @@ export class MigPyEngine {
                 if (acc.phase !== 'ready' || !acc.udpSocket) continue;
                 sentAnyForTarget = true;
                 try {
-                  this.sendKickCommand({ accountId: acc.id, roomId, target, reason: 'KickAll' });
-                  this.voteKickRun.sent += 1;
-                  this.voteKickRun.succeeded += 1;
+                  dispatchBurstKick(acc, target);
                 } catch {
                   this.voteKickRun.failed += 1;
                 }
@@ -5710,14 +5823,14 @@ export class MigPyEngine {
                 sentWaveIdx += 1;
                 sentAnyForTarget = true;
                 try {
-                  this.sendKickCommand({ accountId: acc.id, roomId, target, reason: 'KickAll' });
-                  this.voteKickRun.sent += 1;
-                  this.voteKickRun.succeeded += 1;
+                  dispatchBurstKick(acc, target);
                 } catch {
                   this.voteKickRun.failed += 1;
                 }
               }
             }
+
+            this.scheduleFastEmit(120);
 
             if (!sentAnyForTarget && this.getActiveKickAccountsForRoom(roomId).length === 0) {
               abortedNoSockets = true;
@@ -5747,7 +5860,7 @@ export class MigPyEngine {
                       !remainingAfterTarget.some((t) => !this.isTargetKicked(t)))
                 );
               } else {
-                await new Promise<void>((resolve) => setImmediate(resolve));
+                await sleep(1);
               }
             }
           }
@@ -5763,27 +5876,21 @@ export class MigPyEngine {
 
             const stopForWave = () =>
               isDuelCancelled() || !pendingWaveTargets.some((t) => !this.isTargetKicked(t));
-            const livePool = waveIdx === 0 ? loopAccounts : this.getActiveKickAccountsForRoom(roomId);
-            const waveAccounts =
-              waveIdx === 0
-                ? livePool.map((_, idx) => livePool[(idx + loop - 1) % livePool.length])
-                : livePool.map((_, idx) => livePool[(idx + loop + waveIdx - 1) % livePool.length]);
+            const waveAccounts = this.getRotatedKickAccountsForRoom(roomId, loop + waveIdx - 1);
             let sentAnyInWave = false;
 
             if (delaySocketMs === 0) {
-              // Fire all ready sockets across the up-to-10 targets in this wave in one tight burst
-              for (const acc of waveAccounts) {
-                if (stopForWave()) break;
-                if (acc.phase !== 'ready' || !acc.udpSocket) continue;
-                for (const target of pendingWaveTargets) {
+              // Interleave ready sockets across the up-to-10 targets in this wave (avoids per-socket consecutive bursts)
+              for (const target of pendingWaveTargets) {
+                if (isDuelCancelled()) break;
+                if (this.isTargetKicked(target)) continue;
+                for (const acc of waveAccounts) {
                   if (isDuelCancelled()) break;
-                  if (this.isTargetKicked(target)) continue;
-                  if (acc.phase !== 'ready' || !acc.udpSocket) break;
+                  if (this.isTargetKicked(target)) break;
+                  if (acc.phase !== 'ready' || !acc.udpSocket) continue;
                   sentAnyInWave = true;
                   try {
-                    this.sendKickCommand({ accountId: acc.id, roomId, target, reason: 'KickAll' });
-                    this.voteKickRun.sent += 1;
-                    this.voteKickRun.succeeded += 1;
+                    dispatchBurstKick(acc, target);
                   } catch {
                     this.voteKickRun.failed += 1;
                   }
@@ -5810,9 +5917,7 @@ export class MigPyEngine {
                   dispatchedFromAcc = true;
                   sentAnyInWave = true;
                   try {
-                    this.sendKickCommand({ accountId: acc.id, roomId, target, reason: 'KickAll' });
-                    this.voteKickRun.sent += 1;
-                    this.voteKickRun.succeeded += 1;
+                    dispatchBurstKick(acc, target);
                   } catch {
                     this.voteKickRun.failed += 1;
                   }
@@ -5820,6 +5925,8 @@ export class MigPyEngine {
                 if (dispatchedFromAcc) sentWaveSlot += 1;
               }
             }
+
+            this.scheduleFastEmit(120);
 
             if (!sentAnyInWave && this.getActiveKickAccountsForRoom(roomId).length === 0) {
               abortedNoSockets = true;
@@ -5849,7 +5956,7 @@ export class MigPyEngine {
                       !remainingAfterWave.some((t) => !this.isTargetKicked(t)))
                 );
               } else {
-                await new Promise<void>((resolve) => setImmediate(resolve));
+                await sleep(1);
               }
             }
           }
@@ -5864,10 +5971,10 @@ export class MigPyEngine {
             const targetWaveStartNs = process.hrtime.bigint();
             let sentWaveIdx = 0;
 
-            const liveRotaryPool = targetIdx === 0 ? loopAccounts : this.getActiveKickAccountsForRoom(roomId);
+            const liveRotaryPool = this.getRotatedKickAccountsForRoom(roomId, targetIdx + loop - 1);
             for (let sockIdx = 0; sockIdx < liveRotaryPool.length; sockIdx++) {
               if (stopForTarget()) break;
-              const acc = liveRotaryPool[(sockIdx + targetIdx + loop - 1) % liveRotaryPool.length];
+              const acc = liveRotaryPool[sockIdx];
               if (acc.phase !== 'ready' || !acc.udpSocket) continue;
 
               if (delaySocketMs > 0 && sentWaveIdx > 0) {
@@ -5878,13 +5985,13 @@ export class MigPyEngine {
               sentWaveIdx += 1;
               sentAnyForTarget = true;
               try {
-                this.sendKickCommand({ accountId: acc.id, roomId, target, reason: 'KickAll' });
-                this.voteKickRun.sent += 1;
-                this.voteKickRun.succeeded += 1;
+                dispatchBurstKick(acc, target);
               } catch {
                 this.voteKickRun.failed += 1;
               }
             }
+
+            this.scheduleFastEmit(120);
 
             if (!sentAnyForTarget && this.getActiveKickAccountsForRoom(roomId).length === 0) {
               abortedNoSockets = true;
@@ -5915,11 +6022,31 @@ export class MigPyEngine {
                       !remainingAfterTarget.some((t) => !this.isTargetKicked(t)))
                 );
               } else {
-                await new Promise<void>((resolve) => setImmediate(resolve));
+                await sleep(1);
               }
             }
           }
           if (allCompletedByKick || abortedNoSockets) break;
+        }
+        const loopSentCount = this.voteKickRun.sent - loopSentStart;
+        const loopFailedCount = this.voteKickRun.failed - loopFailedStart;
+        if (loopSentCount > 0 || loopFailedCount > 0) {
+          this.addLog({
+            direction: 'send',
+            accountId: 'duel-burst',
+            username: `${loopAccounts.length} socket`,
+            channel: 'SLASH_CMD',
+            opcode: MIGPY_OPCODES.OP_KICK,
+            frameType: 'OP_KICK_BURST',
+            payload: {
+              roomId,
+              method: this.voteKickConfig.kickMethod,
+              loop,
+              sent: loopSentCount,
+              failed: loopFailedCount,
+              targets: orderedTargets.length,
+            },
+          });
         }
         if (
           (isAutoLoopNow() || loop < loops) &&
@@ -5928,6 +6055,15 @@ export class MigPyEngine {
           Date.now() - this.duelLastRosterVerifyAtMs >= 1400
         ) {
           void this.verifyDuelKickedTargetsViaRest(roomId, myVerifyEpoch);
+        }
+        // Guarantee event-loop & CPU breathing room between loops (prevents 100% CPU lock in autoLoop/0ms mode)
+        if ((isAutoLoopNow() || loop < loops) && !isDuelCancelled()) {
+          const loopFloorMs =
+            delaySocketMs === 0 && delayTargetMs === 0 ? (isAutoLoopNow() ? 10 : 4) : 1;
+          await waitPreciseMs(
+            loopFloorMs,
+            () => isDuelCancelled() || !activeTargetsSource.some((t) => !this.isTargetKicked(t))
+          );
         }
       }
 
@@ -6240,7 +6376,7 @@ export class MigPyEngine {
           if (delayFloodMs > 0) {
             await this.sleepInterruptibleFlood(delayFloodMs, runId, floodStepStartNs);
           } else {
-            await new Promise<void>((resolve) => setImmediate(resolve));
+            await sleep(2);
           }
         } else if (mode === 'fastroll') {
           // FASTROLL: soket 1 enter room -> leave room -> delay fastroll -> baru berpindah ke soket 2 -> kembali ke awal
@@ -6267,7 +6403,7 @@ export class MigPyEngine {
           if (delayFastrollMs > 0) {
             await this.sleepInterruptibleFlood(delayFastrollMs, runId);
           } else {
-            await new Promise<void>((resolve) => setImmediate(resolve));
+            await sleep(2);
           }
 
           sockIdx += 1;
@@ -9274,6 +9410,8 @@ export class MigPyEngine {
 
     for (let i = 0; i < readyTargets.length; i++) {
       const acc = readyTargets[i];
+      this.clearPendingKickRetry(acc);
+      acc.cachedRoutingToken = null;
       const roomList = roomListByAcc.get(acc.id) ?? [];
       for (const targetRoom of roomList) {
         if (sendSingleLeave(acc, targetRoom)) {
@@ -9281,38 +9419,35 @@ export class MigPyEngine {
         }
       }
       if (!this.destroyed && i < readyTargets.length - 1 && roomList.length > 0) {
-        await sleep(75);
+        await sleep(25);
       }
     }
 
+    // Strictly cap post-leave REST verification so LOGOUT ALL never hangs on slow/429 REST endpoints
     if (sentLeave && !this.destroyed && verifyRoomsMap.size > 0) {
-      await sleep(300);
-      const verifyRooms = Array.from(verifyRoomsMap.values());
-      for (let pass = 0; pass < 3; pass++) {
+      await sleep(200);
+      const verifyDeadlineMs = Date.now() + 2500;
+      const verifyRooms = Array.from(verifyRoomsMap.values()).slice(0, 3);
+      for (const vRoom of verifyRooms) {
         if (this.destroyed) break;
-        let retriedAny = false;
-        for (const vRoom of verifyRooms) {
-          if (this.destroyed) break;
-          const presentUsers = await this.fetchRoomUsernamesSilent(vRoom);
-          if (!presentUsers) continue;
-          const stragglers = readyTargets.filter(
-            (acc) =>
-              acc.joinGeneration === expectedGenByAcc.get(acc.id) &&
-              isReadySocket(acc) &&
-              presentUsers.has(acc.username.toLowerCase())
-          );
-          if (stragglers.length === 0) continue;
-          retriedAny = true;
-          for (let i = 0; i < stragglers.length; i++) {
-            sendSingleLeave(stragglers[i], vRoom);
-            if (i < stragglers.length - 1) {
-              await sleep(100);
-            }
+        const remainingMs = verifyDeadlineMs - Date.now();
+        if (remainingMs <= 150) break;
+        const presentUsers = await Promise.race([
+          this.fetchRoomUsernamesSilent(vRoom),
+          sleep(remainingMs).then(() => null),
+        ]);
+        if (!presentUsers || this.destroyed) continue;
+        const stragglers = readyTargets.filter(
+          (acc) =>
+            acc.joinGeneration === expectedGenByAcc.get(acc.id) &&
+            isReadySocket(acc) &&
+            presentUsers.has(acc.username.toLowerCase())
+        );
+        for (let i = 0; i < stragglers.length; i++) {
+          sendSingleLeave(stragglers[i], vRoom);
+          if (i < stragglers.length - 1 && Date.now() < verifyDeadlineMs) {
+            await sleep(40);
           }
-        }
-        if (!retriedAny) break;
-        if (pass < 2 && !this.destroyed) {
-          await sleep(350);
         }
       }
     } else if (sentLeave) {

@@ -251,16 +251,20 @@ export function buildAuthenticatedEnvelopeV4(params: {
   roomId: string;
   bodyFieldNumber: number;
   bodyBytes: Buffer;
+  routingToken?: Buffer;
 }): Buffer {
   const flags = params.reliable ? 1 : 0;
   const ack = params.ack ?? 0;
   const timestamp = Math.floor(Date.now() / 1000);
-  const routingToken = encodeRoutingToken({
-    sessionId: params.sessionId,
-    userId: params.userId,
-    roomId: params.roomId,
-    sessionKey: params.sessionKey,
-  });
+  const routingToken =
+    params.routingToken && params.routingToken.length > 0
+      ? params.routingToken
+      : encodeRoutingToken({
+          sessionId: params.sessionId,
+          userId: params.userId,
+          roomId: params.roomId,
+          sessionKey: params.sessionKey,
+        });
   const base = encodeEnvelopeV4({
     version: 4,
     opcode: params.opcode,

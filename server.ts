@@ -438,10 +438,14 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/accounts/disconnect-all', async (req: AuthenticatedRequest, res) => {
-    const engine = getReqEngine(req);
-    const { roomId } = (req.body ?? {}) as { roomId?: string };
-    await engine.disconnectAll(roomId);
-    res.json({ ok: true, snapshot: engine.getSnapshot() });
+    try {
+      const engine = getReqEngine(req);
+      const { roomId } = (req.body ?? {}) as { roomId?: string };
+      await engine.disconnectAll(roomId);
+      res.json({ ok: true, snapshot: engine.getSnapshot() });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: (err as Error).message });
+    }
   });
 
   app.post('/api/rooms/users', async (req: AuthenticatedRequest, res) => {

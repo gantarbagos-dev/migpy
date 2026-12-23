@@ -1342,6 +1342,7 @@ export class MigPyEngine {
     }
     if (acc.activeRoom && this.roomsLooselyMatch(acc.activeRoom, targetRoom)) {
       acc.activeRoom = Array.from(acc.joinedRooms)[0] ?? null;
+      this.invalidateRoutingToken(acc);
     }
     const nowMs = Date.now();
     if (acc.pendingJoin || (acc.lastAutoRejoinAtMs && nowMs - acc.lastAutoRejoinAtMs < 3_000)) {
@@ -1577,6 +1578,23 @@ export class MigPyEngine {
     if (Object.keys(newSessionHeaders).length > 0) {
       acc.loginHeaders = mergeHeadersCaseInsensitive(acc.loginHeaders, newSessionHeaders);
     }
+  }
+
+  private hasAccountsInDifferentRoom(accounts: InternalAccount[], targetRoomId: string): boolean {
+    const clean = targetRoomId.trim();
+    if (!clean) return false;
+    for (const acc of accounts) {
+      if (acc.activeRoom && !this.roomsLooselyMatch(acc.activeRoom, clean)) {
+        return true;
+      }
+      for (const r of acc.joinedRooms) {
+        if (!this.roomsLooselyMatch(r, clean)) return true;
+      }
+      for (const r of acc.desiredRooms) {
+        if (!this.roomsLooselyMatch(r, clean)) return true;
+      }
+    }
+    return false;
   }
 
   private clearNonMatchingRooms(acc: InternalAccount, targetRoomId: string): void {
@@ -3882,7 +3900,14 @@ export class MigPyEngine {
       this.duelPostRunVerifyTimer = null;
     }
     const prevRoomId = this.voteKickConfig.roomId.trim();
-    const isSameRoom = Boolean(prevRoomId) && this.roomsLooselyMatch(prevRoomId, roomId);
+    const hadOtherSocketRoom = this.hasAccountsInDifferentRoom(
+      [...readyTargets, ...connectingTargets],
+      roomId
+    );
+    const isSameRoom =
+      !hadOtherSocketRoom &&
+      Boolean(prevRoomId) &&
+      this.roomsLooselyMatch(prevRoomId, roomId);
     this.rooms.clear();
     this.voteKickConfig.roomId = roomId;
     if (!isSameRoom) {
@@ -4025,7 +4050,13 @@ export class MigPyEngine {
         for (const acc of currentReady) {
           if (presentUsers.has(acc.username.toLowerCase())) {
             acc.joinedRooms.add(verifyRoomId);
-            if (!acc.activeRoom) acc.activeRoom = verifyRoomId;
+            const prevActive = (acc.activeRoom || '').trim();
+            if (!prevActive || prevActive !== verifyRoomId) {
+              acc.activeRoom = verifyRoomId;
+              this.clearPendingKickRetry(acc);
+              this.invalidateRoutingToken(acc);
+              this.getOrCreateRoutingToken(acc, verifyRoomId, true);
+            }
           }
         }
 
@@ -4051,7 +4082,13 @@ export class MigPyEngine {
             );
             if (wants && finalUsers.has(acc.username.toLowerCase())) {
               acc.joinedRooms.add(finalVerifyRoom);
-              if (!acc.activeRoom) acc.activeRoom = finalVerifyRoom;
+              const prevActive = (acc.activeRoom || '').trim();
+              if (!prevActive || prevActive !== finalVerifyRoom) {
+                acc.activeRoom = finalVerifyRoom;
+                this.clearPendingKickRetry(acc);
+                this.invalidateRoutingToken(acc);
+                this.getOrCreateRoutingToken(acc, finalVerifyRoom, true);
+              }
             }
           }
         }
@@ -4104,7 +4141,14 @@ export class MigPyEngine {
         this.duelPostRunVerifyTimer = null;
       }
       const prevRoomId = this.voteKickConfig.roomId.trim();
-      const isSameRoom = Boolean(prevRoomId) && this.roomsLooselyMatch(prevRoomId, roomId);
+      const hadOtherSocketRoom = this.hasAccountsInDifferentRoom(
+        [...readyTargets, ...connectingTargets],
+        roomId
+      );
+      const isSameRoom =
+        !hadOtherSocketRoom &&
+        Boolean(prevRoomId) &&
+        this.roomsLooselyMatch(prevRoomId, roomId);
       isSameRoomForAll = isSameRoom;
       this.rooms.clear();
       this.voteKickConfig.roomId = roomId;
@@ -8616,6 +8660,7 @@ export class MigPyEngine {
         acc.joinQueue = acc.joinQueue.filter((r) => !this.roomsLooselyMatch(r, cleanRoom));
         if (acc.activeRoom && this.roomsLooselyMatch(acc.activeRoom, cleanRoom)) {
           acc.activeRoom = Array.from(acc.joinedRooms)[0] ?? null;
+          this.invalidateRoutingToken(acc);
         }
         acc.leaveDelayTimer = setTimeout(() => {
           acc.leaveDelayTimer = null;

@@ -804,30 +804,6 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     pushConfigPatch({ suicideEnabled: !suicideEnabled });
   };
 
-  const handleSuicideVote = async () => {
-    const roomId = roomInput.trim() || localCfg.roomId.trim();
-    if (!roomId) {
-      onNotify('error', 'Masukkan nama ROOM terlebih dahulu.');
-      return;
-    }
-    setBusy('suicide');
-    try {
-      const res = await apiRequest<{ sent: number; targets: string[] }>(
-        '/api/votekick/suicide',
-        'POST',
-        { roomId, count: suicideCount }
-      );
-      onNotify(
-        'success',
-        `Suicide vote terkirim (${res.sent} paket ke ${res.targets.length} multi).`
-      );
-    } catch (err) {
-      onNotify('error', (err as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
-
   const handleClearKicked = async () => {
     try {
       await apiRequest('/api/votekick/kicked/clear', 'POST', {});
@@ -1523,28 +1499,17 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                   SUICIDE
                 </span>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleToggleSuicideEnabled}
-                  className={`inline-flex h-8 items-center justify-center rounded-md border px-2.5 text-[10px] font-bold uppercase tracking-wider transition-colors ${
-                    suicideEnabled
-                      ? 'border-amber-500/50 bg-amber-500/15 text-amber-400'
-                      : `${theme.darkBtn} ${theme.textMuted}`
-                  }`}
-                >
-                  {suicideEnabled ? 'AKTIF' : 'OFF'}
-                </button>
-                <button
-                  type="button"
-                  disabled={busy === 'suicide' || readyCount === 0}
-                  onClick={() => void handleSuicideVote()}
-                  className="inline-flex h-8 items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-400 transition-colors hover:bg-amber-500/25 disabled:opacity-45"
-                >
-                  <Zap className="h-3 w-3" />
-                  <span>{busy === 'suicide' ? 'KIRIM...' : 'VOTE'}</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={handleToggleSuicideEnabled}
+                className={`inline-flex h-8 items-center justify-center rounded-md border px-3 text-[10px] font-extrabold uppercase tracking-wider transition-colors shrink-0 ${
+                  suicideEnabled
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-400'
+                    : `${theme.darkBtn} ${theme.textMuted}`
+                }`}
+              >
+                {suicideEnabled ? 'ON' : 'OFF'}
+              </button>
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>

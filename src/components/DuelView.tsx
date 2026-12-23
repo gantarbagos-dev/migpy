@@ -627,6 +627,22 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     [accounts]
   );
   const totalCount = accounts.length;
+  const inRoomCount = useMemo(() => {
+    const normalizeLoose = (s: string) => s.trim().toLowerCase().replace(/[\s-]+/g, '-');
+    const targetRaw = (roomInput.trim() || localCfg.roomId.trim());
+    if (!targetRaw) return 0;
+    const targetKeys = new Set<string>([normalizeLoose(targetRaw)]);
+    const activeRoomInfo = rooms[activeRoomKey];
+    if (activeRoomInfo) {
+      if (activeRoomInfo.roomId.trim()) targetKeys.add(normalizeLoose(activeRoomInfo.roomId));
+      if (activeRoomInfo.roomName.trim()) targetKeys.add(normalizeLoose(activeRoomInfo.roomName));
+    }
+    return accounts.filter((a) => {
+      if (a.phase !== 'ready') return false;
+      const roomRefs = [...(a.activeRoom ? [a.activeRoom] : []), ...a.joinedRooms];
+      return roomRefs.some((r) => targetKeys.has(normalizeLoose(r)));
+    }).length;
+  }, [accounts, roomInput, localCfg.roomId, rooms, activeRoomKey]);
   const targetSet = useMemo(
     () => new Set(localCfg.targets.map((t) => t.toLowerCase())),
     [localCfg.targets]
@@ -713,7 +729,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
 
   const flushDirtyNumericPatch = (
     overrideDrafts?: Record<NumericFieldKey, string>,
-    opts?: { preserveFocusedDraft?: boolean; onlyReadyDrafts?: boolean }
+    opts?: { preserveFocusedDraft?: boolean; onlyReadyDrafts?: boolean; skipPost?: boolean }
   ): VoteKickConfig => {
     if (debounceTimerRef.current) {
       clearTimeout(debounceTimerRef.current);
@@ -735,7 +751,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       dirtyFieldsRef.current.delete(key);
       hasDirty = true;
     });
-    if (hasDirty) {
+    if (hasDirty && !opts?.skipPost) {
       pushConfigPatch(dirtyPatch, { preserveFocusedDraft: opts?.preserveFocusedDraft });
     }
     return merged;
@@ -843,17 +859,67 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       onNotify('error', 'Masukkan nama ROOM terlebih dahulu.');
       return;
     }
+    const latestCfg = flushDirtyNumericPatch(undefined, { skipPost: true });
+    const fullConfig: Partial<VoteKickConfig> = {
+      roomId,
+      timerKickAllMs: latestCfg.timerKickAllMs,
+      kickLimitPerSec: latestCfg.kickLimitPerSec,
+      delayTargetMs: latestCfg.delayTargetMs,
+      loopCount: latestCfg.loopCount,
+      targetOrder: latestCfg.targetOrder,
+      kickMethod: latestCfg.kickMethod,
+      whitelist: latestCfg.whitelist,
+      suicideEnabled: Boolean(latestCfg.suicideEnabled),
+      suicideCount: Math.max(1, Math.min(10, Math.floor(latestCfg.suicideCount ?? 1))),
+    };
+    const syncedKeys = Object.keys(fullConfig) as Array<keyof VoteKickConfig>;
+    const normalizeLoose = (s: string) => s.trim().toLowerCase().replace(/[\s-]+/g, '-');
+    const isSameRoomEnter =
+      Boolean(voteKickConfig.roomId.trim()) &&
+      normalizeLoose(voteKickConfig.roomId) === normalizeLoose(roomId);
     setBusy('enter');
     const seq = ++configMutationSeqRef.current;
-    pendingConfigEpochRef.current.roomId = seq;
-    pendingConfigEpochRef.current.targets = seq;
-    setLocalCfg((prev) => ({ ...prev, roomId, targets: [] }));
+    for (const k of syncedKeys) {
+      pendingConfigEpochRef.current[k] = seq;
+    }
+    if (!isSameRoomEnter) {
+      pendingConfigEpochRef.current.targets = seq;
+      setLocalCfg((prev) => ({ ...prev, ...fullConfig, targets: [] }));
+    } else {
+      setLocalCfg((prev) => ({ ...prev, ...fullConfig }));
+    }
+    const syncedDrafts: Record<NumericFieldKey, string> = {
+      timerKickAllMs: String(latestCfg.timerKickAllMs),
+      delayTargetMs: String(latestCfg.delayTargetMs),
+      loopCount: String(latestCfg.loopCount),
+    };
+    latestDraftsRef.current = syncedDrafts;
+    setNumDrafts(syncedDrafts);
     try {
-      const res = await apiRequest<{ joined?: number; totalReady?: number }>('/api/rooms/join', 'POST', {
+      const res = await apiRequest<{
+        joined?: number;
+        totalReady?: number;
+        snapshot?: { voteKickConfig?: VoteKickConfig };
+      }>('/api/rooms/join', 'POST', {
         roomId,
         accountId: 'ALL',
+        config: fullConfig,
       });
-      pushConfigPatch({ roomId, targets: [] });
+      if (res.snapshot?.voteKickConfig) {
+        const applied = res.snapshot.voteKickConfig;
+        setLocalCfg(applied);
+        const appliedDrafts: Record<NumericFieldKey, string> = {
+          timerKickAllMs: String(applied.timerKickAllMs),
+          delayTargetMs: String(applied.delayTargetMs),
+          loopCount: String(applied.loopCount),
+        };
+        latestDraftsRef.current = appliedDrafts;
+        setNumDrafts(appliedDrafts);
+      }
+      for (const k of syncedKeys) {
+        if (pendingConfigEpochRef.current[k] === seq) delete pendingConfigEpochRef.current[k];
+      }
+      if (pendingConfigEpochRef.current.targets === seq) delete pendingConfigEpochRef.current.targets;
       const joined = res.joined ?? readyCount;
       const totalReady = res.totalReady ?? readyCount;
       if (totalReady > 0 && joined < totalReady) {
@@ -865,7 +931,9 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         onNotify('success', `ENTER ALL: semua socket (${joined}/${totalReady}) masuk room "${roomId}".`);
       }
     } catch (err) {
-      if (pendingConfigEpochRef.current.roomId === seq) delete pendingConfigEpochRef.current.roomId;
+      for (const k of syncedKeys) {
+        if (pendingConfigEpochRef.current[k] === seq) delete pendingConfigEpochRef.current[k];
+      }
       if (pendingConfigEpochRef.current.targets === seq) delete pendingConfigEpochRef.current.targets;
       onNotify('error', (err as Error).message);
     } finally {
@@ -957,18 +1025,36 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         : isSameRoom
           ? preservedTargets
           : [];
-      setLocalCfg((prev) => ({ ...prev, roomId, targets: nextTargets }));
+      const latestCfg = flushDirtyNumericPatch(undefined, { skipPost: true });
+      const fullPatch: Partial<VoteKickConfig> = {
+        roomId,
+        targets: nextTargets,
+        timerKickAllMs: latestCfg.timerKickAllMs,
+        kickLimitPerSec: latestCfg.kickLimitPerSec,
+        delayTargetMs: latestCfg.delayTargetMs,
+        loopCount: latestCfg.loopCount,
+        targetOrder: latestCfg.targetOrder,
+        kickMethod: latestCfg.kickMethod,
+        whitelist: latestCfg.whitelist,
+        suicideEnabled: Boolean(latestCfg.suicideEnabled),
+        suicideCount: Math.max(1, Math.min(10, Math.floor(latestCfg.suicideCount ?? 1))),
+      };
+      setLocalCfg((prev) => ({ ...prev, ...fullPatch }));
       const targetsChanged =
         voteKickConfig.targets.length !== nextTargets.length ||
         voteKickConfig.targets.some((t, i) => t !== nextTargets[i]);
       const needsConfigUpdate =
         normalizeLoose(voteKickConfig.roomId) !== normalizeLoose(roomId) ||
-        targetsChanged;
+        targetsChanged ||
+        voteKickConfig.timerKickAllMs !== fullPatch.timerKickAllMs ||
+        voteKickConfig.delayTargetMs !== fullPatch.delayTargetMs ||
+        voteKickConfig.loopCount !== fullPatch.loopCount ||
+        voteKickConfig.targetOrder !== fullPatch.targetOrder ||
+        voteKickConfig.kickMethod !== fullPatch.kickMethod ||
+        Boolean(voteKickConfig.suicideEnabled) !== Boolean(fullPatch.suicideEnabled) ||
+        (voteKickConfig.suicideCount ?? 1) !== fullPatch.suicideCount;
       if (needsConfigUpdate) {
-        await apiRequest('/api/votekick/config', 'POST', {
-          roomId,
-          targets: nextTargets,
-        });
+        await apiRequest('/api/votekick/config', 'POST', fullPatch);
       }
       if (pendingConfigEpochRef.current.roomId === seq) delete pendingConfigEpochRef.current.roomId;
       if (pendingConfigEpochRef.current.targets === seq) delete pendingConfigEpochRef.current.targets;
@@ -1040,7 +1126,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       }
       return;
     }
-    const latestCfg = flushDirtyNumericPatch();
+    const latestCfg = flushDirtyNumericPatch(undefined, { skipPost: true });
     const roomId = roomInput.trim();
     const filteredTargets = latestCfg.targets.filter((t) => {
       const clean = t.trim();
@@ -1295,12 +1381,6 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                 onChangeRoomInput(e.target.value);
                 setLocalCfg((prev) => ({ ...prev, roomId: e.target.value }));
               }}
-              onBlur={() => {
-                const cleanRoom = roomInput.trim();
-                if (cleanRoom && cleanRoom !== voteKickConfig.roomId) {
-                  pushConfigPatch({ roomId: cleanRoom });
-                }
-              }}
               className={`h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
             />
           </label>
@@ -1376,11 +1456,29 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         {/* Status Strip */}
         <section className={`rounded-xl border px-3.5 py-2.5 ${theme.cardBg} ${theme.cardBorder}`}>
           <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs tabular-nums">
-            <span>
-              Socket{' '}
-              <span className={readyCount > 0 ? 'font-bold text-emerald-400' : 'font-bold text-rose-400'}>
-                {readyCount}/{totalCount}
+            <span className="flex items-center gap-2.5">
+              <span>
+                Socket{' '}
+                <span className={readyCount > 0 ? 'font-bold text-emerald-400' : 'font-bold text-rose-400'}>
+                  {readyCount}/{totalCount}
+                </span>
               </span>
+              {(roomInput.trim() || localCfg.roomId.trim()) && (
+                <span>
+                  Room{' '}
+                  <span
+                    className={
+                      inRoomCount > 0 && inRoomCount >= readyCount && readyCount > 0
+                        ? 'font-bold text-emerald-400'
+                        : inRoomCount > 0
+                          ? 'font-bold text-amber-400'
+                          : 'font-bold text-rose-400'
+                    }
+                  >
+                    {inRoomCount}/{readyCount}
+                  </span>
+                </span>
+              )}
             </span>
             <div>
               Votes <span className="font-bold text-rose-400">{voteKickRun.sent}</span>

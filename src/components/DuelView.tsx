@@ -917,12 +917,20 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       onNotify('error', 'Masukkan nama ROOM terlebih dahulu.');
       return;
     }
+    const normalizeLoose = (s: string) =>
+      s.trim().toLowerCase().replace(/[\s-]+/g, '-');
+    const isSameRoom =
+      Boolean(voteKickConfig.roomId.trim()) &&
+      normalizeLoose(voteKickConfig.roomId) === normalizeLoose(roomId);
+    const prevTargets = isSameRoom ? localCfg.targets : [];
+
     setBusy('list');
-    // Reset target list immediately when LIST USER is pressed
     const seq = ++configMutationSeqRef.current;
     pendingConfigEpochRef.current.roomId = seq;
     pendingConfigEpochRef.current.targets = seq;
-    setLocalCfg((prev) => ({ ...prev, roomId, targets: [] }));
+    if (!isSameRoom) {
+      setLocalCfg((prev) => ({ ...prev, roomId, targets: [] }));
+    }
     try {
       const res = await apiRequest<{
         room: RoomDetails;
@@ -931,6 +939,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         roomId,
       });
       const freshKicked = res.snapshot?.kickedTargets ?? kickedTargets;
+      const freshKickedSet = new Set(freshKicked.map((k) => k.trim().toLowerCase()));
       const detected = detectIdenticalTargetGroup({
         roomUsernames: res.room.users.map((u) => u.username),
         excludedUsernames: [
@@ -940,14 +949,21 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         ],
         maxTargets: 10,
       });
-      const nextTargets = detected ? detected.targets.slice(0, MAX_TARGETS) : [];
+      const preservedTargets = prevTargets.filter(
+        (t) => t.trim().length > 0 && !freshKickedSet.has(t.trim().toLowerCase())
+      );
+      const nextTargets = detected
+        ? detected.targets.slice(0, MAX_TARGETS)
+        : isSameRoom
+          ? preservedTargets
+          : [];
       setLocalCfg((prev) => ({ ...prev, roomId, targets: nextTargets }));
-      const normalizeLoose = (s: string) =>
-        s.trim().toLowerCase().replace(/[\s-]+/g, '-');
+      const targetsChanged =
+        voteKickConfig.targets.length !== nextTargets.length ||
+        voteKickConfig.targets.some((t, i) => t !== nextTargets[i]);
       const needsConfigUpdate =
         normalizeLoose(voteKickConfig.roomId) !== normalizeLoose(roomId) ||
-        voteKickConfig.targets.length > 0 ||
-        nextTargets.length > 0;
+        targetsChanged;
       if (needsConfigUpdate) {
         await apiRequest('/api/votekick/config', 'POST', {
           roomId,
@@ -961,16 +977,23 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
           'success',
           `${res.room.users.length} user di "${roomId}". Auto-target ${nextTargets.length} akun identik (${detected.targets[0]} .. ${detected.targets[detected.targets.length - 1]}).`
         );
+      } else if (nextTargets.length > 0) {
+        onNotify(
+          'success',
+          `${res.room.users.length} user ditemukan di room "${roomId}". ${nextTargets.length} target sebelumnya dipertahankan.`
+        );
       } else {
         onNotify(
           'success',
-          `${res.room.users.length} user ditemukan di room "${roomId}". List target dikosongkan.`
+          `${res.room.users.length} user ditemukan di room "${roomId}". Tap user di daftar USER untuk menambah target.`
         );
       }
     } catch (err) {
       if (pendingConfigEpochRef.current.roomId === seq) delete pendingConfigEpochRef.current.roomId;
       if (pendingConfigEpochRef.current.targets === seq) delete pendingConfigEpochRef.current.targets;
-      pushConfigPatch({ targets: [] });
+      if (!isSameRoom) {
+        setLocalCfg((prev) => ({ ...prev, targets: prevTargets }));
+      }
       onNotify('error', (err as Error).message);
     } finally {
       setBusy(null);

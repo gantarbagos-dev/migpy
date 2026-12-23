@@ -125,6 +125,7 @@ interface InternalAccount {
   pendingKickRunId?: number | null;
   cachedRoutingToken?: {
     sessionId: bigint;
+    sessionKey: Buffer;
     userId: string;
     roomId: string;
     token: Buffer;
@@ -1551,7 +1552,7 @@ export class MigPyEngine {
   }
 
   private getOrCreateRoutingToken(acc: InternalAccount, roomId: string): Buffer {
-    if (!acc.udpSessionId || !acc.sessionKey) {
+    if (!acc.udpSessionId || !acc.sessionKey || acc.sessionKey.length === 0) {
       return Buffer.alloc(0);
     }
     const userId = acc.userId || acc.username;
@@ -1560,6 +1561,7 @@ export class MigPyEngine {
     if (
       cached &&
       cached.sessionId === acc.udpSessionId &&
+      cached.sessionKey.equals(acc.sessionKey) &&
       cached.userId === userId &&
       cached.roomId === roomId &&
       nowMs < cached.refreshAfterMs
@@ -1575,6 +1577,7 @@ export class MigPyEngine {
     if (token.length > 0) {
       acc.cachedRoutingToken = {
         sessionId: acc.udpSessionId,
+        sessionKey: Buffer.from(acc.sessionKey),
         userId,
         roomId,
         token,
@@ -1597,7 +1600,7 @@ export class MigPyEngine {
     onSendError?: (err: Error) => void;
   }): { packet: Buffer; seq: number } {
     const { acc } = params;
-    if (!acc.udpSocket || !acc.udpSessionId || !acc.sessionKey) {
+    if (!acc.udpSocket || !acc.udpSessionId || !acc.sessionKey || acc.sessionKey.length === 0) {
       throw new Error(`Sesi UDP akun ${acc.username} belum terautentikasi.`);
     }
     const seq = acc.sequence++;
@@ -1683,15 +1686,24 @@ export class MigPyEngine {
       const sessionIdVal = typeof env[4] === 'bigint' ? env[4] : 0n;
       const okBuf = env[13] instanceof Buffer ? env[13] : Buffer.alloc(0);
       const okFields = parseProtobufMap(okBuf);
-      const sessionKey = okFields[2] instanceof Buffer ? okFields[2] : Buffer.alloc(0);
+      const sessionKey = okFields[2] instanceof Buffer ? Buffer.from(okFields[2]) : Buffer.alloc(0);
       const userId =
         okFields[5] instanceof Buffer
           ? okFields[5].toString('utf8').replace(/\0/g, '').trim()
           : acc.username;
 
+      if (sessionIdVal === 0n || sessionKey.length === 0) {
+        this.handleAuthOrConnectionFailure(
+          acc,
+          'OP_HELLO_OK tidak membawa session_id / session_key valid.'
+        );
+        return;
+      }
+
       acc.udpSessionId = sessionIdVal;
       acc.sessionKey = sessionKey;
       acc.userId = userId || acc.username;
+      acc.cachedRoutingToken = null;
       acc.phase = 'ready';
       acc.authRetryCount = 0;
       acc.reconnectAttempt = 0;
@@ -3653,12 +3665,16 @@ export class MigPyEngine {
       clearTimeout(this.duelPostRunVerifyTimer);
       this.duelPostRunVerifyTimer = null;
     }
+    const prevRoomId = this.voteKickConfig.roomId.trim();
+    const isSameRoom = Boolean(prevRoomId) && this.roomsLooselyMatch(prevRoomId, roomId);
     this.rooms.clear();
     this.voteKickConfig.roomId = roomId;
-    this.voteKickConfig.targets = [];
-    this.kickedTargets.clear();
-    this.kickAttemptedByRoom.clear();
-    this.targetAbsentSocketsByRoom.clear();
+    if (!isSameRoom) {
+      this.voteKickConfig.targets = [];
+      this.kickedTargets.clear();
+      this.kickAttemptedByRoom.clear();
+      this.targetAbsentSocketsByRoom.clear();
+    }
     this.resetVoteTimerState(false);
 
     if (readyTargets.length === 0 && connectingTargets.length === 0) {
@@ -3850,12 +3866,16 @@ export class MigPyEngine {
         clearTimeout(this.duelPostRunVerifyTimer);
         this.duelPostRunVerifyTimer = null;
       }
+      const prevRoomId = this.voteKickConfig.roomId.trim();
+      const isSameRoom = Boolean(prevRoomId) && this.roomsLooselyMatch(prevRoomId, roomId);
       this.rooms.clear();
       this.voteKickConfig.roomId = roomId;
-      this.voteKickConfig.targets = [];
-      this.kickedTargets.clear();
-      this.kickAttemptedByRoom.clear();
-      this.targetAbsentSocketsByRoom.clear();
+      if (!isSameRoom) {
+        this.voteKickConfig.targets = [];
+        this.kickedTargets.clear();
+        this.kickAttemptedByRoom.clear();
+        this.targetAbsentSocketsByRoom.clear();
+      }
       this.resetVoteTimerState(false);
     }
 
@@ -4681,7 +4701,14 @@ export class MigPyEngine {
     onSendError?: (err: Error) => void;
   }): void {
     const acc = params.accountRef ?? this.accounts.get(params.accountId);
-    if (!acc || acc.phase !== 'ready') {
+    if (
+      !acc ||
+      acc.phase !== 'ready' ||
+      !acc.udpSocket ||
+      !acc.udpSessionId ||
+      !acc.sessionKey ||
+      acc.sessionKey.length === 0
+    ) {
       throw new Error('Socket akun belum siap.');
     }
     const requestedRoom = params.roomId.trim();
@@ -5685,7 +5712,7 @@ export class MigPyEngine {
         source: this.voteTimer.source,
       },
     });
-    void this.runVoteKick(undefined, { skipStartDelay: true }).catch((err) => {
+    void this.runVoteKick(undefined, { skipStartDelay: true, skipWhenEmpty: true }).catch((err) => {
       this.voteKickRun.lastResult = `Auto KickAll gagal: ${(err as Error).message}`;
       this.scheduleFastEmit(16);
     });
@@ -6371,7 +6398,14 @@ export class MigPyEngine {
     const desiredOnly: InternalAccount[] = [];
     const otherReady: InternalAccount[] = [];
     for (const acc of allReady) {
-      if (acc === this.guardAccount || !acc.udpSessionId || !acc.sessionKey) continue;
+      if (
+        acc === this.guardAccount ||
+        !acc.udpSocket ||
+        !acc.udpSessionId ||
+        !acc.sessionKey ||
+        acc.sessionKey.length === 0
+      )
+        continue;
       if (this.findMatchingJoinedRoom(acc, roomId)) {
         inRoom.push(acc);
       } else if (Array.from(acc.desiredRooms).some((r) => this.roomsLooselyMatch(r, roomId))) {
@@ -7282,7 +7316,7 @@ export class MigPyEngine {
 
   public async runVoteKick(
     override?: Partial<VoteKickConfig>,
-    options?: { skipStartDelay?: boolean }
+    options?: { skipStartDelay?: boolean; skipWhenEmpty?: boolean }
   ): Promise<{ sent: number }> {
     if (this.voteKickRun.running) throw new Error('Proses KICK ALL masih berjalan.');
     if (override) this.updateVoteKickConfig(override);
@@ -7326,10 +7360,22 @@ export class MigPyEngine {
     const selfSet = new Set(Array.from(this.accounts.values()).map((a) => a.username.toLowerCase()));
     const eligibleTargets = collectEligibleTargets(selfSet);
     if (eligibleTargets.length === 0) {
+      if (options?.skipWhenEmpty) {
+        this.voteKickRun.lastResult =
+          'Auto KickAll dilewati: belum ada TARGET aktif (tap user di daftar USER atau tunggu vote lawan).';
+        this.scheduleFastEmit(16);
+        return { sent: 0 };
+      }
       throw new Error('Daftar TARGET kosong (tap user di daftar USER atau aktifkan Suicide).');
     }
     const rawTargets = eligibleTargets.filter((t) => !this.isTargetKicked(t));
     if (rawTargets.length === 0) {
+      if (options?.skipWhenEmpty) {
+        this.voteKickRun.lastResult =
+          'Auto KickAll dilewati: semua target yang dipilih sudah ditandai KICKED.';
+        this.scheduleFastEmit(16);
+        return { sent: 0 };
+      }
       throw new Error(
         'Semua target yang dipilih sudah ditandai KICKED. Klik Reset Kicked atau pilih target lain.'
       );

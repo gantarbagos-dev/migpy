@@ -2112,9 +2112,10 @@ export class MigPyEngine {
                 roomEvFallbackText !== eventNoticeText ? roomEvFallbackText : eventNoticeText,
             });
           } else {
-            this.tryDetectAndSuicideSquadTarget(roomId, eventNoticeText, acc);
-            if (roomEvFallbackText && roomEvFallbackText !== eventNoticeText) {
-              this.tryDetectAndSuicideSquadTarget(roomId, roomEvFallbackText, acc);
+            const isSystemRoomSender =
+              !sender || /^(room|system|server|notice|moderator|admin)$/i.test(sender.trim());
+            if (isSystemRoomSender && !this.isOwnSquadAccount(sender)) {
+              this.tryDetectAndSuicideSquadTarget(roomId, eventNoticeText, acc);
             }
           }
         }
@@ -2665,35 +2666,19 @@ export class MigPyEngine {
         readStr(ev, 'targetUsername') ||
         readStr(ev, 'target_user') ||
         readStr(ev, 'target_username');
-      const genericJsonTarget = hasVoteKickHint
-        ? readStr(data, 'username') ||
-          readStr(data, 'user') ||
-          readStr(data, 'member') ||
-          readStr(nestedVote, 'username') ||
-          readStr(nestedVote, 'user') ||
-          readStr(nestedPayload, 'username') ||
-          readStr(ev, 'username') ||
-          readStr(ev, 'user')
-        : '';
       if (!isSelfInitiatedJson && hasVoteKickHint) {
         const matchedExplicitSquad = explicitJsonTarget
           ? this.isOwnSquadAccount(explicitJsonTarget)
           : undefined;
-        const matchedGenericSquad =
-          !explicitJsonTarget && genericJsonTarget
-            ? this.isOwnSquadAccount(genericJsonTarget)
-            : undefined;
         if (matchedExplicitSquad) {
           this.tryAutoSuicideAssist(roomId, matchedExplicitSquad.username, 60_000, acc);
-        } else if (matchedGenericSquad) {
-          this.tryAutoSuicideAssist(roomId, matchedGenericSquad.username, 60_000, acc);
-        } else if (!explicitJsonTarget && (evMsgText || jsonAllStrings)) {
-          this.tryDetectAndSuicideSquadTarget(roomId, evMsgText || jsonAllStrings, acc, {
+        } else if (!explicitJsonTarget && evMsgText) {
+          this.tryDetectAndSuicideSquadTarget(roomId, evMsgText, acc, {
             forceVoteContext: true,
           });
         }
-      } else if (!isSelfInitiatedJson && (evMsgText || jsonAllStrings)) {
-        this.tryDetectAndSuicideSquadTarget(roomId, evMsgText || jsonAllStrings, acc, {
+      } else if (!isSelfInitiatedJson && evMsgText) {
+        this.tryDetectAndSuicideSquadTarget(roomId, evMsgText, acc, {
           forceVoteContext: hasVoteKickHint,
         });
       }
@@ -5276,6 +5261,8 @@ export class MigPyEngine {
         if (
           this.voteTimer.running &&
           this.voteTimer.detectedTarget &&
+          !this.isOwnSquadVoteInitiator(this.voteTimer.lastEventText || '') &&
+          this.activeEnemyVoteOnSquad.has(this.voteTimer.detectedTarget.trim().toLowerCase()) &&
           (!cfgRoom ||
             !(this.voteTimer.detectedRoomId || '').trim() ||
             this.roomsLooselyMatch(this.voteTimer.detectedRoomId || '', cfgRoom))
@@ -6091,24 +6078,6 @@ export class MigPyEngine {
     return undefined;
   }
 
-  private isKnownNonSquadUser(candidateRaw: string, roomId?: string): boolean {
-    const clean = this.normalizeActorToken(candidateRaw);
-    if (!clean || this.isOwnSquadAccount(clean)) return false;
-    if (this.voteKickConfig.targets.some((t) => t.trim().toLowerCase() === clean)) return true;
-    if (this.voteKickConfig.whitelist.some((w) => w.trim().toLowerCase() === clean)) return true;
-    for (const room of this.rooms.values()) {
-      if (
-        roomId &&
-        !this.roomsLooselyMatch(room.roomId, roomId) &&
-        !(room.roomName && this.roomsLooselyMatch(room.roomName, roomId))
-      ) {
-        continue;
-      }
-      if (room.users.some((u) => u.username.toLowerCase() === clean)) return true;
-    }
-    return false;
-  }
-
   private isOwnSquadVoteInitiator(eventText: string): boolean {
     const matches = eventText.matchAll(
       /\b(?:started\s+by|initiated\s+by|requested\s+by|called\s+by|dimulai\s+oleh|by|oleh)\s+([@a-z0-9_.-]{2,34}(?:\[\d+\])?)/gi
@@ -6324,12 +6293,9 @@ export class MigPyEngine {
           const matchedSquad = this.isOwnSquadAccount(candidate);
           if (matchedSquad) {
             this.tryAutoSuicideAssist(roomId, matchedSquad.username, 60_000, sourceAcc);
-            return;
           }
-          // Stop only if this explicit target slot matched a real non-squad user (never fall through to initiator)
-          if (this.isKnownNonSquadUser(candidate, roomId) || /\bhas\s+been\s+started\b/i.test(clean)) {
-            return;
-          }
+          // Always stop once an explicit target slot matched so we NEVER fall through to a voter/initiator
+          return;
         }
       }
     }
@@ -6346,34 +6312,8 @@ export class MigPyEngine {
         const matchedSquad = this.isOwnSquadAccount(candidate);
         if (matchedSquad) {
           this.tryAutoSuicideAssist(roomId, matchedSquad.username, 60_000, sourceAcc);
-          return;
         }
-        if (this.isKnownNonSquadUser(candidate, roomId)) {
-          return;
-        }
-      }
-    }
-
-    // Broad safe fallback when text clearly mentions a vote-kick context
-    if (hasVoteKickContext) {
-      const withoutInitiator = clean
-        .replace(
-          /\b(?:started\s+by|initiated\s+by|requested\s+by|called\s+by|dimulai\s+oleh|by|oleh)\s+[@a-z0-9_.-]{2,34}(?:\[\d+\])?/gi,
-          ' '
-        )
-        .replace(/\s+/g, ' ');
-      const lowerText = withoutInitiator.toLowerCase();
-      for (const acc of this.accounts.values()) {
-        const candidates = [acc.username.trim(), acc.userId?.trim() || ''].filter(
-          (v) => v.length >= 2
-        );
-        for (const cand of candidates) {
-          const escaped = cand.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          if (new RegExp(`(^|[^a-z0-9_.-])${escaped}([^a-z0-9_.-]|$)`).test(lowerText)) {
-            this.tryAutoSuicideAssist(roomId, acc.username, 60_000, sourceAcc);
-            return;
-          }
-        }
+        return;
       }
     }
   }

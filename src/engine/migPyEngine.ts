@@ -117,9 +117,12 @@ interface InternalAccount {
   messagesSent: number;
   kicksSent: number;
   lastKickTarget?: string;
+  lastKickRoomId?: string;
   lastKickTargetAtMs?: number;
   lastKickTargetAmbiguousUntilMs?: number;
   lastAutoRejoinAtMs?: number;
+  lastAutoSessionRefreshAtMs?: number;
+  refreshInFlight?: Promise<boolean> | null;
   pendingKickRetryTimer?: ReturnType<typeof setTimeout> | null;
   pendingKickSeq?: number | null;
   pendingKickRunId?: number | null;
@@ -1228,6 +1231,7 @@ export class MigPyEngine {
           const expiresInSec =
             typeof data.expiresIn === 'number' && Number.isFinite(data.expiresIn) ? data.expiresIn : 300;
           acc.tokenExpiresAtMs = Date.now() + expiresInSec * 1000;
+          this.invalidateRoutingToken(acc);
           this.scheduleTokenRefresh(acc, expiresInSec);
           this.emitNow();
           return;
@@ -1551,7 +1555,133 @@ export class MigPyEngine {
     }
   }
 
-  private getOrCreateRoutingToken(acc: InternalAccount, roomId: string): Buffer {
+  private isSessionOrTokenErrorMessage(msg: string): boolean {
+    const clean = msg.trim();
+    if (!clean) return false;
+    return /INVALID_TOKEN|TOKEN_EXPIRED|EXPIRED_TOKEN|SESSION_EXPIRED|INVALID_SESSION|SESSION_INVALID|INVALID_ROUTING|ROUTING_TOKEN|BAD_ROUTING|BAD_SIGNATURE|INVALID_SIGNATURE|AUTH_TAG|AUTH_REQUIRED|UNAUTHENTICATED|UNAUTHORIZED|STALE_TOKEN|TOKEN_INVALID|SESSION_NOT_FOUND|REAUTH/i.test(
+      clean
+    );
+  }
+
+  private invalidateRoutingToken(acc: InternalAccount): void {
+    acc.cachedRoutingToken = null;
+  }
+
+  private mergeRestSessionState(
+    acc: InternalAccount,
+    headers: Headers,
+    dataObj?: Record<string, unknown>
+  ): void {
+    acc.loginCookies = mergeSetCookies(acc.loginCookies, headers);
+    const newSessionHeaders = extractSessionLoginHeaders(headers, dataObj);
+    if (Object.keys(newSessionHeaders).length > 0) {
+      acc.loginHeaders = mergeHeadersCaseInsensitive(acc.loginHeaders, newSessionHeaders);
+    }
+  }
+
+  private clearNonMatchingRooms(acc: InternalAccount, targetRoomId: string): void {
+    const targetClean = targetRoomId.trim();
+    if (!targetClean) return;
+    for (const r of Array.from(acc.joinedRooms)) {
+      if (!this.roomsLooselyMatch(r, targetClean)) {
+        acc.joinedRooms.delete(r);
+      }
+    }
+    for (const r of Array.from(acc.desiredRooms)) {
+      if (!this.roomsLooselyMatch(r, targetClean)) {
+        acc.desiredRooms.delete(r);
+      }
+    }
+    acc.joinQueue = acc.joinQueue.filter((r) => this.roomsLooselyMatch(r, targetClean));
+    if (acc.activeRoom && !this.roomsLooselyMatch(acc.activeRoom, targetClean)) {
+      acc.activeRoom = null;
+    }
+    this.clearPendingKickRetry(acc);
+    this.invalidateRoutingToken(acc);
+  }
+
+  private ensureAccountSessionFresh(
+    acc: InternalAccount,
+    opts?: { force?: boolean; reconnectUdpOnRefresh?: boolean; reconnectRoomId?: string }
+  ): Promise<boolean> {
+    if (this.destroyed || acc.manualDisconnect) return Promise.resolve(false);
+    if (acc.refreshInFlight) return acc.refreshInFlight;
+
+    const nowMs = Date.now();
+    const isNearExpiry =
+      acc.tokenExpiresAtMs !== null && nowMs >= acc.tokenExpiresAtMs - 30_000;
+    const needsRefresh = Boolean(opts?.force) || isNearExpiry;
+    if (!needsRefresh) return Promise.resolve(true);
+
+    if (
+      !opts?.force &&
+      acc.lastAutoSessionRefreshAtMs &&
+      nowMs - acc.lastAutoSessionRefreshAtMs < 4_000
+    ) {
+      return Promise.resolve(false);
+    }
+    if (
+      opts?.force &&
+      opts?.reconnectUdpOnRefresh &&
+      acc.lastAutoSessionRefreshAtMs &&
+      nowMs - acc.lastAutoSessionRefreshAtMs < 3_000
+    ) {
+      return Promise.resolve(false);
+    }
+
+    acc.lastAutoSessionRefreshAtMs = nowMs;
+    const task = (async () => {
+      let refreshed = false;
+      if (acc.refreshToken) {
+        try {
+          await this.refreshAccountToken(acc.id);
+          refreshed = true;
+        } catch {
+          refreshed = false;
+        }
+      }
+      if (!refreshed && opts?.force && acc.username && acc.password) {
+        try {
+          const loginRes = await this.restLoginCall(acc.username, acc.password, acc.invisible);
+          acc.username = loginRes.confirmedUser;
+          acc.userId = loginRes.confirmedUser;
+          acc.token = loginRes.token;
+          acc.tokenType = loginRes.tokenType;
+          acc.refreshToken = loginRes.refreshToken;
+          acc.tokenExpiresAtMs = Date.now() + loginRes.expiresIn * 1000;
+          acc.loginCookies = loginRes.cookies;
+          acc.loginHeaders = loginRes.headers;
+          this.invalidateRoutingToken(acc);
+          this.scheduleTokenRefresh(acc, loginRes.expiresIn);
+          refreshed = true;
+        } catch {
+          refreshed = false;
+        }
+      }
+      if (refreshed) {
+        this.invalidateRoutingToken(acc);
+        if (opts?.reconnectUdpOnRefresh && !this.destroyed && !acc.manualDisconnect && acc.token) {
+          const desiredRoom = (opts.reconnectRoomId || acc.activeRoom || '').trim();
+          if (desiredRoom && desiredRoom.toLowerCase() !== 'unknown' && desiredRoom.toLowerCase() !== 'system') {
+            acc.desiredRooms.add(desiredRoom);
+          }
+          this.startUdpHandshake(acc, 0, true);
+        }
+      }
+      return refreshed;
+    })().finally(() => {
+      acc.refreshInFlight = null;
+    });
+
+    acc.refreshInFlight = task;
+    return task;
+  }
+
+  private getOrCreateRoutingToken(
+    acc: InternalAccount,
+    roomId: string,
+    forceRefresh = false
+  ): Buffer {
     if (!acc.udpSessionId || !acc.sessionKey || acc.sessionKey.length === 0) {
       return Buffer.alloc(0);
     }
@@ -1559,6 +1689,7 @@ export class MigPyEngine {
     const nowMs = Date.now();
     const cached = acc.cachedRoutingToken;
     if (
+      !forceRefresh &&
       cached &&
       cached.sessionId === acc.udpSessionId &&
       cached.sessionKey.equals(acc.sessionKey) &&
@@ -1581,8 +1712,10 @@ export class MigPyEngine {
         userId,
         roomId,
         token,
-        refreshAfterMs: nowMs + 60_000,
+        refreshAfterMs: nowMs + 30_000,
       };
+    } else {
+      acc.cachedRoutingToken = null;
     }
     return token;
   }
@@ -1850,6 +1983,18 @@ export class MigPyEngine {
         payload: { message: msg },
       });
       if (acc.phase !== 'ready') {
+        if (this.isSessionOrTokenErrorMessage(msg) && (acc.refreshToken || acc.password)) {
+          void this.ensureAccountSessionFresh(acc, {
+            force: true,
+            reconnectUdpOnRefresh: true,
+            reconnectRoomId: acc.activeRoom || this.voteKickConfig.roomId,
+          }).then((ok) => {
+            if (!ok && acc.phase !== 'ready' && !this.destroyed && !acc.manualDisconnect) {
+              this.handleAuthOrConnectionFailure(acc, `Gateway error (132): ${msg}`);
+            }
+          });
+          return;
+        }
         this.handleAuthOrConnectionFailure(acc, `Gateway error (132): ${msg}`);
       } else {
         const hadPendingKick = acc.pendingKickSeq !== null && acc.pendingKickRunId === this.voteKickRunId;
@@ -1858,8 +2003,19 @@ export class MigPyEngine {
           msg
         );
         const isSenderNotInRoom = this.isSenderNotInRoomMessage(msg);
+        const isSessionErr = this.isSessionOrTokenErrorMessage(msg);
+        const targetRoom = acc.activeRoom || this.voteKickConfig.roomId;
+        if (isSessionErr || isNotInRoom || isSenderNotInRoom) {
+          this.invalidateRoutingToken(acc);
+        }
+        if (isSessionErr) {
+          void this.ensureAccountSessionFresh(acc, {
+            force: true,
+            reconnectUdpOnRefresh: true,
+            reconnectRoomId: targetRoom,
+          });
+        }
         if (acc !== this.guardAccount) {
-          const targetRoom = acc.activeRoom || this.voteKickConfig.roomId;
           if (isSenderNotInRoom) {
             this.handleSenderNotInRoomDesync(acc, targetRoom);
           }
@@ -1984,9 +2140,16 @@ export class MigPyEngine {
           acc.joinedRooms.delete(existingJoined);
         }
       }
+      const prevActiveRoom = (acc.activeRoom || '').trim();
+      const switchedRoom = !prevActiveRoom || prevActiveRoom !== roomId;
       acc.joinedRooms.add(roomId);
       acc.desiredRooms.add(roomId);
       acc.activeRoom = roomId;
+      if (switchedRoom) {
+        this.clearPendingKickRetry(acc);
+        this.invalidateRoutingToken(acc);
+        this.getOrCreateRoutingToken(acc, roomId, true);
+      }
       this.maybeAutoPingForSync(acc, 5_000);
 
       if (this.guardAccount && acc === this.guardAccount) {
@@ -2347,9 +2510,20 @@ export class MigPyEngine {
           acc.lastError = errName;
           this.recordVoteKickServerError(acc, errName);
         }
+        const isSenderNotInRoom = this.isSenderNotInRoomMessage(`${errName} ${combinedAppText}`.trim());
+        const targetRoom = acc.activeRoom || this.voteKickConfig.roomId;
+        const isSessionErr = this.isSessionOrTokenErrorMessage(`${errName} ${combinedAppText}`.trim());
+        if (isSessionErr || isNotInRoom || isSenderNotInRoom) {
+          this.invalidateRoutingToken(acc);
+        }
+        if (isSessionErr) {
+          void this.ensureAccountSessionFresh(acc, {
+            force: true,
+            reconnectUdpOnRefresh: true,
+            reconnectRoomId: targetRoom,
+          });
+        }
         if (acc !== this.guardAccount) {
-          const isSenderNotInRoom = this.isSenderNotInRoomMessage(`${errName} ${combinedAppText}`.trim());
-          const targetRoom = acc.activeRoom || this.voteKickConfig.roomId;
           if (isSenderNotInRoom) {
             this.handleSenderNotInRoomDesync(acc, targetRoom);
           }
@@ -3007,9 +3181,20 @@ export class MigPyEngine {
         acc.lastError = errFormatted;
         this.recordVoteKickServerError(acc, errFormatted);
       }
+      const msgText = typeof data.message === 'string' ? data.message : '';
+      const isSenderNotInRoom = this.isSenderNotInRoomMessage(`${errCode} ${msgText}`.trim());
+      const isSessionErr = this.isSessionOrTokenErrorMessage(`${errCode} ${msgText}`.trim());
+      if (isSessionErr || isNotInRoom || isSenderNotInRoom) {
+        this.invalidateRoutingToken(acc);
+      }
+      if (isSessionErr) {
+        void this.ensureAccountSessionFresh(acc, {
+          force: true,
+          reconnectUdpOnRefresh: true,
+          reconnectRoomId: roomId,
+        });
+      }
       if (acc !== this.guardAccount) {
-        const msgText = typeof data.message === 'string' ? data.message : '';
-        const isSenderNotInRoom = this.isSenderNotInRoomMessage(`${errCode} ${msgText}`.trim());
         const explicitTarget =
           (typeof data.kickedUser === 'string' && data.kickedUser.trim()) ||
           (typeof data.victim === 'string' && data.victim.trim()) ||
@@ -3464,36 +3649,45 @@ export class MigPyEngine {
 
         for (const authAcc of authCandidates) {
           if (!authAcc.token) continue;
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 4500);
-          try {
-            const res = await fetch(url, {
-              method: 'GET',
-              headers: buildRestAuthHeaders({
-                token: authAcc.token,
-                tokenType: authAcc.tokenType,
-                cookies: authAcc.loginCookies,
-                loginHeaders: authAcc.loginHeaders,
-                hasJsonBody: false,
-              }),
-              signal: controller.signal,
-            });
-            const body = (await res.json()) as Record<string, unknown>;
-            if (!res.ok) {
+          let retriedAuth = false;
+          while (true) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 4500);
+            try {
+              const res = await fetch(url, {
+                method: 'GET',
+                headers: buildRestAuthHeaders({
+                  token: authAcc.token,
+                  tokenType: authAcc.tokenType,
+                  cookies: authAcc.loginCookies,
+                  loginHeaders: authAcc.loginHeaders,
+                  hasJsonBody: false,
+                }),
+                signal: controller.signal,
+              });
+              const body = (await res.json()) as Record<string, unknown>;
               const dataObj = (body.data && typeof body.data === 'object' ? body.data : {}) as Record<string, unknown>;
-              lastError =
-                typeof dataObj.message === 'string'
-                  ? dataObj.message
-                  : `Gagal mengambil daftar user (${res.status})`;
-              if (res.status === 404 || res.status === 400) {
-                shouldTryNextWireCandidate = true;
+              if (!res.ok) {
+                if ((res.status === 401 || res.status === 403) && !retriedAuth) {
+                  retriedAuth = true;
+                  clearTimeout(timer);
+                  const ok = await this.ensureAccountSessionFresh(authAcc, { force: true });
+                  if (ok && authAcc.token) continue;
+                }
+                lastError =
+                  typeof dataObj.message === 'string'
+                    ? dataObj.message
+                    : `Gagal mengambil daftar user (${res.status})`;
+                if (res.status === 404 || res.status === 400) {
+                  shouldTryNextWireCandidate = true;
+                  break;
+                }
                 break;
               }
-              continue;
-            }
+              this.mergeRestSessionState(authAcc, res.headers, dataObj);
 
-            const { roomId: serverRoomId, roomName: serverRoomName } =
-              this.extractCanonicalRoomIdFromRest(body, wireRoomId);
+              const { roomId: serverRoomId, roomName: serverRoomName } =
+                this.extractCanonicalRoomIdFromRest(body, wireRoomId);
             this.rememberCanonicalRoomId(requestedRoom, serverRoomId);
             if (wireRoomId !== serverRoomId) {
               this.rememberCanonicalRoomId(wireRoomId, serverRoomId);
@@ -3585,8 +3779,13 @@ export class MigPyEngine {
               err instanceof Error && err.name === 'AbortError'
                 ? 'Timeout mengambil list user room.'
                 : (err as Error).message;
+            break;
           } finally {
             clearTimeout(timer);
+          }
+          }
+          if (shouldTryNextWireCandidate) {
+            break;
           }
         }
         if (!shouldTryNextWireCandidate) {
@@ -3687,10 +3886,17 @@ export class MigPyEngine {
     this.rooms.clear();
     this.voteKickConfig.roomId = roomId;
     if (!isSameRoom) {
+      this.cancelVoteKick = true;
+      this.voteKickRunId += 1;
       this.voteKickConfig.targets = [];
       this.kickedTargets.clear();
       this.kickAttemptedByRoom.clear();
       this.targetAbsentSocketsByRoom.clear();
+      this.clearAutoSuicideRetryTimers();
+      this.activeEnemyVoteOnSquad.clear();
+      this.lastAutoSuicideAtByRoomTarget.clear();
+      this.autoSuicidedTargetsByRoom.clear();
+      this.suicideVotedSocketsByRoomTarget.clear();
     }
     this.resetVoteTimerState(false);
 
@@ -3717,6 +3923,13 @@ export class MigPyEngine {
         acc.pendingJoin.resolve(false);
         acc.pendingJoin = null;
       }
+      if (!isSameRoom) {
+        this.clearNonMatchingRooms(acc, roomId);
+      } else {
+        this.clearPendingKickRetry(acc);
+        this.invalidateRoutingToken(acc);
+      }
+      void this.ensureAccountSessionFresh(acc);
       acc.joinQueue = acc.joinQueue.filter((r) => !this.roomsLooselyMatch(r, roomId));
       for (const leftKey of Array.from(acc.leftCooldownUntilByRoom.keys())) {
         if (this.roomsLooselyMatch(leftKey, roomId)) acc.leftCooldownUntilByRoom.delete(leftKey);
@@ -3731,6 +3944,12 @@ export class MigPyEngine {
       }
       acc.joinGeneration += 1;
       expectedGenByAcc.set(acc.id, acc.joinGeneration);
+      if (!isSameRoom) {
+        this.clearNonMatchingRooms(acc, roomId);
+      } else {
+        this.invalidateRoutingToken(acc);
+      }
+      void this.ensureAccountSessionFresh(acc);
       acc.leftCooldownUntilByRoom.delete(roomLower);
       acc.desiredRooms.add(roomId);
     }
@@ -3877,6 +4096,7 @@ export class MigPyEngine {
       throw new Error('Belum ada akun dengan sesi UDP ready.');
     }
 
+    let isSameRoomForAll = true;
     if (isJoinAll) {
       this.duelVerifyEpoch += 1;
       if (this.duelPostRunVerifyTimer) {
@@ -3885,13 +4105,21 @@ export class MigPyEngine {
       }
       const prevRoomId = this.voteKickConfig.roomId.trim();
       const isSameRoom = Boolean(prevRoomId) && this.roomsLooselyMatch(prevRoomId, roomId);
+      isSameRoomForAll = isSameRoom;
       this.rooms.clear();
       this.voteKickConfig.roomId = roomId;
       if (!isSameRoom) {
+        this.cancelVoteKick = true;
+        this.voteKickRunId += 1;
         this.voteKickConfig.targets = [];
         this.kickedTargets.clear();
         this.kickAttemptedByRoom.clear();
         this.targetAbsentSocketsByRoom.clear();
+        this.clearAutoSuicideRetryTimers();
+        this.activeEnemyVoteOnSquad.clear();
+        this.lastAutoSuicideAtByRoomTarget.clear();
+        this.autoSuicidedTargetsByRoom.clear();
+        this.suicideVotedSocketsByRoomTarget.clear();
       }
       this.resetVoteTimerState(false);
     }
@@ -3915,8 +4143,17 @@ export class MigPyEngine {
         acc.pendingJoin.resolve(false);
         acc.pendingJoin = null;
       }
-      acc.joinQueue = acc.joinQueue.filter((r) => r.toLowerCase() !== roomId.toLowerCase());
-      acc.leftCooldownUntilByRoom.delete(roomId.toLowerCase());
+      if (isJoinAll && !isSameRoomForAll) {
+        this.clearNonMatchingRooms(acc, roomId);
+      } else {
+        this.clearPendingKickRetry(acc);
+        this.invalidateRoutingToken(acc);
+      }
+      void this.ensureAccountSessionFresh(acc);
+      acc.joinQueue = acc.joinQueue.filter((r) => !this.roomsLooselyMatch(r, roomId));
+      for (const leftKey of Array.from(acc.leftCooldownUntilByRoom.keys())) {
+        if (this.roomsLooselyMatch(leftKey, roomId)) acc.leftCooldownUntilByRoom.delete(leftKey);
+      }
       acc.desiredRooms.add(roomId);
       const initialDelay = joinStaggerMs > 0 ? idx * joinStaggerMs : 0;
       this.enqueueJoinRoom(acc, roomId, initialDelay);
@@ -3929,6 +4166,12 @@ export class MigPyEngine {
         acc.leaveDelayTimer = null;
       }
       acc.joinGeneration += 1;
+      if (isJoinAll && !isSameRoomForAll) {
+        this.clearNonMatchingRooms(acc, roomId);
+      } else {
+        this.invalidateRoutingToken(acc);
+      }
+      void this.ensureAccountSessionFresh(acc);
       acc.leftCooldownUntilByRoom.delete(roomId.toLowerCase());
       acc.desiredRooms.add(roomId);
       dispatched += 1;
@@ -4070,31 +4313,44 @@ export class MigPyEngine {
       for (let idx = 0; idx < maxTries; idx++) {
         const authAcc = tokenAccounts[idx];
         if (!authAcc?.token) continue;
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 4000);
-        try {
-          const res = await fetch(url, {
-            method: 'GET',
-            headers: buildRestAuthHeaders({
-              token: authAcc.token,
-              tokenType: authAcc.tokenType,
-              cookies: authAcc.loginCookies,
-              loginHeaders: authAcc.loginHeaders,
-              hasJsonBody: false,
-            }),
-            signal: controller.signal,
-          });
-          if (res.status === 429) {
-            await sleep(350);
-            continue;
-          }
-          if (res.status === 404 || res.status === 400) {
-            shouldTryNextWireCandidate = true;
-            break;
-          }
-          if (!res.ok) continue;
-          const body = (await res.json()) as Record<string, unknown>;
-          const { roomId: serverRoomId } = this.extractCanonicalRoomIdFromRest(body, wireRoomId);
+        let retriedAuth = false;
+        while (true) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 4000);
+          try {
+            const res = await fetch(url, {
+              method: 'GET',
+              headers: buildRestAuthHeaders({
+                token: authAcc.token,
+                tokenType: authAcc.tokenType,
+                cookies: authAcc.loginCookies,
+                loginHeaders: authAcc.loginHeaders,
+                hasJsonBody: false,
+              }),
+              signal: controller.signal,
+            });
+            if (res.status === 429) {
+              await sleep(350);
+              break;
+            }
+            if ((res.status === 401 || res.status === 403) && !retriedAuth) {
+              retriedAuth = true;
+              clearTimeout(timer);
+              const ok = await this.ensureAccountSessionFresh(authAcc, { force: true });
+              if (ok && authAcc.token) continue;
+            }
+            if (res.status === 404 || res.status === 400) {
+              shouldTryNextWireCandidate = true;
+              break;
+            }
+            if (!res.ok) break;
+            const body = (await res.json()) as Record<string, unknown>;
+            const bodyDataObj =
+              body.data && typeof body.data === 'object' && !Array.isArray(body.data)
+                ? (body.data as Record<string, unknown>)
+                : undefined;
+            this.mergeRestSessionState(authAcc, res.headers, bodyDataObj);
+            const { roomId: serverRoomId } = this.extractCanonicalRoomIdFromRest(body, wireRoomId);
           this.rememberCanonicalRoomId(roomId, serverRoomId);
           const rawData = body.data;
           const rawUsers = Array.isArray(rawData)
@@ -4113,9 +4369,12 @@ export class MigPyEngine {
           return set;
         } catch {
           // try next token
+          break;
         } finally {
           clearTimeout(timer);
         }
+        }
+        if (shouldTryNextWireCandidate) break;
       }
       if (!shouldTryNextWireCandidate) {
         break;
@@ -4216,6 +4475,7 @@ export class MigPyEngine {
       acc.desiredRooms.clear();
       acc.joinQueue = [];
       acc.activeRoom = null;
+      this.invalidateRoutingToken(acc);
     }
 
     if (this.floodRun.running) {
@@ -4459,6 +4719,7 @@ export class MigPyEngine {
         acc.desiredRooms.clear();
         acc.joinQueue = [];
         acc.activeRoom = null;
+        this.invalidateRoutingToken(acc);
 
         const eventRoom = roomId || roomList[0] || 'room';
         this.addRoomEvent({
@@ -4497,6 +4758,7 @@ export class MigPyEngine {
         acc.joinQueue = acc.joinQueue.filter((r) => !this.roomsLooselyMatch(r, roomId));
         if (acc.activeRoom && this.roomsLooselyMatch(acc.activeRoom, roomId)) {
           acc.activeRoom = Array.from(acc.joinedRooms)[0] ?? null;
+          this.invalidateRoutingToken(acc);
         }
         this.addRoomEvent({
           roomId,
@@ -4736,6 +4998,10 @@ export class MigPyEngine {
     if (!target || this.isTargetKicked(target)) {
       return;
     }
+    if (acc.lastKickRoomId && acc.lastKickRoomId !== roomId) {
+      this.invalidateRoutingToken(acc);
+    }
+    acc.lastKickRoomId = roomId;
     this.recordKickAttempt(acc, roomId, target);
     if (requestedRoom !== roomId && requestedRoom.toLowerCase() !== roomId.toLowerCase()) {
       this.recordKickAttempt(acc, requestedRoom, target);
@@ -4778,6 +5044,7 @@ export class MigPyEngine {
           !acc.udpSocket ||
           acc.udpSessionId !== expectedSessionId ||
           acc.pendingKickSeq !== seq ||
+          (acc.activeRoom && !this.roomsLooselyMatch(acc.activeRoom, roomId)) ||
           this.isTargetKicked(target) ||
           (expectedRunId !== null && (this.cancelVoteKick || this.voteKickRunId !== expectedRunId))
         ) {
@@ -5532,6 +5799,10 @@ export class MigPyEngine {
         this.lastAutoSuicideAtByRoomTarget.clear();
         this.autoSuicidedTargetsByRoom.clear();
         this.suicideVotedSocketsByRoomTarget.clear();
+        for (const acc of this.accounts.values()) {
+          this.clearPendingKickRetry(acc);
+          this.invalidateRoutingToken(acc);
+        }
       }
       this.voteKickConfig.roomId = nextRoom;
     }
@@ -7384,6 +7655,12 @@ export class MigPyEngine {
     const initialAccounts = this.getActiveKickAccountsForRoom(roomId);
     if (initialAccounts.length === 0) {
       throw new Error('Socket Ready: 0. Login dan pastikan koneksi UDP berhasil.');
+    }
+    for (const acc of initialAccounts) {
+      if (acc.cachedRoutingToken && !this.roomsLooselyMatch(acc.cachedRoutingToken.roomId, roomId)) {
+        this.invalidateRoutingToken(acc);
+      }
+      void this.ensureAccountSessionFresh(acc);
     }
 
     const collectEligibleTargets = (selfSet: Set<string>): string[] => {

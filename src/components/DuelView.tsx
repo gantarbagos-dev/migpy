@@ -801,7 +801,13 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
   };
 
   const handleToggleSuicideEnabled = () => {
-    pushConfigPatch({ suicideEnabled: !suicideEnabled });
+    const nextEnabled = !suicideEnabled;
+    const cleanRoom = roomInput.trim();
+    const patch: Partial<VoteKickConfig> = { suicideEnabled: nextEnabled };
+    if (nextEnabled && cleanRoom && cleanRoom !== localCfg.roomId) {
+      patch.roomId = cleanRoom;
+    }
+    pushConfigPatch(patch);
   };
 
   const handleClearKicked = async () => {
@@ -1513,12 +1519,12 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-                JUMLAH ID MULTI
+                Target suicide
               </span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  aria-label="Kurangi jumlah multi suicide"
+                  aria-label="Kurangi target suicide"
                   disabled={suicideCount <= 1}
                   onClick={() => handleChangeSuicideCount(suicideCount - 1)}
                   className={`inline-flex h-8 w-8 items-center justify-center rounded-md text-sm font-bold disabled:opacity-40 ${theme.darkBtn}`}
@@ -1528,7 +1534,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                 <input
                   type="text"
                   inputMode="numeric"
-                  aria-label="Jumlah ID multi suicide"
+                  aria-label="Target suicide"
                   value={suicideCount}
                   onChange={(e) => {
                     const digits = e.target.value.replace(/\D+/g, '');
@@ -1539,7 +1545,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                 />
                 <button
                   type="button"
-                  aria-label="Tambah jumlah multi suicide"
+                  aria-label="Tambah target suicide"
                   disabled={suicideCount >= 10}
                   onClick={() => handleChangeSuicideCount(suicideCount + 1)}
                   className={`inline-flex h-8 w-8 items-center justify-center rounded-md text-sm font-bold disabled:opacity-40 ${theme.darkBtn}`}

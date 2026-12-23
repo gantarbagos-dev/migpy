@@ -500,9 +500,11 @@ export class MigPyEngine {
   private lastVoteInitialMs = 0;
   private activeEnemyVoteOnSquad = new Map<
     string,
-    { username: string; roomKey: string; expiresAtMs: number }
+    { username: string; roomId: string; roomKey: string; expiresAtMs: number }
   >();
   private lastAutoSuicideAtByRoomTarget = new Map<string, number>();
+  private autoSuicidedTargetsByRoom = new Map<string, Set<string>>();
+  private autoSuicideRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   private bankToken: string | null = null;
   private bankTokenType = 'Bearer';
@@ -2029,6 +2031,17 @@ export class MigPyEngine {
 
       const eventNoticeText = combinedRoomEvText || txt;
       if (eventNoticeText) {
+        const roomEvFallbackText = directTxt
+          ? this.cleanNoticeText(
+              [
+                txt,
+                sender && !/^(room|system|server)$/i.test(sender) ? sender : '',
+                ...this.extractStringsFromProtobuf(roomEvBuf).filter((s) => s !== roomId),
+              ]
+                .filter(Boolean)
+                .join(' ')
+            )
+          : eventNoticeText;
         const isKickNotice = this.isRoomKickedNotice(eventNoticeText);
         if (isKickNotice) {
           const matchedTarget =
@@ -2081,7 +2094,11 @@ export class MigPyEngine {
           if (this.guardAccount && (hasEnteredMatch || isNonChatEnterFrame)) {
             this.handleGuardUserEnteredNotice(acc, roomId, eventNoticeText, sender);
           }
-          const parsedVote = this.parseVoteKickAnnouncement(eventNoticeText, roomId);
+          const parsedVote =
+            this.parseVoteKickAnnouncement(eventNoticeText, roomId) ||
+            (roomEvFallbackText !== eventNoticeText
+              ? this.parseVoteKickAnnouncement(roomEvFallbackText, roomId)
+              : null);
           if (parsedVote) {
             const packetTsMs = this.extractPacketTimestampMs(env, jsonEv, [sub, wireSub]);
             this.handleDetectedServerVoteKick({
@@ -2091,10 +2108,14 @@ export class MigPyEngine {
               baseDurationMs: parsedVote.durationMs,
               packetTsMs,
               detectedPerfMs,
-              eventText: eventNoticeText,
+              eventText:
+                roomEvFallbackText !== eventNoticeText ? roomEvFallbackText : eventNoticeText,
             });
-          } else if (this.voteKickConfig.suicideEnabled) {
+          } else {
             this.tryDetectAndSuicideSquadTarget(roomId, eventNoticeText, acc);
+            if (roomEvFallbackText && roomEvFallbackText !== eventNoticeText) {
+              this.tryDetectAndSuicideSquadTarget(roomId, roomEvFallbackText, acc);
+            }
           }
         }
         if (!this.voteKickRun.running || isKickNotice) {
@@ -2175,7 +2196,7 @@ export class MigPyEngine {
           detectedPerfMs,
           eventText: combinedAppText,
         });
-      } else if (!errName && this.voteKickConfig.suicideEnabled && combinedAppText) {
+      } else if (!errName && combinedAppText) {
         this.tryDetectAndSuicideSquadTarget(appRoomHint, `${evtName} ${combinedAppText}`.trim(), acc);
       }
       if (!this.voteKickRun.running || errName) {
@@ -2299,6 +2320,11 @@ export class MigPyEngine {
       const packetTsMs = this.extractPacketTimestampMs(env, jsonEv, [sub]);
 
       if (opcode === MIGPY_OPCODES.OP_KICK_RESULT) {
+        if (jsonEv) {
+          this.handleAppJsonEvent(acc, jsonEv, env, detectedPerfMs, {
+            forceVoteContext: true,
+          });
+        }
         if (parsedVote) {
           this.handleDetectedServerVoteKick({
             acc,
@@ -2310,20 +2336,23 @@ export class MigPyEngine {
             eventText: combinedVoteText,
           });
         } else {
-          if (this.voteKickConfig.suicideEnabled && combinedVoteText) {
-            this.tryDetectAndSuicideSquadTarget(kickRoomHint, combinedVoteText, acc);
-          }
           const kickRes = this.detectKickedFromResultPayload(acc, jsonEv, mergedStrings, txt);
           if (kickRes.confirmedKick) {
             this.releaseVoteTimerIfEnded(kickRoomHint, kickRes.target);
           } else if (this.isVoteEndedText(combinedVoteText)) {
             this.releaseVoteTimerIfEnded(kickRoomHint);
+          } else if (combinedVoteText) {
+            this.tryDetectAndSuicideSquadTarget(kickRoomHint, combinedVoteText, acc, {
+              forceVoteContext: true,
+            });
           }
         }
       } else {
         let handledByJson = false;
         if (jsonEv) {
-          handledByJson = this.handleAppJsonEvent(acc, jsonEv, env, detectedPerfMs);
+          handledByJson = this.handleAppJsonEvent(acc, jsonEv, env, detectedPerfMs, {
+            forceVoteContext: true,
+          });
         }
         if (parsedVote) {
           this.handleDetectedServerVoteKick({
@@ -2338,8 +2367,10 @@ export class MigPyEngine {
         } else if (this.isVoteEndedText(combinedVoteText)) {
           this.releaseVoteTimerIfEnded(kickRoomHint);
         } else {
-          if (this.voteKickConfig.suicideEnabled && combinedVoteText) {
-            this.tryDetectAndSuicideSquadTarget(kickRoomHint, combinedVoteText, acc);
+          if (combinedVoteText) {
+            this.tryDetectAndSuicideSquadTarget(kickRoomHint, combinedVoteText, acc, {
+              forceVoteContext: true,
+            });
           }
           if (!handledByJson && this.isRoomKickedNotice(combinedVoteText)) {
             const matchedKick = this.extractKickedTargetFromNotice(combinedVoteText, kickRoomHint);
@@ -2420,7 +2451,7 @@ export class MigPyEngine {
           detectedPerfMs,
           eventText: extraText,
         });
-      } else if (this.voteKickConfig.suicideEnabled && extraText) {
+      } else if (extraText) {
         this.tryDetectAndSuicideSquadTarget(
           acc.activeRoom || this.voteKickConfig.roomId,
           extraText,
@@ -2444,7 +2475,8 @@ export class MigPyEngine {
     acc: InternalAccount,
     ev: Record<string, unknown>,
     env?: Record<number, bigint | Buffer>,
-    detectedPerfMs = getPerfNow()
+    detectedPerfMs = getPerfNow(),
+    options?: { forceVoteContext?: boolean }
   ): boolean {
     let triggeredVoteTimer = false;
     const eventName =
@@ -2467,14 +2499,41 @@ export class MigPyEngine {
             : typeof data.event === 'string'
               ? data.event.toLowerCase()
               : '';
+    const readStr = (obj: Record<string, unknown>, key: string): string => {
+      const val = obj[key];
+      return typeof val === 'string' && val.trim() ? val.trim() : '';
+    };
+    const nestedVote = (data.vote && typeof data.vote === 'object' ? data.vote : {}) as Record<
+      string,
+      unknown
+    >;
+    const nestedPayload = (
+      ev.payload && typeof ev.payload === 'object'
+        ? ev.payload
+        : data.payload && typeof data.payload === 'object'
+          ? data.payload
+          : {}
+    ) as Record<string, unknown>;
     const roomId =
-      typeof data.roomId === 'string' && data.roomId.trim()
-        ? data.roomId.trim()
-        : typeof ev.roomId === 'string' && ev.roomId.trim()
-          ? ev.roomId.trim()
-          : acc.activeRoom || this.voteKickConfig.roomId;
+      readStr(data, 'roomId') ||
+      readStr(data, 'room_id') ||
+      readStr(data, 'room') ||
+      readStr(nestedVote, 'roomId') ||
+      readStr(nestedVote, 'room_id') ||
+      readStr(nestedPayload, 'roomId') ||
+      readStr(nestedPayload, 'room_id') ||
+      readStr(ev, 'roomId') ||
+      readStr(ev, 'room_id') ||
+      readStr(ev, 'room') ||
+      acc.activeRoom ||
+      this.voteKickConfig.roomId;
 
-    const statusLower = typeof data.status === 'string' ? data.status.toLowerCase() : '';
+    const statusLower = (
+      readStr(data, 'status') ||
+      readStr(nestedVote, 'status') ||
+      readStr(nestedPayload, 'status') ||
+      readStr(ev, 'status')
+    ).toLowerCase();
     const evMsgTextRaw =
       typeof data.message === 'string'
         ? data.message
@@ -2500,17 +2559,30 @@ export class MigPyEngine {
       [evMsgText, ...this.collectJsonStrings(ev)].filter(Boolean).join(' ')
     );
     const isEndedVoteStatus =
+      data.kicked === true ||
+      ev.kicked === true ||
+      nestedVote.kicked === true ||
       ['ended', 'passed', 'failed', 'cancelled', 'canceled', 'expired', 'kicked'].includes(statusLower) ||
-      ['ended', 'passed', 'failed', 'cancelled', 'canceled', 'expired', 'kicked'].includes(action);
+      ['ended', 'passed', 'failed', 'cancelled', 'canceled', 'expired', 'kicked'].includes(action) ||
+      ['kicked', 'passed'].includes(readStr(data, 'result').toLowerCase()) ||
+      ['kicked', 'passed'].includes(readStr(ev, 'result').toLowerCase());
     const parsedFromMsg =
       !errCode && !isEndedVoteStatus
         ? this.parseVoteKickAnnouncement(evMsgText, roomId) ||
           this.parseVoteKickAnnouncement(jsonAllStrings, roomId)
         : null;
     if (parsedFromMsg) {
-      const remMsField = Number(data.remainingMs ?? ev.remainingMs ?? NaN);
+      const remMsField = Number(data.remainingMs ?? nestedVote.remainingMs ?? ev.remainingMs ?? NaN);
       const remSecField = Number(
-        data.remainingSec ?? data.durationSec ?? data.seconds ?? data.timeoutSec ?? ev.remainingSec ?? ev.durationSec ?? NaN
+        data.remainingSec ??
+          data.durationSec ??
+          data.seconds ??
+          data.timeoutSec ??
+          nestedVote.remainingSec ??
+          nestedVote.seconds ??
+          ev.remainingSec ??
+          ev.durationSec ??
+          NaN
       );
       const durationMs = Number.isFinite(remMsField) && remMsField > 0
         ? Math.floor(remMsField)
@@ -2519,9 +2591,12 @@ export class MigPyEngine {
           : parsedFromMsg.durationMs;
       const targetCand =
         parsedFromMsg.target ||
-        (typeof data.target === 'string' && data.target.trim()) ||
-        (typeof data.username === 'string' && data.username.trim()) ||
-        (typeof ev.target === 'string' && ev.target.trim()) ||
+        readStr(data, 'target') ||
+        readStr(data, 'targetUsername') ||
+        readStr(data, 'target_username') ||
+        readStr(nestedVote, 'target') ||
+        readStr(data, 'username') ||
+        readStr(ev, 'target') ||
         null;
       const packetTsMs = this.extractPacketTimestampMs(env ?? {}, ev, []);
       this.handleDetectedServerVoteKick({
@@ -2534,17 +2609,93 @@ export class MigPyEngine {
         eventText: evMsgText || jsonAllStrings,
       });
       triggeredVoteTimer = true;
-    } else if (!errCode && !isEndedVoteStatus && this.voteKickConfig.suicideEnabled) {
-      const jsonTargetCand =
-        (typeof data.target === 'string' && data.target.trim()) ||
-        (typeof data.victim === 'string' && data.victim.trim()) ||
-        (typeof ev.target === 'string' && ev.target.trim()) ||
-        '';
+    } else if (!errCode && !isEndedVoteStatus) {
       const voteHintText = `${eventName} ${action} ${evMsgText} ${jsonAllStrings}`;
-      if (jsonTargetCand && /\bvote\b/i.test(voteHintText) && /\bkick\b/i.test(voteHintText)) {
-        this.tryAutoSuicideAssist(roomId, jsonTargetCand, 60_000, acc);
-      } else if (evMsgText || jsonAllStrings) {
-        this.tryDetectAndSuicideSquadTarget(roomId, evMsgText || jsonAllStrings, acc);
+      const hasVoteKickHint =
+        Boolean(options?.forceVoteContext) ||
+        /(?:vote[\s_-]*kick|kick[\s_-]*vote|votekick|kickvote)/i.test(voteHintText) ||
+        (/(?:vote[sd]?|voting)/i.test(voteHintText) && /kick(?:ed|ing)?/i.test(voteHintText));
+      const initiatorCand =
+        readStr(data, 'initiator') ||
+        readStr(data, 'startedBy') ||
+        readStr(data, 'started_by') ||
+        readStr(data, 'voter') ||
+        readStr(data, 'by') ||
+        readStr(data, 'actor') ||
+        readStr(data, 'requester') ||
+        readStr(nestedVote, 'initiator') ||
+        readStr(nestedVote, 'startedBy') ||
+        readStr(nestedVote, 'started_by') ||
+        readStr(nestedVote, 'by') ||
+        readStr(nestedPayload, 'initiator') ||
+        readStr(nestedPayload, 'startedBy') ||
+        readStr(ev, 'initiator') ||
+        readStr(ev, 'startedBy') ||
+        readStr(ev, 'started_by') ||
+        readStr(ev, 'by');
+      const isSelfInitiatedJson =
+        (Boolean(initiatorCand) && Boolean(this.isOwnSquadAccount(initiatorCand))) ||
+        this.isOwnSquadVoteInitiator(evMsgText);
+      const explicitJsonTarget =
+        readStr(data, 'target') ||
+        readStr(data, 'targetUser') ||
+        readStr(data, 'targetUsername') ||
+        readStr(data, 'target_user') ||
+        readStr(data, 'target_username') ||
+        readStr(data, 'targetUserId') ||
+        readStr(data, 'target_user_id') ||
+        readStr(data, 'target_id') ||
+        readStr(data, 'target_member') ||
+        readStr(data, 'victim') ||
+        readStr(data, 'kickedUser') ||
+        readStr(data, 'kicked_user') ||
+        readStr(data, 'kickedUsername') ||
+        readStr(data, 'kicked_username') ||
+        readStr(data, 'subject') ||
+        readStr(nestedVote, 'target') ||
+        readStr(nestedVote, 'targetUser') ||
+        readStr(nestedVote, 'targetUsername') ||
+        readStr(nestedVote, 'target_user') ||
+        readStr(nestedVote, 'target_username') ||
+        readStr(nestedPayload, 'target') ||
+        readStr(nestedPayload, 'targetUsername') ||
+        readStr(nestedPayload, 'target_username') ||
+        readStr(ev, 'target') ||
+        readStr(ev, 'targetUser') ||
+        readStr(ev, 'targetUsername') ||
+        readStr(ev, 'target_user') ||
+        readStr(ev, 'target_username');
+      const genericJsonTarget = hasVoteKickHint
+        ? readStr(data, 'username') ||
+          readStr(data, 'user') ||
+          readStr(data, 'member') ||
+          readStr(nestedVote, 'username') ||
+          readStr(nestedVote, 'user') ||
+          readStr(nestedPayload, 'username') ||
+          readStr(ev, 'username') ||
+          readStr(ev, 'user')
+        : '';
+      if (!isSelfInitiatedJson && hasVoteKickHint) {
+        const matchedExplicitSquad = explicitJsonTarget
+          ? this.isOwnSquadAccount(explicitJsonTarget)
+          : undefined;
+        const matchedGenericSquad =
+          !explicitJsonTarget && genericJsonTarget
+            ? this.isOwnSquadAccount(genericJsonTarget)
+            : undefined;
+        if (matchedExplicitSquad) {
+          this.tryAutoSuicideAssist(roomId, matchedExplicitSquad.username, 60_000, acc);
+        } else if (matchedGenericSquad) {
+          this.tryAutoSuicideAssist(roomId, matchedGenericSquad.username, 60_000, acc);
+        } else if (!explicitJsonTarget && (evMsgText || jsonAllStrings)) {
+          this.tryDetectAndSuicideSquadTarget(roomId, evMsgText || jsonAllStrings, acc, {
+            forceVoteContext: true,
+          });
+        }
+      } else if (!isSelfInitiatedJson && (evMsgText || jsonAllStrings)) {
+        this.tryDetectAndSuicideSquadTarget(roomId, evMsgText || jsonAllStrings, acc, {
+          forceVoteContext: hasVoteKickHint,
+        });
       }
     }
 
@@ -4444,7 +4595,10 @@ export class MigPyEngine {
     const isOwnTroop = Array.from(this.accounts.values()).some(
       (acc) => acc.username.toLowerCase() === lower
     );
-    if (isOwnTroop) return false;
+    if (isOwnTroop) {
+      this.clearActiveEnemyVoteTarget(lower, roomId);
+      return false;
+    }
 
     const configuredMatch = this.voteKickConfig.targets.find(
       (t) => t.trim().toLowerCase() === lower
@@ -4552,7 +4706,7 @@ export class MigPyEngine {
     let removedFromVoteTargets = false;
     if (isOwnTroop) {
       if (confirmed) {
-        this.activeEnemyVoteOnSquad.delete(lower);
+        this.clearActiveEnemyVoteTarget(lower, roomId);
       }
     } else {
       const configuredCanonical =
@@ -4627,6 +4781,10 @@ export class MigPyEngine {
       this.kickedTargets.clear();
       this.kickAttemptedByRoom.clear();
       this.targetAbsentSocketsByRoom.clear();
+      this.clearAutoSuicideRetryTimers();
+      this.activeEnemyVoteOnSquad.clear();
+      this.lastAutoSuicideAtByRoomTarget.clear();
+      this.autoSuicidedTargetsByRoom.clear();
     }
     if (
       this.voteTimer.running &&
@@ -5040,7 +5198,20 @@ export class MigPyEngine {
   }
 
   public updateVoteKickConfig(patch: Partial<VoteKickConfig>): VoteKickConfig {
-    if (typeof patch.roomId === 'string') this.voteKickConfig.roomId = patch.roomId.trim();
+    if (typeof patch.roomId === 'string') {
+      const nextRoom = patch.roomId.trim();
+      const prevKey = this.voteKickConfig.roomId.trim()
+        ? this.getSuicideRoomKey(this.voteKickConfig.roomId.trim())
+        : '';
+      const nextKey = nextRoom ? this.getSuicideRoomKey(nextRoom) : '';
+      if (prevKey && nextKey && prevKey !== nextKey) {
+        this.clearAutoSuicideRetryTimers();
+        this.activeEnemyVoteOnSquad.clear();
+        this.lastAutoSuicideAtByRoomTarget.clear();
+        this.autoSuicidedTargetsByRoom.clear();
+      }
+      this.voteKickConfig.roomId = nextRoom;
+    }
     if (typeof patch.timerKickAllMs === 'number' && Number.isFinite(patch.timerKickAllMs)) {
       this.voteKickConfig.timerKickAllMs = Math.max(0, Math.min(600_000, Math.floor(patch.timerKickAllMs)));
     }
@@ -5089,20 +5260,51 @@ export class MigPyEngine {
         new Set(patch.whitelist.map((t) => String(t).trim()).filter(Boolean))
       );
     }
+    if (typeof patch.suicideCount === 'number' && Number.isFinite(patch.suicideCount)) {
+      this.voteKickConfig.suicideCount = Math.max(1, Math.min(10, Math.floor(patch.suicideCount)));
+    }
     if (typeof patch.suicideEnabled === 'boolean') {
       this.voteKickConfig.suicideEnabled = patch.suicideEnabled;
       if (!patch.suicideEnabled) {
+        this.clearAutoSuicideRetryTimers();
         this.activeEnemyVoteOnSquad.clear();
-      } else if (this.voteTimer.running && this.voteTimer.detectedTarget) {
-        this.tryAutoSuicideAssist(
-          this.voteTimer.detectedRoomId || this.voteKickConfig.roomId,
-          this.voteTimer.detectedTarget,
-          Math.max(15_000, this.voteTimer.remainingMs)
-        );
+        this.lastAutoSuicideAtByRoomTarget.clear();
+        this.autoSuicidedTargetsByRoom.clear();
+      } else {
+        const cfgRoom = this.voteKickConfig.roomId.trim();
+        const cfgRoomKey = cfgRoom ? this.getSuicideRoomKey(cfgRoom) : '';
+        if (
+          this.voteTimer.running &&
+          this.voteTimer.detectedTarget &&
+          (!cfgRoom ||
+            !(this.voteTimer.detectedRoomId || '').trim() ||
+            this.roomsLooselyMatch(this.voteTimer.detectedRoomId || '', cfgRoom))
+        ) {
+          this.tryAutoSuicideAssist(
+            this.voteTimer.detectedRoomId || cfgRoom,
+            this.voteTimer.detectedTarget,
+            Math.max(15_000, this.voteTimer.remainingMs)
+          );
+        }
+        const nowMs = Date.now();
+        for (const [lower, info] of this.activeEnemyVoteOnSquad.entries()) {
+          if (nowMs >= info.expiresAtMs) {
+            this.clearActiveEnemyVoteTarget(lower);
+            continue;
+          }
+          const matchesCfgRoom =
+            !cfgRoomKey ||
+            !info.roomKey ||
+            info.roomKey === cfgRoomKey ||
+            Boolean(info.roomId && this.roomsLooselyMatch(info.roomId, cfgRoom));
+          if (!matchesCfgRoom) continue;
+          this.tryAutoSuicideAssist(
+            info.roomId || cfgRoom || info.roomKey,
+            info.username,
+            Math.max(15_000, info.expiresAtMs - nowMs)
+          );
+        }
       }
-    }
-    if (typeof patch.suicideCount === 'number' && Number.isFinite(patch.suicideCount)) {
-      this.voteKickConfig.suicideCount = Math.max(1, Math.min(10, Math.floor(patch.suicideCount)));
     }
     if (this.voteTimer.running) {
       if (
@@ -5366,9 +5568,9 @@ export class MigPyEngine {
     const activeTargetLower = (this.voteTimer.detectedTarget || '').trim().toLowerCase();
     const endedTargetLower = (endedTarget || '').trim().toLowerCase();
     if (endedTargetLower) {
-      this.activeEnemyVoteOnSquad.delete(endedTargetLower);
+      this.clearActiveEnemyVoteTarget(endedTargetLower, roomId);
     } else if (activeTargetLower) {
-      this.activeEnemyVoteOnSquad.delete(activeTargetLower);
+      this.clearActiveEnemyVoteTarget(activeTargetLower, roomId);
     }
     if (activeTargetLower && endedTargetLower && endedTargetLower !== activeTargetLower) {
       return;
@@ -5634,7 +5836,7 @@ export class MigPyEngine {
     const targetLower = (params.target || '').trim().toLowerCase();
     const roomTargetKey = `${effectiveRoomKey}|${targetLower}`;
 
-    if (this.voteKickConfig.suicideEnabled && params.target) {
+    if (params.target && !this.isOwnSquadVoteInitiator(params.eventText)) {
       this.tryAutoSuicideAssist(params.roomId, params.target, params.baseDurationMs, params.acc);
     }
 
@@ -5867,12 +6069,108 @@ export class MigPyEngine {
     }
   }
 
+  private normalizeActorToken(raw: string): string {
+    return raw
+      .replace(/\[\d+\]$/, '')
+      .replace(/^[.,:;!?()"'@\s<>[\]]+|[.,:;!?()"'@\s<>[\]]+$/g, '')
+      .trim()
+      .toLowerCase();
+  }
+
+  private isOwnSquadAccount(raw: string): InternalAccount | undefined {
+    const clean = this.normalizeActorToken(raw);
+    if (!clean) return undefined;
+    for (const acc of this.accounts.values()) {
+      if (
+        acc.username.toLowerCase() === clean ||
+        (Boolean(acc.userId) && acc.userId!.toLowerCase() === clean)
+      ) {
+        return acc;
+      }
+    }
+    return undefined;
+  }
+
+  private isKnownNonSquadUser(candidateRaw: string, roomId?: string): boolean {
+    const clean = this.normalizeActorToken(candidateRaw);
+    if (!clean || this.isOwnSquadAccount(clean)) return false;
+    if (this.voteKickConfig.targets.some((t) => t.trim().toLowerCase() === clean)) return true;
+    if (this.voteKickConfig.whitelist.some((w) => w.trim().toLowerCase() === clean)) return true;
+    for (const room of this.rooms.values()) {
+      if (
+        roomId &&
+        !this.roomsLooselyMatch(room.roomId, roomId) &&
+        !(room.roomName && this.roomsLooselyMatch(room.roomName, roomId))
+      ) {
+        continue;
+      }
+      if (room.users.some((u) => u.username.toLowerCase() === clean)) return true;
+    }
+    return false;
+  }
+
+  private isOwnSquadVoteInitiator(eventText: string): boolean {
+    const matches = eventText.matchAll(
+      /\b(?:started\s+by|initiated\s+by|requested\s+by|called\s+by|dimulai\s+oleh|by|oleh)\s+([@a-z0-9_.-]{2,34}(?:\[\d+\])?)/gi
+    );
+    for (const m of matches) {
+      if (m[1] && this.isOwnSquadAccount(m[1])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private clearAutoSuicideRetryTimers(targetLower?: string): void {
+    if (targetLower) {
+      const clean = targetLower.trim().toLowerCase();
+      const timer = this.autoSuicideRetryTimers.get(clean);
+      if (timer) {
+        clearTimeout(timer);
+        this.autoSuicideRetryTimers.delete(clean);
+      }
+      return;
+    }
+    for (const timer of this.autoSuicideRetryTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.autoSuicideRetryTimers.clear();
+  }
+
+  private clearActiveEnemyVoteTarget(targetLower: string, roomId?: string): void {
+    const clean = targetLower.trim().toLowerCase();
+    if (!clean) return;
+    const existing = this.activeEnemyVoteOnSquad.get(clean);
+    if (!existing) {
+      this.clearAutoSuicideRetryTimers(clean);
+      return;
+    }
+    if (
+      roomId &&
+      roomId.trim() &&
+      !['unknown', 'system'].includes(roomId.trim().toLowerCase()) &&
+      existing.roomKey
+    ) {
+      const incomingKey = this.getSuicideRoomKey(roomId);
+      if (
+        incomingKey &&
+        existing.roomKey !== incomingKey &&
+        (!existing.roomId || !this.roomsLooselyMatch(existing.roomId, roomId))
+      ) {
+        return;
+      }
+    }
+    this.activeEnemyVoteOnSquad.delete(clean);
+    this.clearAutoSuicideRetryTimers(clean);
+  }
+
   private tryDetectAndSuicideSquadTarget(
     roomId: string,
     eventText: string,
-    sourceAcc?: InternalAccount
+    sourceAcc?: InternalAccount,
+    options?: { forceVoteContext?: boolean }
   ): void {
-    if (this.destroyed || !this.voteKickConfig.suicideEnabled) return;
+    if (this.destroyed) return;
     const clean = eventText
       .replace(/\x1b\[[0-9;]*m/g, '')
       .replace(/\0/g, '')
@@ -5886,60 +6184,284 @@ export class MigPyEngine {
     ) {
       return;
     }
+    if (this.isOwnSquadVoteInitiator(clean)) {
+      return;
+    }
 
-    const patterns: RegExp[] = [
-      /(?:vote\s+to\s+kick|voted?\s+(?:to\s+)?kick|voting\s+(?:to\s+)?kick|vote\s*kick|kick\s+vote\s+(?:for|on|against))\s+([@a-z0-9_.-]{2,34}(?:\[\d+\])?)/i,
-      /([@a-z0-9_.-]{2,34}(?:\[\d+\])?)\s+(?:is\s+being\s+voted|has\s+been\s+nominated\s+for\s+(?:a\s+)?kick)/i,
+    const stopWords = new Set([
+      'for',
+      'on',
+      'against',
+      'to',
+      'by',
+      'from',
+      'started',
+      'start',
+      'initiated',
+      'requested',
+      'called',
+      'open',
+      'opened',
+      'running',
+      'progress',
+      'ongoing',
+      'active',
+      'pending',
+      'status',
+      'needed',
+      'more',
+      'votes',
+      'vote',
+      'voted',
+      'voting',
+      'kick',
+      'kicked',
+      'kicking',
+      'votekick',
+      'kickvote',
+      'target',
+      'victim',
+      'user',
+      'username',
+      'userid',
+      'user_id',
+      'target_user',
+      'member',
+      'player',
+      'account',
+      'akun',
+      'room',
+      'channel',
+      'has',
+      'have',
+      'been',
+      'is',
+      'are',
+      'was',
+      'were',
+      'will',
+      'would',
+      'being',
+      'new',
+      'now',
+      'currently',
+      'already',
+      'please',
+      'want',
+      'wants',
+      'trying',
+      'try',
+      'remove',
+      'ban',
+      'off',
+      'out',
+      'in',
+      'at',
+      'of',
+      'the',
+      'a',
+      'an',
+      'with',
+      'seconds',
+      'sec',
+      'secs',
+      'remaining',
+      'left',
+      'time',
+      'timer',
+      'detik',
+      'dtk',
+      'dimulai',
+      'memulai',
+      'diminta',
+      'diajukan',
+      'berjalan',
+      'berlangsung',
+      'dipilih',
+      'dikeluarkan',
+      'terhadap',
+      'ke',
+      'untuk',
+      'dari',
+      'oleh',
+      'pada',
+      'dalam',
+      'yang',
+      'yg',
+      'sedang',
+      'telah',
+      'sudah',
+      'akan',
+      'ingin',
+      'mau',
+      'ini',
+      'itu',
+      'adalah',
+      'di',
+      'aktif',
+    ]);
+
+    const hasVoteKickContext =
+      Boolean(options?.forceVoteContext) ||
+      /(?:vote[\s_-]*kick|kick[\s_-]*vote|votekick|kickvote)/i.test(clean) ||
+      (/(?:vote[sd]?|voting)/i.test(clean) && /kick(?:ed|ing)?/i.test(clean));
+
+    const explicitPatterns: RegExp[] = [
+      /(?:vote\s+to\s+kick|voted?\s+(?:to\s+)?kick|voting\s+(?:to\s+)?kick)\s*(?:[:=]|->)?\s*(?:for|on|against|terhadap|ke|untuk)?\s*([@a-z0-9_.-]{2,34}(?:\[\d+\])?)/i,
+      /([@a-z0-9_.-]{2,34}(?:\[\d+\])?)\s+(?:is\s+being\s+voted|has\s+been\s+nominated\s+for\s+(?:a\s+)?kick|sedang\s+divote|divote\s*kick)/i,
+      ...(hasVoteKickContext
+        ? [/(?:\btarget|\bvictim|\busername|\buser)\s*[:=]\s*([@a-z0-9_.-]{2,34}(?:\[\d+\])?)/i]
+        : []),
     ];
-    for (const pattern of patterns) {
+    for (const pattern of explicitPatterns) {
       const match = clean.match(pattern);
       if (match?.[1]) {
         const candidate = match[1]
           .replace(/\[\d+\]$/, '')
-          .replace(/^[.,:;!?()"'@\s]+|[.,:;!?()"'@\s]+$/g, '');
-        if (candidate) {
-          this.tryAutoSuicideAssist(roomId, candidate, 60_000, sourceAcc);
+          .replace(/^[.,:;!?()"'@\s<>[\]]+|[.,:;!?()"'@\s<>[\]]+$/g, '');
+        const candLower = candidate.toLowerCase();
+        if (candidate && !stopWords.has(candLower)) {
+          const matchedSquad = this.isOwnSquadAccount(candidate);
+          if (matchedSquad) {
+            this.tryAutoSuicideAssist(roomId, matchedSquad.username, 60_000, sourceAcc);
+            return;
+          }
+          // Stop only if this explicit target slot matched a real non-squad user (never fall through to initiator)
+          if (this.isKnownNonSquadUser(candidate, roomId) || /\bhas\s+been\s+started\b/i.test(clean)) {
+            return;
+          }
+        }
+      }
+    }
+
+    const looseKickVotePattern =
+      /(?:vote[\s_-]*kick|kick[\s_-]*vote|votekick|kickvote)\s*(?:[:=]|->)?\s*(?:has\s+been\s+|was\s+|is\s+)*(?:started|initiated|requested|called|open|active|dimulai|aktif|status)?\s*(?:for|on|against|to\s+kick|to\s+remove|terhadap|ke|untuk)?\s*[:=]?\s*([@a-z0-9_.-]{2,34}(?:\[\d+\])?)/i;
+    const looseMatch = clean.match(looseKickVotePattern);
+    if (looseMatch?.[1]) {
+      const candidate = looseMatch[1]
+        .replace(/\[\d+\]$/, '')
+        .replace(/^[.,:;!?()"'@\s<>[\]]+|[.,:;!?()"'@\s<>[\]]+$/g, '');
+      const candLower = candidate.toLowerCase();
+      if (candidate && !stopWords.has(candLower)) {
+        const matchedSquad = this.isOwnSquadAccount(candidate);
+        if (matchedSquad) {
+          this.tryAutoSuicideAssist(roomId, matchedSquad.username, 60_000, sourceAcc);
+          return;
+        }
+        if (this.isKnownNonSquadUser(candidate, roomId)) {
           return;
         }
       }
     }
 
-    // Broad safe fallback when text clearly mentions both "vote" and "kick"
-    if (/\bvote[sd]?\b|\bvoting\b/i.test(clean) && /\bkick\b/i.test(clean)) {
-      const withoutInitiator = clean.replace(/\bby\s+[@a-z0-9_.-]{2,34}(?:\[\d+\])?/gi, ' ');
+    // Broad safe fallback when text clearly mentions a vote-kick context
+    if (hasVoteKickContext) {
+      const withoutInitiator = clean
+        .replace(
+          /\b(?:started\s+by|initiated\s+by|requested\s+by|called\s+by|dimulai\s+oleh|by|oleh)\s+[@a-z0-9_.-]{2,34}(?:\[\d+\])?/gi,
+          ' '
+        )
+        .replace(/\s+/g, ' ');
       const lowerText = withoutInitiator.toLowerCase();
       for (const acc of this.accounts.values()) {
-        const uname = acc.username.trim();
-        if (uname.length < 2) continue;
-        const escaped = uname.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        if (new RegExp(`(^|[^a-z0-9_.-])${escaped}([^a-z0-9_.-]|$)`).test(lowerText)) {
-          this.tryAutoSuicideAssist(roomId, uname, 60_000, sourceAcc);
-          return;
+        const candidates = [acc.username.trim(), acc.userId?.trim() || ''].filter(
+          (v) => v.length >= 2
+        );
+        for (const cand of candidates) {
+          const escaped = cand.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          if (new RegExp(`(^|[^a-z0-9_.-])${escaped}([^a-z0-9_.-]|$)`).test(lowerText)) {
+            this.tryAutoSuicideAssist(roomId, acc.username, 60_000, sourceAcc);
+            return;
+          }
         }
       }
     }
+  }
+
+  private getSuicideRoomKey(roomId: string): string {
+    return this.normalizeRoomKey(roomId).replace(/[\s-]+/g, '-');
+  }
+
+  private getMaxSuicideTargets(): number {
+    return Math.max(1, Math.min(10, Math.floor(this.voteKickConfig.suicideCount ?? 1)));
+  }
+
+  private canSuicideTarget(roomKey: string, targetLower: string, maxOverride?: number): boolean {
+    const clean = targetLower.trim().toLowerCase();
+    if (!clean) return false;
+    const maxTargets =
+      typeof maxOverride === 'number' && Number.isFinite(maxOverride)
+        ? Math.max(1, Math.min(10, Math.floor(maxOverride)))
+        : this.getMaxSuicideTargets();
+    const roomSet = this.autoSuicidedTargetsByRoom.get(roomKey);
+    if (roomSet?.has(clean)) return true;
+    return (roomSet?.size ?? 0) < maxTargets;
+  }
+
+  private recordAutoSuicidedTarget(roomKey: string, targetLower: string): Set<string> {
+    const clean = targetLower.trim().toLowerCase();
+    let roomSet = this.autoSuicidedTargetsByRoom.get(roomKey);
+    if (!roomSet) {
+      roomSet = new Set<string>();
+      this.autoSuicidedTargetsByRoom.set(roomKey, roomSet);
+    }
+    if (clean) roomSet.add(clean);
+    return roomSet;
+  }
+
+  private scheduleAutoSuicideRetry(
+    roomId: string,
+    targetUsername: string,
+    durationMs: number,
+    nextAttempt: number,
+    sourceAcc?: InternalAccount
+  ): void {
+    const squadLower = targetUsername.trim().toLowerCase();
+    if (!squadLower || nextAttempt > 2 || this.destroyed) return;
+    this.clearAutoSuicideRetryTimers(squadLower);
+    const delayMs = nextAttempt === 1 ? 450 : 1100;
+    const timer = setTimeout(() => {
+      this.autoSuicideRetryTimers.delete(squadLower);
+      if (this.destroyed || !this.voteKickConfig.suicideEnabled) return;
+      const active = this.activeEnemyVoteOnSquad.get(squadLower);
+      if (!active || Date.now() >= active.expiresAtMs) {
+        if (active) this.activeEnemyVoteOnSquad.delete(squadLower);
+        return;
+      }
+      const matched = this.isOwnSquadAccount(targetUsername);
+      if (!matched) {
+        this.activeEnemyVoteOnSquad.delete(squadLower);
+        return;
+      }
+      if (matched.phase === 'ready' && !this.findMatchingJoinedRoom(matched, roomId)) {
+        // Target already left the room (likely kicked)
+        this.activeEnemyVoteOnSquad.delete(squadLower);
+        return;
+      }
+      this.tryAutoSuicideAssist(roomId, matched.username, durationMs, sourceAcc, {
+        isRetry: true,
+        retryAttempt: nextAttempt,
+      });
+    }, delayMs);
+    this.autoSuicideRetryTimers.set(squadLower, timer);
   }
 
   private tryAutoSuicideAssist(
     roomIdRaw: string,
     targetRaw: string,
     durationMs: number,
-    sourceAcc?: InternalAccount
+    sourceAcc?: InternalAccount,
+    opts?: { isRetry?: boolean; retryAttempt?: number }
   ): void {
-    if (this.destroyed || !this.voteKickConfig.suicideEnabled) return;
+    if (this.destroyed) return;
     const cleanTarget = targetRaw
       .replace(/\[\d+\]$/, '')
-      .replace(/^[.,:;!?()"'@\s]+|[.,:;!?()"'@\s]+$/g, '')
+      .replace(/^[.,:;!?()"'@\s<>[\]]+|[.,:;!?()"'@\s<>[\]]+$/g, '')
       .trim();
-    const targetLower = cleanTarget.toLowerCase();
     if (!cleanTarget) return;
 
     // Only react when the targeted username belongs to our own squad
-    const matchedSquad = Array.from(this.accounts.values()).find(
-      (a) =>
-        a.username.toLowerCase() === targetLower ||
-        (Boolean(a.userId) && a.userId!.toLowerCase() === targetLower)
-    );
+    const matchedSquad = this.isOwnSquadAccount(cleanTarget);
     if (!matchedSquad) return;
 
     const cleanRoomArg = roomIdRaw.trim();
@@ -5954,21 +6476,42 @@ export class MigPyEngine {
         (sourceAcc ? Array.from(sourceAcc.joinedRooms)[0]?.trim() || '' : '');
     if (!rawRoom) return;
     const roomId = this.resolveRoomIdFromActiveSockets(rawRoom);
-    const roomKey = this.normalizeRoomKey(roomId).replace(/[\s-]+/g, '-');
+    const roomKey = this.getSuicideRoomKey(roomId);
+    const squadLower = matchedSquad.username.toLowerCase();
     const nowMs = Date.now();
+    const isRetry = Boolean(opts?.isRetry);
+    const retryAttempt = opts?.retryAttempt ?? 0;
 
-    // Always track active enemy vote targeting this squad member so KickAll prioritizes it
-    this.activeEnemyVoteOnSquad.set(matchedSquad.username.toLowerCase(), {
-      username: matchedSquad.username,
-      roomKey,
-      expiresAtMs: nowMs + Math.max(15_000, Math.min(180_000, durationMs || 60_000)),
-    });
+    // Always track active enemy vote targeting this squad member so suicide ONLY hits enemy-targeted squad IDs
+    if (!isRetry) {
+      this.activeEnemyVoteOnSquad.set(squadLower, {
+        username: matchedSquad.username,
+        roomId,
+        roomKey,
+        expiresAtMs: nowMs + Math.max(15_000, Math.min(180_000, durationMs || 60_000)),
+      });
+    }
+
+    if (!this.voteKickConfig.suicideEnabled) {
+      return;
+    }
+
+    const maxSuicideTargets = this.getMaxSuicideTargets();
+    if (!this.canSuicideTarget(roomKey, squadLower, maxSuicideTargets)) {
+      if (!this.voteKickRun.running && !isRetry) {
+        const usedCount = this.autoSuicidedTargetsByRoom.get(roomKey)?.size ?? 0;
+        this.voteKickRun.lastResult = `Auto suicide dilewati (${matchedSquad.username}): batas maksimal tercapai (${usedCount}/${maxSuicideTargets} target).`;
+        this.scheduleEmit();
+      }
+      return;
+    }
 
     // Deduplicate across all squad sockets receiving the same broadcast
-    const dedupKey = `${roomKey}|${matchedSquad.username.toLowerCase()}`;
+    const dedupKey = `${roomKey}|${squadLower}`;
     const lastSentAt = this.lastAutoSuicideAtByRoomTarget.get(dedupKey) ?? 0;
-    if (nowMs - lastSentAt < 1200) return;
+    if (!isRetry && nowMs - lastSentAt < 600) return;
 
+    this.triggerRejoinForMissingDesiredSockets(roomId);
     const { inRoom, fallback } = this.splitKickAccountsForRoom(roomId);
     const accounts = [...inRoom, ...fallback];
     if (accounts.length === 0) return;
@@ -5985,7 +6528,6 @@ export class MigPyEngine {
       return resolved;
     };
 
-    const squadLower = matchedSquad.username.toLowerCase();
     for (const acc of accounts) {
       if (acc.phase !== 'ready' || !acc.udpSocket) continue;
       if (acc.username.toLowerCase() === squadLower) continue;
@@ -6013,6 +6555,7 @@ export class MigPyEngine {
 
     if (sent > 0) {
       this.lastAutoSuicideAtByRoomTarget.set(dedupKey, nowMs);
+      const roomSuicided = this.recordAutoSuicidedTarget(roomKey, squadLower);
       this.addLog({
         direction: 'send',
         accountId: 'duel-suicide-auto',
@@ -6025,8 +6568,11 @@ export class MigPyEngine {
           target: matchedSquad.username,
           sent,
           failed,
+          retryAttempt,
           sentAccounts: sentAccIds.size,
           readyAccounts: accounts.length,
+          suicideUsed: roomSuicided.size,
+          suicideMax: maxSuicideTargets,
         },
       });
       if (this.voteKickRun.running) {
@@ -6034,8 +6580,24 @@ export class MigPyEngine {
         this.voteKickRun.succeeded += sent;
         this.voteKickRun.failed += failed;
       } else {
-        this.voteKickRun.lastResult = `Auto suicide: ikut vote ${matchedSquad.username} (${sent} paket).`;
+        this.voteKickRun.lastResult = `Auto suicide: ikut vote ${matchedSquad.username} (${sent} paket, ${roomSuicided.size}/${maxSuicideTargets} target).`;
       }
+      if (retryAttempt < 2) {
+        this.scheduleAutoSuicideRetry(
+          roomId,
+          matchedSquad.username,
+          durationMs,
+          retryAttempt + 1,
+          sourceAcc
+        );
+      }
+      this.scheduleEmit();
+    } else if (!this.voteKickRun.running && accounts.length <= 1) {
+      this.voteKickRun.lastResult =
+        'Auto suicide dilewati: butuh minimal 2 akun ready untuk vote target suicide.';
+      this.scheduleEmit();
+    } else if (!this.voteKickRun.running && failed > 0) {
+      this.voteKickRun.lastResult = `Auto suicide gagal: ${failed} paket gagal dikirim.`;
       this.scheduleEmit();
     }
   }
@@ -6043,31 +6605,24 @@ export class MigPyEngine {
   private resolveSuicideTargetUsernames(roomId: string, desiredCountRaw: number): string[] {
     const desiredCount = Math.max(1, Math.min(10, Math.floor(desiredCountRaw || 1)));
     const nowMs = Date.now();
-    const roomKey = this.normalizeRoomKey(roomId).replace(/[\s-]+/g, '-');
+    const roomKey = this.getSuicideRoomKey(roomId);
+    const used = new Set<string>(this.autoSuicidedTargetsByRoom.get(roomKey) ?? []);
     const seen = new Set<string>();
     const out: string[] = [];
 
-    // Prioritize squad usernames currently targeted by enemy vote-kick
+    // ONLY suicide own squad usernames that are actually being targeted by enemy vote-kick
     for (const [lower, info] of this.activeEnemyVoteOnSquad.entries()) {
       if (nowMs >= info.expiresAtMs) {
         this.activeEnemyVoteOnSquad.delete(lower);
         continue;
       }
+      if (out.length >= desiredCount) break;
       if (info.roomKey && roomKey && info.roomKey !== roomKey) continue;
       if (seen.has(lower)) continue;
+      if (!used.has(lower) && used.size >= desiredCount) continue;
       seen.add(lower);
+      used.add(lower);
       out.push(info.username);
-    }
-
-    const { inRoom, fallback } = this.splitKickAccountsForRoom(roomId);
-    const ordered = [...inRoom, ...fallback];
-    for (const acc of ordered) {
-      if (out.length >= desiredCount) break;
-      const clean = acc.username.trim();
-      const lower = clean.toLowerCase();
-      if (!clean || seen.has(lower)) continue;
-      seen.add(lower);
-      out.push(clean);
     }
     return out;
   }
@@ -6079,6 +6634,7 @@ export class MigPyEngine {
     const rawRoomId = (override?.roomId ?? this.voteKickConfig.roomId).trim();
     if (!rawRoomId) throw new Error('Nama ROOM wajib diisi.');
     const roomId = this.resolveRoomIdFromActiveSockets(rawRoomId);
+    const roomKey = this.getSuicideRoomKey(roomId);
 
     this.triggerRejoinForMissingDesiredSockets(roomId);
     const { inRoom, fallback } = this.splitKickAccountsForRoom(roomId);
@@ -6087,13 +6643,26 @@ export class MigPyEngine {
       throw new Error('Socket Ready: 0. Login dan pastikan koneksi UDP berhasil.');
     }
 
-    const desiredCount =
-      typeof override?.count === 'number' && Number.isFinite(override.count)
-        ? override.count
-        : this.voteKickConfig.suicideCount ?? 1;
+    const desiredCount = Math.max(
+      1,
+      Math.min(
+        10,
+        Math.floor(
+          typeof override?.count === 'number' && Number.isFinite(override.count)
+            ? override.count
+            : this.voteKickConfig.suicideCount ?? 1
+        )
+      )
+    );
     const targets = this.resolveSuicideTargetUsernames(roomId, desiredCount);
     if (targets.length === 0) {
-      throw new Error('Tidak ada akun multi ready untuk Suicide Vote.');
+      const usedCount = this.autoSuicidedTargetsByRoom.get(roomKey)?.size ?? 0;
+      if (usedCount >= desiredCount) {
+        throw new Error(
+          `Target suicide sudah mencapai batas maksimal (${usedCount}/${desiredCount}). Reset Kicked atau matikan/nyalakan ulang Suicide untuk reset.`
+        );
+      }
+      throw new Error('Belum ada target squad sendiri yang sedang di-vote kick oleh lawan.');
     }
 
     let sent = 0;
@@ -6110,6 +6679,8 @@ export class MigPyEngine {
 
     for (const target of targets) {
       const lowerTarget = target.toLowerCase();
+      if (!this.canSuicideTarget(roomKey, lowerTarget, desiredCount)) continue;
+      let targetSent = 0;
       for (const acc of accounts) {
         if (acc.phase !== 'ready' || !acc.udpSocket) continue;
         // Skip an account voting its own username
@@ -6130,17 +6701,25 @@ export class MigPyEngine {
             },
           });
           sent += 1;
+          targetSent += 1;
           sentAccIds.add(acc.id);
         } catch {
           failed += 1;
         }
+      }
+      if (targetSent > 0) {
+        this.recordAutoSuicidedTarget(roomKey, lowerTarget);
       }
     }
 
     if (sent === 0 && accounts.length === 1) {
       throw new Error('Butuh minimal 2 akun ready agar akun lain bisa vote target suicide.');
     }
+    if (sent === 0 && failed > 0) {
+      throw new Error(`Gagal mengirim ${failed} paket Suicide Vote ke socket UDP.`);
+    }
 
+    const usedCount = this.autoSuicidedTargetsByRoom.get(roomKey)?.size ?? targets.length;
     this.addLog({
       direction: 'send',
       accountId: 'duel-suicide',
@@ -6156,11 +6735,13 @@ export class MigPyEngine {
         failed,
         sentAccounts: sentAccIds.size,
         readyAccounts: accounts.length,
+        suicideUsed: usedCount,
+        suicideMax: desiredCount,
       },
     });
 
     if (!this.voteKickRun.running) {
-      this.voteKickRun.lastResult = `Suicide vote terkirim (${sent} paket ke ${targets.length} multi).`;
+      this.voteKickRun.lastResult = `Suicide vote terkirim (${sent} paket ke ${targets.join(', ')}, ${usedCount}/${desiredCount} target).`;
     } else {
       this.voteKickRun.sent += sent;
       this.voteKickRun.succeeded += sent;
@@ -6261,6 +6842,7 @@ export class MigPyEngine {
       let allCompletedByKick = false;
       let abortedNoSockets = false;
       let latestTargets = rawTargets;
+      const suicidedInRun = new Set<string>();
       for (let loop = 1; loop <= loops; loop++) {
         if (isDuelCancelled()) break;
         const liveSelfSet = new Set(Array.from(this.accounts.values()).map((a) => a.username.toLowerCase()));
@@ -6278,7 +6860,22 @@ export class MigPyEngine {
           if (enemies.length === 0) return false;
           return enemies.every((t) => this.isTargetKicked(t));
         };
-        if (activeLoopTargets.length === 0 || areAllEnemiesKicked(activeTargetsSource)) {
+        const hasPendingSuicideTarget = (list: string[], readyTotal: number): boolean => {
+          if (!this.voteKickConfig.suicideEnabled || readyTotal < 2) return false;
+          const kickRoomKey = this.getSuicideRoomKey(roomId);
+          return list.some((t) => {
+            const lower = t.trim().toLowerCase();
+            return (
+              Boolean(lower) &&
+              liveSelfSet.has(lower) &&
+              !suicidedInRun.has(lower) &&
+              this.canSuicideTarget(kickRoomKey, lower)
+            );
+          });
+        };
+        const isLoopDoneByKick = (list: string[], readyTotal: number): boolean =>
+          areAllEnemiesKicked(list) && !hasPendingSuicideTarget(list, readyTotal);
+        if (activeLoopTargets.length === 0) {
           allCompletedByKick = true;
           break;
         }
@@ -6289,6 +6886,10 @@ export class MigPyEngine {
         const loopTotalAccounts = totalInRoom + totalFallback;
         if (loopTotalAccounts === 0) {
           abortedNoSockets = true;
+          break;
+        }
+        if (isLoopDoneByKick(activeTargetsSource, loopTotalAccounts)) {
+          allCompletedByKick = true;
           break;
         }
         this.voteKickRun.currentLoop = loop;
@@ -6322,6 +6923,10 @@ export class MigPyEngine {
             return;
           }
           const isSuicideTarget = liveSelfSet.has(lowerTarget);
+          const kickRoomKey = this.getSuicideRoomKey(roomId);
+          if (isSuicideTarget && !this.canSuicideTarget(kickRoomKey, lowerTarget)) {
+            return;
+          }
           this.sendKickCommand({
             accountId: acc.id,
             accountRef: acc,
@@ -6334,6 +6939,10 @@ export class MigPyEngine {
             preResolvedRoomId: resolveAccRoomCached(acc),
             onSendError: onRunSendError,
           });
+          if (isSuicideTarget) {
+            this.recordAutoSuicidedTarget(kickRoomKey, lowerTarget);
+            suicidedInRun.add(lowerTarget);
+          }
           loopSentAccIds.add(acc.id);
           this.voteKickRun.sent += 1;
           this.voteKickRun.succeeded += 1;
@@ -6408,7 +7017,7 @@ export class MigPyEngine {
               break;
             }
 
-            if (areAllEnemiesKicked(activeTargetsSource)) {
+            if (isLoopDoneByKick(activeTargetsSource, loopTotalAccounts)) {
               allCompletedByKick = true;
               break;
             }
@@ -6419,7 +7028,7 @@ export class MigPyEngine {
               await waitBetweenTargets(
                 () =>
                   isDuelCancelled() ||
-                  areAllEnemiesKicked(activeTargetsSource) ||
+                  isLoopDoneByKick(activeTargetsSource, loopTotalAccounts) ||
                   (loop === loops && !hasPendingTargetFrom(targetIdx + 1))
               );
             }
@@ -6468,7 +7077,7 @@ export class MigPyEngine {
                 await waitBetweenTargets(
                   () =>
                     isDuelCancelled() ||
-                    areAllEnemiesKicked(activeTargetsSource) ||
+                    isLoopDoneByKick(activeTargetsSource, loopTotalAccounts) ||
                     (loop === loops &&
                       !pendingWaveTargets.slice(tIdx + 1).some((t) => !this.isTargetKicked(t)) &&
                       !hasPendingTargetFrom(waveStart + WAVE_TARGET_BATCH))
@@ -6483,7 +7092,7 @@ export class MigPyEngine {
               break;
             }
 
-            if (areAllEnemiesKicked(activeTargetsSource)) {
+            if (isLoopDoneByKick(activeTargetsSource, loopTotalAccounts)) {
               allCompletedByKick = true;
               break;
             }
@@ -6518,7 +7127,7 @@ export class MigPyEngine {
 
             if (sentAnyForTarget) sentTargetSlots += 1;
 
-            if (areAllEnemiesKicked(activeTargetsSource)) {
+            if (isLoopDoneByKick(activeTargetsSource, loopTotalAccounts)) {
               allCompletedByKick = true;
               break;
             }
@@ -6530,7 +7139,7 @@ export class MigPyEngine {
                 await waitBetweenTargets(
                   () =>
                     isDuelCancelled() ||
-                    areAllEnemiesKicked(activeTargetsSource) ||
+                    isLoopDoneByKick(activeTargetsSource, loopTotalAccounts) ||
                     (loop === loops && !hasPendingTargetFrom(tIdx + 1))
                 );
               } else {
@@ -6583,7 +7192,7 @@ export class MigPyEngine {
         if (
           loop < loops &&
           !isDuelCancelled() &&
-          !areAllEnemiesKicked(activeTargetsSource)
+          !isLoopDoneByKick(activeTargetsSource, loopTotalAccounts)
         ) {
           await sleep(1);
         }
@@ -7671,6 +8280,13 @@ export class MigPyEngine {
     const clean = this.normalizeKickNoticeText(text);
     if (!clean) return false;
     if (this.parseVoteKickAnnouncement(clean)) return false;
+    if (
+      /\b(kicked\s+off|vote\s+to\s+kick|vote[\s_-]*kick|kick[\s_-]*vote|votekick|kickvote)\b/i.test(
+        clean
+      )
+    ) {
+      return false;
+    }
     if (
       /KICK_TARGET_NOT_IN_ROOM|TARGET_NOT_IN_ROOM|USER_NOT_IN_ROOM|NOT_IN_ROOM|NOT_IN_CHANNEL/i.test(clean) ||
       /\b(fail|failed|gagal|cannot|unable|denied|permission|forbidden|unauthorized|not\s+allowed|not\s+in\s+room|immune|cooldown|reject|rejected|not\s+kicked|not\s+been\s+kicked|wasn'?t\s+kicked|hasn'?t\s+been\s+kicked|isn'?t\s+kicked|belum\s+terkick|belum\s+dikick|tidak\s+dikick)\b/i.test(
@@ -8800,6 +9416,10 @@ export class MigPyEngine {
     this.kickedTargets.clear();
     this.kickAttemptedByRoom.clear();
     this.targetAbsentSocketsByRoom.clear();
+    this.clearAutoSuicideRetryTimers();
+    this.activeEnemyVoteOnSquad.clear();
+    this.lastAutoSuicideAtByRoomTarget.clear();
+    this.autoSuicidedTargetsByRoom.clear();
     this.resetVoteTimerState(false);
 
     if (opts.clearAllRooms) {

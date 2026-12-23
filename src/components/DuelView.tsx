@@ -16,6 +16,7 @@ import {
   Square,
   Trash2,
   Users,
+  UserX,
   Waves,
   Zap,
 } from 'lucide-react';
@@ -162,6 +163,21 @@ function normalizeDuelConfigPatch(raw: Record<string, unknown>): Partial<VoteKic
   }
   if (Array.isArray(raw.whitelist)) {
     out.whitelist = raw.whitelist.map((x) => String(x).trim()).filter(Boolean);
+  }
+  if (typeof raw.suicideEnabled === 'boolean') {
+    out.suicideEnabled = raw.suicideEnabled;
+  } else if (typeof raw.suicideEnabled === 'string') {
+    const lower = raw.suicideEnabled.trim().toLowerCase();
+    if (lower === 'true' || lower === '1') out.suicideEnabled = true;
+    else if (lower === 'false' || lower === '0') out.suicideEnabled = false;
+  }
+  if (typeof raw.suicideCount === 'number' && Number.isFinite(raw.suicideCount)) {
+    out.suicideCount = Math.max(1, Math.min(10, Math.floor(raw.suicideCount)));
+  } else if (typeof raw.suicideCount === 'string') {
+    const parsed = Number(raw.suicideCount.trim());
+    if (Number.isFinite(parsed)) {
+      out.suicideCount = Math.max(1, Math.min(10, Math.floor(parsed)));
+    }
   }
   return out;
 }
@@ -461,6 +477,12 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
           (t) => t.trim().length > 0 && !incomingKickedSet.has(t.trim().toLowerCase())
         ),
         whitelist: pending.whitelist ? prev.whitelist : voteKickConfig.whitelist,
+        suicideEnabled: pending.suicideEnabled
+          ? prev.suicideEnabled
+          : Boolean(voteKickConfig.suicideEnabled),
+        suicideCount: pending.suicideCount
+          ? prev.suicideCount
+          : Math.max(1, Math.min(10, Math.floor(voteKickConfig.suicideCount ?? 1))),
         // Keep locally edited or in-flight numeric fields until server acknowledges
         timerKickAllMs:
           pending.timerKickAllMs ||
@@ -488,6 +510,8 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         prev.loopCount === next.loopCount &&
         prev.targetOrder === next.targetOrder &&
         prev.kickMethod === next.kickMethod &&
+        Boolean(prev.suicideEnabled) === Boolean(next.suicideEnabled) &&
+        (prev.suicideCount ?? 1) === (next.suicideCount ?? 1) &&
         prev.targets.length === next.targets.length &&
         prev.targets.every((t, i) => t === next.targets[i]) &&
         prev.whitelist.length === next.whitelist.length &&
@@ -593,6 +617,8 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     () => new Set(accounts.map((a) => a.username.toLowerCase())),
     [accounts]
   );
+  const suicideEnabled = Boolean(localCfg.suicideEnabled);
+  const suicideCount = Math.max(1, Math.min(10, Math.floor(localCfg.suicideCount ?? 1)));
   const kickedSet = useMemo(
     () => new Set(kickedTargets.map((t) => t.toLowerCase())),
     [kickedTargets]
@@ -767,6 +793,39 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       ? localCfg.targets.filter((t) => t.toLowerCase() !== lower)
       : [...localCfg.targets, clean].slice(0, MAX_TARGETS);
     pushConfigPatch({ targets: nextTargets });
+  };
+
+  const handleChangeSuicideCount = (nextVal: number) => {
+    const clamped = Math.max(1, Math.min(10, Math.floor(nextVal)));
+    pushConfigPatch({ suicideCount: clamped });
+  };
+
+  const handleToggleSuicideEnabled = () => {
+    pushConfigPatch({ suicideEnabled: !suicideEnabled });
+  };
+
+  const handleSuicideVote = async () => {
+    const roomId = roomInput.trim() || localCfg.roomId.trim();
+    if (!roomId) {
+      onNotify('error', 'Masukkan nama ROOM terlebih dahulu.');
+      return;
+    }
+    setBusy('suicide');
+    try {
+      const res = await apiRequest<{ sent: number; targets: string[] }>(
+        '/api/votekick/suicide',
+        'POST',
+        { roomId, count: suicideCount }
+      );
+      onNotify(
+        'success',
+        `Suicide vote terkirim (${res.sent} paket ke ${res.targets.length} multi).`
+      );
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    } finally {
+      setBusy(null);
+    }
   };
 
   const handleClearKicked = async () => {
@@ -1452,6 +1511,77 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                   </button>
                 );
               })}
+            </div>
+          </div>
+
+          {/* SUICIDE: Vote Multi Sendiri */}
+          <div className={`space-y-2 border-t pt-3 ${theme.cardBorder}`}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <UserX className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+                  SUICIDE
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleToggleSuicideEnabled}
+                  className={`inline-flex h-8 items-center justify-center rounded-md border px-2.5 text-[10px] font-bold uppercase tracking-wider transition-colors ${
+                    suicideEnabled
+                      ? 'border-amber-500/50 bg-amber-500/15 text-amber-400'
+                      : `${theme.darkBtn} ${theme.textMuted}`
+                  }`}
+                >
+                  {suicideEnabled ? 'AKTIF' : 'OFF'}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy === 'suicide' || readyCount === 0}
+                  onClick={() => void handleSuicideVote()}
+                  className="inline-flex h-8 items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-400 transition-colors hover:bg-amber-500/25 disabled:opacity-45"
+                >
+                  <Zap className="h-3 w-3" />
+                  <span>{busy === 'suicide' ? 'KIRIM...' : 'VOTE'}</span>
+                </button>
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+                JUMLAH ID MULTI
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="Kurangi jumlah multi suicide"
+                  disabled={suicideCount <= 1}
+                  onClick={() => handleChangeSuicideCount(suicideCount - 1)}
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-md text-sm font-bold disabled:opacity-40 ${theme.darkBtn}`}
+                >
+                  −
+                </button>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  aria-label="Jumlah ID multi suicide"
+                  value={suicideCount}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D+/g, '');
+                    if (!digits) return;
+                    handleChangeSuicideCount(Number(digits));
+                  }}
+                  className={`h-8 w-12 rounded-md border text-center font-mono text-sm font-bold tabular-nums outline-none focus:border-amber-400 ${theme.inputBg} ${theme.inputBorder}`}
+                />
+                <button
+                  type="button"
+                  aria-label="Tambah jumlah multi suicide"
+                  disabled={suicideCount >= 10}
+                  onClick={() => handleChangeSuicideCount(suicideCount + 1)}
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-md text-sm font-bold disabled:opacity-40 ${theme.darkBtn}`}
+                >
+                  +
+                </button>
+              </div>
             </div>
           </div>
 

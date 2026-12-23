@@ -120,6 +120,8 @@ export interface VoteKickConfig {
   kickMethod: KickMethod;
   targets: string[];
   whitelist: string[];
+  suicideEnabled?: boolean;
+  suicideCount?: number;
 }
 
 export interface VoteKickRunState {

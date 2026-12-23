@@ -576,6 +576,18 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, snapshot: engine.getSnapshot() });
   });
 
+  app.post('/api/votekick/suicide', async (req: AuthenticatedRequest, res) => {
+    try {
+      const engine = getReqEngine(req);
+      const result = await engine.runSuicideVote(
+        (req.body ?? {}) as { roomId?: string; count?: number }
+      );
+      res.json({ ok: true, ...result, snapshot: engine.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: (err as Error).message });
+    }
+  });
+
   app.post('/api/votekick/timer/reset', (req: AuthenticatedRequest, res) => {
     const engine = getReqEngine(req);
     const voteTimer = engine.resetServerVoteTimer();

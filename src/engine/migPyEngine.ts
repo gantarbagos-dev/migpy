@@ -2176,14 +2176,23 @@ export class MigPyEngine {
           if (this.guardAccount && (hasEnteredMatch || isNonChatEnterFrame)) {
             this.handleGuardUserEnteredNotice(acc, roomId, eventNoticeText, sender);
           }
-          const parsedVote =
-            this.parseVoteKickAnnouncement(eventNoticeText, roomId) ||
-            (roomEvSystemText !== eventNoticeText
+          const parsedFromNotice = this.parseVoteKickAnnouncement(eventNoticeText, roomId);
+          const parsedFromSystem =
+            !parsedFromNotice && roomEvSystemText !== eventNoticeText
               ? this.parseVoteKickAnnouncement(roomEvSystemText, roomId)
-              : null) ||
-            (roomEvFallbackText !== eventNoticeText
+              : null;
+          const parsedFromFallback =
+            !parsedFromNotice && !parsedFromSystem && roomEvFallbackText !== eventNoticeText
               ? this.parseVoteKickAnnouncement(roomEvFallbackText, roomId)
-              : null);
+              : null;
+          const parsedVote = parsedFromNotice || parsedFromSystem || parsedFromFallback;
+          const parsedVoteText = parsedFromNotice
+            ? eventNoticeText
+            : parsedFromSystem
+              ? roomEvSystemText
+              : parsedFromFallback
+                ? roomEvFallbackText
+                : eventNoticeText;
           if (parsedVote) {
             const packetTsMs = this.extractPacketTimestampMs(env, jsonEv, [sub, wireSub]);
             this.handleDetectedServerVoteKick({
@@ -2193,8 +2202,7 @@ export class MigPyEngine {
               baseDurationMs: parsedVote.durationMs,
               packetTsMs,
               detectedPerfMs,
-              eventText:
-                roomEvFallbackText !== eventNoticeText ? roomEvFallbackText : eventNoticeText,
+              eventText: parsedVoteText,
             });
           } else {
             const normalizedSender = sender
@@ -2203,18 +2211,27 @@ export class MigPyEngine {
               .toLowerCase();
             const isSystemRoomSender =
               !normalizedSender ||
-              /^(room|system|server|notice|moderator|admin|migpy|bot|vote|votekick|alert|info)$/.test(
+              /\b(room|system|server|notice|mod|moderator|admin|migpy|bot|vote|votekick|kickvote|alert|info|announce)\b/i.test(
                 normalizedSender
               ) ||
               (Boolean(roomId) &&
                 roomId.trim().toLowerCase() !== 'unknown' &&
                 this.roomsLooselyMatch(normalizedSender, roomId));
-            if (isSystemRoomSender && !this.isOwnSquadAccount(sender)) {
-              const detectText =
-                roomEvSystemText && roomEvSystemText !== eventNoticeText
-                  ? roomEvSystemText
-                  : eventNoticeText;
-              this.tryDetectAndSuicideSquadTarget(roomId, detectText, acc);
+            const detectText =
+              roomEvSystemText && roomEvSystemText !== eventNoticeText
+                ? roomEvSystemText
+                : eventNoticeText;
+            const looksLikeServerVoteAnnouncement =
+              /\ba\s+vote\s+to\s+kick\b|\bvote\s+to\s+kick\s+\S+\s+(?:has\s+(?:been\s+)?started|started|initiated|opened|called|votes?\s+needed)/i.test(
+                detectText
+              );
+            if (
+              !this.isOwnSquadAccount(sender) &&
+              (isSystemRoomSender || looksLikeServerVoteAnnouncement)
+            ) {
+              this.tryDetectAndSuicideSquadTarget(roomId, detectText, acc, {
+                forceVoteContext: looksLikeServerVoteAnnouncement,
+              });
             }
           }
         }
@@ -5580,18 +5597,18 @@ export class MigPyEngine {
       } else {
         const cfgRoom = this.voteKickConfig.roomId.trim();
         const cfgRoomKey = cfgRoom ? this.getSuicideRoomKey(cfgRoom) : '';
+        const detectedTimerTarget = (this.voteTimer.detectedTarget || '').trim();
+        const detectedTimerRoom = (this.voteTimer.detectedRoomId || '').trim();
         if (
           this.voteTimer.running &&
-          this.voteTimer.detectedTarget &&
+          detectedTimerTarget &&
+          this.isOwnSquadAccount(detectedTimerTarget) &&
           !this.isOwnSquadVoteInitiator(this.voteTimer.lastEventText || '') &&
-          this.activeEnemyVoteOnSquad.has(this.voteTimer.detectedTarget.trim().toLowerCase()) &&
-          (!cfgRoom ||
-            !(this.voteTimer.detectedRoomId || '').trim() ||
-            this.roomsLooselyMatch(this.voteTimer.detectedRoomId || '', cfgRoom))
+          (!cfgRoom || !detectedTimerRoom || this.roomsLooselyMatch(detectedTimerRoom, cfgRoom))
         ) {
           this.tryAutoSuicideAssist(
-            this.voteTimer.detectedRoomId || cfgRoom,
-            this.voteTimer.detectedTarget,
+            detectedTimerRoom || cfgRoom,
+            detectedTimerTarget,
             Math.max(15_000, this.voteTimer.remainingMs)
           );
         }
@@ -6090,7 +6107,7 @@ export class MigPyEngine {
   private isVoteEndedText(text: string): boolean {
     const clean = text.trim();
     if (!clean) return false;
-    return /\b(has been kicked|was kicked|kicked from|telah dikick|telah dikeluarkan|terkick|vote\s+(?:has\s+)?passed|vote\s+(?:has\s+)?failed|vote\s+(?:has\s+)?expired|vote\s+(?:has\s+)?cancelled|vote\s+(?:has\s+)?canceled|vote\s+(?:has\s+)?ended|no longer in room|not enough votes|vote\s+gagal|vote\s+batal)\b/i.test(
+    return /\b(has been kicked|was kicked|kicked from|telah dikick|telah dikeluarkan|terkick|vote\s+(?:has\s+)?passed|vote\s+(?:has\s+)?failed|vote\s+(?:has\s+)?expired|vote\s+(?:has\s+)?cancelled|vote\s+(?:has\s+)?canceled|vote\s+(?:has\s+)?ended|no longer in room|vote\s+gagal|vote\s+batal)\b|(?<!\bif\s)\bnot enough votes\b/i.test(
       clean
     );
   }
@@ -6132,37 +6149,59 @@ export class MigPyEngine {
       return null;
     }
 
-    // MigPy server vote announcement format (including first-packet variants without "votes needed",
-    // filler nouns like "user/member", or "vote kick started for/on/against <target>" orderings):
+    // MigPy server vote announcement format (including "A vote to kick <user>..." variants
+    // with or without "been", "votes needed", filler nouns, or alt orderings):
     const matchFull = clean.match(
-      /(?:\ba\s+)?\bvote\s+to\s+kick\s+(?:(?:the\s+)?(?:user|member|player|account|akun)\s+)?["'`*]*([@a-z0-9_.-]{2,34}(?:\[\d+\])?)["'`*]*(?:\s*\(\d+\))?\s+has\s+been\s+started(?:\s+by\s+["'`*]*[@a-z0-9_.-]{2,34}(?:\[\d+\])?["'`*]*)?\b.*?\b\d+\s+(?:more\s+)?votes?\s+needed\b.*?\b(\d{1,6})\s*(ms|s|sec|secs|second|seconds|detik|dtk)\s+(?:remaining|left)\b/i
+      /(?:\ba\s+)?\bvote\s+to\s+kick\s+(?:(?:the\s+)?(?:user|member|player|account|akun)\s+)?["'`*]*([@a-z0-9_.-]{2,34}(?:\[\d+\])?)["'`*]*(?:\s*\(\d+\))?\s+(?:has\s+been\s+|has\s+|was\s+)?(?:started|initiated|opened|called)(?:\s+by\s+["'`*]*[@a-z0-9_.-]{2,34}(?:\[\d+\])?["'`*]*)?\b.*?\b\d+\s+(?:more\s+)?votes?\s+needed\b.*?\b(\d{1,6})\s*(ms|s|sec|secs|second|seconds|detik|dtk)\s+(?:remaining|left)\b/i
     );
     const matchCompact =
       !matchFull
         ? clean.match(
-            /(?:\ba\s+)?\bvote\s+to\s+kick\s+(?:(?:the\s+)?(?:user|member|player|account|akun)\s+)?["'`*]*([@a-z0-9_.-]{2,34}(?:\[\d+\])?)["'`*]*(?:\s*\(\d+\))?\s+has\s+been\s+started(?:\s+by\s+["'`*]*[@a-z0-9_.-]{2,34}(?:\[\d+\])?["'`*]*)?(?:.*?\b(\d{1,6})\s*(ms|s|sec|secs|second|seconds|detik|dtk)\s+(?:remaining|left)\b)?/i
+            /(?:\ba\s+)?\bvote\s+to\s+kick\s+(?:(?:the\s+)?(?:user|member|player|account|akun)\s+)?["'`*]*([@a-z0-9_.-]{2,34}(?:\[\d+\])?)["'`*]*(?:\s*\(\d+\))?\s+(?:(?:has\s+been\s+|has\s+|was\s+)?(?:started|initiated|opened|called)|is\s+(?:in\s+progress|active|open|pending)|[-:.,(]?\s*\d+\s+(?:more\s+)?votes?\s+needed)(?:\s+by\s+["'`*]*[@a-z0-9_.-]{2,34}(?:\[\d+\])?["'`*]*)?(?:.*?\b(\d{1,6})\s*(ms|s|sec|secs|second|seconds|detik|dtk)\s+(?:remaining|left)\b)?/i
           )
         : null;
     const matchAltOrder =
       !matchFull && !matchCompact
         ? clean.match(
-            /(?:\b(?:vote[\s_-]*kick|kick[\s_-]*vote|vote\s+to\s+kick)\b.*?\b(?:has\s+been\s+|was\s+|is\s+)*(?:started|initiated|opened|called|dimulai)(?:\s+by\s+["'`*]*[@a-z0-9_.-]{2,34}(?:\[\d+\])?["'`*]*)?\s+(?:for|on|against|to\s+kick|terhadap|ke|untuk)\s+(?:(?:the\s+)?(?:user|member|player|account|akun)\s+)?["'`*]*([@a-z0-9_.-]{2,34}(?:\[\d+\])?)["'`*]*(?:.*?\b(\d{1,6})\s*(ms|s|sec|secs|second|seconds|detik|dtk)\s+(?:remaining|left)\b)?)/i
+            /(?:\b(?:vote[\s_-]*kick|kick[\s_-]*vote|vote\s+to\s+kick)\b.*?\b(?:has\s+been\s+|has\s+|was\s+|is\s+)*(?:started|initiated|opened|called|dimulai)(?:\s+by\s+["'`*]*[@a-z0-9_.-]{2,34}(?:\[\d+\])?["'`*]*)?\s+(?:for|on|against|to\s+kick|terhadap|ke|untuk)\s+(?:(?:the\s+)?(?:user|member|player|account|akun)\s+)?["'`*]*([@a-z0-9_.-]{2,34}(?:\[\d+\])?)["'`*]*(?:.*?\b(\d{1,6})\s*(ms|s|sec|secs|second|seconds|detik|dtk)\s+(?:remaining|left)\b)?)/i
+          )
+        : null;
+    const matchColonVote =
+      !matchFull && !matchCompact && !matchAltOrder
+        ? clean.match(
+            /\ba\s+vote\s+to\s+kick\s*(?:[:=]|->)\s*(?:(?:the\s+)?(?:user|member|player|account|akun)\s+)?["'`*]*([@a-z0-9_.-]{2,34}(?:\[\d+\])?)["'`*]*(?:.*?\b(\d{1,6})\s*(ms|s|sec|secs|second|seconds|detik|dtk)\s+(?:remaining|left)\b)?/i
+          )
+        : null;
+    const matchDirectVote =
+      !matchFull && !matchCompact && !matchAltOrder && !matchColonVote
+        ? clean.match(
+            /^(?:\[[^\]]+\]\s*)*a\s+vote\s+to\s+kick\s+(?:(?:the\s+)?(?:user|member|player|account|akun)\s+)?["'`*]*([@a-z0-9_.-]{2,34}(?:\[\d+\])?)["'`*]*(?:\s*\(\d+\))?(?:\s+(?:by|oleh)\s+["'`*]*[@a-z0-9_.-]{2,34}(?:\[\d+\])?["'`*]*)?(?:[.,!]|$|\s+\(?(\d{1,6})\s*(ms|s|sec|secs|second|seconds|detik|dtk)\s+(?:remaining|left)\b)/i
           )
         : null;
     const matchPassive =
-      !matchFull && !matchCompact && !matchAltOrder
+      !matchFull && !matchCompact && !matchAltOrder && !matchColonVote && !matchDirectVote
         ? clean.match(
             /["'`*]*([@a-z0-9_.-]{2,34}(?:\[\d+\])?)["'`*]*\s+(?:is\s+being\s+vote[\s_-]*kicked|is\s+up\s+for\s+(?:a\s+)?(?:vote[\s_-]*kick|kick[\s_-]*vote)|is\s+facing\s+(?:a\s+)?(?:vote[\s_-]*kick|kick[\s_-]*vote))(?:.*?\b(\d{1,6})\s*(ms|s|sec|secs|second|seconds|detik|dtk)\s+(?:remaining|left)\b)?/i
           )
         : null;
-    const match = matchFull || matchCompact || matchAltOrder || matchPassive;
+    const match =
+      matchFull ||
+      matchCompact ||
+      matchAltOrder ||
+      matchColonVote ||
+      matchDirectVote ||
+      matchPassive;
     if (!match) return null;
 
     const rawTarget = match[1]
       .replace(/\[\d+\]$/, '')
       .replace(/^[.,:;!?()"'*`@\s<>[\]]+|[.,:;!?()"'*`@\s<>[\]]+$/g, '')
       .trim();
-    if (/^(?:started|initiated|opened|called|user|member|player|account|akun|by|for|on|against)$/i.test(rawTarget)) {
+    if (
+      /^(?:a|an|the|to|in|is|was|has|been|vote|votes|kick|kicked|needed|more|remaining|left|room|channel|started|initiated|opened|called|active|pending|progress|dimulai|aktif|user|member|player|account|akun|by|oleh|for|on|against|untuk|terhadap|ke)$/i.test(
+        rawTarget
+      )
+    ) {
       return null;
     }
     const durationVal = match[2] ? Number(match[2]) : NaN;
@@ -6220,8 +6259,25 @@ export class MigPyEngine {
     const prevTargetLower = (this.voteTimer.detectedTarget || '').trim().toLowerCase();
     const isDifferentTarget =
       Boolean(targetLower) && Boolean(prevTargetLower) && targetLower !== prevTargetLower;
+    const liveRemainingMs =
+      this.voteTimer.running && this.voteTimerDeadlinePerfMs !== null
+        ? Math.max(0, Math.round(this.voteTimerDeadlinePerfMs - getPerfNow()))
+        : this.voteTimer.remainingMs;
+    const isExplicitStartAnnouncement =
+      /\b(?:has\s+(?:been\s+)?started|has\s+been\s+(?:initiated|opened|called)|was\s+started|dimulai)\b/i.test(
+        params.eventText
+      );
+    const isRestartedSameTargetVote =
+      isExplicitStartAnnouncement &&
+      !isDifferentTarget &&
+      params.baseDurationMs > liveRemainingMs + 5_000 &&
+      nowMs - this.lastVoteStartedAtMs >= 5_000;
     const isStrictlyLongerVote = params.baseDurationMs > this.voteTimer.initialMs + 5_000;
-    const isFreshVoteRound = !this.voteTimer.running || isDifferentTarget || isStrictlyLongerVote;
+    const isFreshVoteRound =
+      !this.voteTimer.running ||
+      isDifferentTarget ||
+      isStrictlyLongerVote ||
+      isRestartedSameTargetVote;
 
     if (params.target && !this.isOwnSquadVoteInitiator(params.eventText)) {
       this.tryAutoSuicideAssist(params.roomId, params.target, params.baseDurationMs, params.acc, {
@@ -6230,7 +6286,7 @@ export class MigPyEngine {
     }
 
     if (this.voteTimer.running) {
-      if (!isDifferentTarget && !isStrictlyLongerVote) {
+      if (!isDifferentTarget && !isStrictlyLongerVote && !isRestartedSameTargetVote) {
         return;
       }
     } else if (
@@ -6706,7 +6762,7 @@ export class MigPyEngine {
       .trim();
 
     const explicitPatterns: RegExp[] = [
-      /(?:vote\s+to\s+kick|voted?\s+(?:to\s+)?kick|voting\s+(?:to\s+)?kick)\s*(?:[:=]|->)?\s*(?:for|on|against|terhadap|ke|untuk)?\s*(?:(?:the\s+)?(?:user|member|player|account|akun)\s+)?([@a-z0-9_.-]{2,34}(?:\[\d+\])?)/i,
+      /(?:\ba\s+)?(?:vote\s+to\s+kick|voted?\s+(?:to\s+)?kick|voting\s+(?:to\s+)?kick)\s*(?:[:=]|->)?\s*(?:for|on|against|terhadap|ke|untuk)?\s*(?:(?:the\s+)?(?:user|member|player|account|akun)\s+)?([@a-z0-9_.-]{2,34}(?:\[\d+\])?)/i,
       /(?:vote\s+(?:started|initiated|opened|active|called)\s+(?:for|on|against|to\s+kick|to\s+remove|terhadap|ke|untuk))\s*[:=]?\s*(?:(?:the\s+)?(?:user|member|player|account|akun)\s+)?([@a-z0-9_.-]{2,34}(?:\[\d+\])?)/i,
       /([@a-z0-9_.-]{2,34}(?:\[\d+\])?)\s+(?:is\s+being\s+voted|is\s+being\s+vote[\s_-]*kicked|has\s+been\s+nominated\s+for\s+(?:a\s+)?kick|is\s+up\s+for\s+(?:a\s+)?vote[\s_-]*kick|is\s+facing\s+(?:a\s+)?(?:vote[\s_-]*kick|kick[\s_-]*vote)|sedang\s+divote|divote\s*kick)/i,
       ...(hasVoteKickContext

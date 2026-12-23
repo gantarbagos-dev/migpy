@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import type {
   KickMethod,
+  KickSyncMetrics,
   MigPyAccountState,
   RoomDetails,
   TargetOrder,
@@ -50,6 +51,7 @@ interface DuelViewProps {
   voteKickConfig: VoteKickConfig;
   voteKickRun: VoteKickRunState;
   voteTimer: VoteTimerState;
+  kickSync?: KickSyncMetrics;
   serverTimeMs: number;
   kickedTargets: string[];
   roomInput: string;
@@ -394,7 +396,20 @@ const ServerCountdownRow: React.FC<ServerCountdownRowProps> = memo(
               {lockedAtZero
                 ? 'Selesai di 0 · Tekan Reset'
                 : voteTimer.source === 'server_vote'
-                  ? `Server Vote${voteTimer.detectedTarget ? ` (${voteTimer.detectedTarget})` : ''} · Jeda -${voteTimer.detectedLagMs}ms`
+                  ? (() => {
+                      const parts = [
+                        `Server Vote${voteTimer.detectedTarget ? ` (${voteTimer.detectedTarget})` : ''}`,
+                        `Jeda -${voteTimer.detectedLagMs}ms`,
+                      ];
+                      if (voteTimer.oneWayLeadMs && voteTimer.oneWayLeadMs > 0) {
+                        parts.push(`Lead ${voteTimer.oneWayLeadMs}ms`);
+                      }
+                      if (voteTimer.clockSkewMs && voteTimer.clockSkewMs !== 0) {
+                        const sign = voteTimer.clockSkewMs > 0 ? '+' : '';
+                        parts.push(`Skew ${sign}${voteTimer.clockSkewMs}ms`);
+                      }
+                      return parts.join(' · ');
+                    })()
                   : 'Timer Server'}
             </span>
           </div>
@@ -410,6 +425,8 @@ const ServerCountdownRow: React.FC<ServerCountdownRowProps> = memo(
     prev.voteTimer.triggeredKickAll === next.voteTimer.triggeredKickAll &&
     prev.voteTimer.source === next.voteTimer.source &&
     prev.voteTimer.detectedLagMs === next.voteTimer.detectedLagMs &&
+    prev.voteTimer.oneWayLeadMs === next.voteTimer.oneWayLeadMs &&
+    prev.voteTimer.clockSkewMs === next.voteTimer.clockSkewMs &&
     prev.voteTimer.detectedTarget === next.voteTimer.detectedTarget &&
     (prev.voteTimer.serverDeadlineMs === next.voteTimer.serverDeadlineMs ||
       (next.voteTimer.running &&
@@ -426,6 +443,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
   voteKickConfig,
   voteKickRun,
   voteTimer,
+  kickSync,
   serverTimeMs,
   kickedTargets,
   roomInput,
@@ -1348,6 +1366,40 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
               {' · '}
               Gagal <span className="font-bold text-amber-400">{voteKickRun.failed}</span>
             </div>
+          </div>
+          <div className={`mt-2 flex flex-wrap items-center gap-x-3 gap-y-0.5 border-t pt-2 font-mono text-[10px] tabular-nums ${theme.cardBorder}`}>
+            <span>
+              RTT{' '}
+              <span
+                className={
+                  kickSync && kickSync.rttMs !== null && kickSync.rttMs > 0
+                    ? 'font-bold text-sky-400'
+                    : theme.textMuted
+                }
+              >
+                {kickSync && kickSync.rttMs !== null && kickSync.rttMs > 0
+                  ? `${kickSync.rttMs}ms${
+                      kickSync.jitterMs !== null && kickSync.jitterMs > 0
+                        ? ` (±${kickSync.jitterMs})`
+                        : ''
+                    }`
+                  : '—'}
+              </span>
+            </span>
+            <span>
+              Skew{' '}
+              <span className={kickSync && kickSync.skewSamples > 0 ? 'font-bold text-violet-400' : theme.textMuted}>
+                {kickSync && kickSync.skewSamples > 0
+                  ? `${kickSync.skewMs > 0 ? '+' : ''}${kickSync.skewMs}ms`
+                  : '—'}
+              </span>
+            </span>
+            <span>
+              1-Way{' '}
+              <span className={kickSync && kickSync.oneWayMs > 0 ? 'font-bold text-emerald-400' : theme.textMuted}>
+                {kickSync && kickSync.oneWayMs > 0 ? `${kickSync.oneWayMs}ms` : '—'}
+              </span>
+            </span>
           </div>
           {voteKickRun.lastResult && (
             <p

@@ -50,6 +50,10 @@ export interface MigPyAccountState {
   lastPongAt: string | null;
   lastIncomingAtMs: number | null;
   latencyMs: number | null;
+  rttMinMs?: number | null;
+  rttAvgMs?: number | null;
+  jitterMs?: number | null;
+  clockSkewMs?: number | null;
   reconnectAttempt: number;
   authRetryCount: number;
   autoReconnect: boolean;
@@ -186,6 +190,8 @@ export interface VoteTimerState {
   initialMs: number;
   remainingMs: number;
   detectedLagMs: number;
+  oneWayLeadMs?: number;
+  clockSkewMs?: number;
   serverDeadlineMs: number | null;
   updatedAtServerMs: number;
   source: 'manual' | 'server_vote' | 'reset';
@@ -193,6 +199,17 @@ export interface VoteTimerState {
   detectedRoomId: string | null;
   detectedTarget: string | null;
   lastEventText: string | null;
+}
+
+export interface KickSyncMetrics {
+  rttMs: number | null;
+  minRttMs: number | null;
+  jitterMs: number | null;
+  oneWayMs: number;
+  skewMs: number;
+  skewSamples: number;
+  source: 'pong' | 'packet' | 'none';
+  updatedAtMs: number | null;
 }
 
 export interface GuardBanRunState {
@@ -235,6 +252,7 @@ export interface MigPyEngineSnapshot {
   voteKickConfig: VoteKickConfig;
   voteKickRun: VoteKickRunState;
   voteTimer: VoteTimerState;
+  kickSync?: KickSyncMetrics;
   kickedTargets: string[];
   bank: BankAccountState;
   flatRun: FlatRunState;

@@ -294,6 +294,7 @@ export default function App() {
                 voteKickConfig={snapshot.voteKickConfig}
                 voteKickRun={snapshot.voteKickRun}
                 voteTimer={snapshot.voteTimer}
+                kickSync={snapshot.kickSync}
                 serverTimeMs={snapshot.serverTimeMs}
                 kickedTargets={snapshot.kickedTargets}
                 roomInput={roomInput}

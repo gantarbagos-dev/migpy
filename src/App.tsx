@@ -1,6 +1,5 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   Flame,
   Lock,
   Settings,
@@ -437,9 +436,12 @@ export default function App() {
             className={`w-full max-w-sm rounded-xl border p-5 text-center space-y-4 ${theme.cardBg} ${theme.cardBorder}`}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-amber-500/35 bg-amber-500/10 text-amber-400">
-              <AlertTriangle className="h-5 w-5" />
-            </div>
+            <img
+              src="/assets/migsockpy-logo.png"
+              alt="MIGSOCKPY Logo"
+              referrerPolicy="no-referrer"
+              className="mx-auto h-24 w-24 rounded-2xl border border-sky-500/35 bg-[#010A1B] object-cover shadow-lg shadow-sky-500/15"
+            />
             <div className="space-y-1.5">
               <h2
                 id="cache-warning-title"

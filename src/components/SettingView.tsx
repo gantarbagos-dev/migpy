@@ -464,9 +464,15 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
     <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-start">
       {/* Left Column: Compact Theme Selector, Generator & SaveLoad */}
       <div className="space-y-3 lg:col-span-5">
-        {/* Compact Card: Theme UI */}
+        {/* Compact Card: Brand Logo & Theme UI */}
         <section className={`rounded-xl border p-3 ${theme.cardBg} ${theme.cardBorder}`}>
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src="/assets/migsockpy-logo.png"
+              alt="MIGSOCKPY"
+              referrerPolicy="no-referrer"
+              className="h-9 w-9 shrink-0 rounded-lg border border-sky-500/30 bg-[#010A1B] object-cover"
+            />
             <Palette className="h-4 w-4 shrink-0 text-rose-400" />
             <select
               aria-label="Pilih tema UI"

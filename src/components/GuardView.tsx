@@ -72,6 +72,10 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
 
   useEffect(() => {
     if (!roomFocused && guard.roomId && guard.roomId !== roomInput) {
+      // Never overwrite a user-typed non-numeric channel name with a numeric backend ID
+      if (/^\d+$/.test(guard.roomId) && roomInput.trim() && !/^\d+$/.test(roomInput.trim())) {
+        return;
+      }
       setRoomInput(guard.roomId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -216,13 +220,13 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
   const handleEnterRoom = async () => {
     const roomId = roomInput.trim();
     if (!roomId) {
-      onNotify('error', 'Nama Room wajib diisi.');
+      onNotify('error', 'Nama Channel Guard wajib diisi.');
       return;
     }
     setBusy('enter');
     try {
       await apiRequest('/api/guard/enter', 'POST', { roomId });
-      onNotify('success', `Guard masuk room "${roomId}".`);
+      onNotify('success', `Guard masuk channel "${roomId}".`);
     } catch (err) {
       onNotify('error', (err as Error).message);
     } finally {
@@ -235,7 +239,7 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
     setBusy('leave');
     try {
       await apiRequest('/api/guard/leave', 'POST', { roomId });
-      onNotify('success', 'Guard keluar dari room.');
+      onNotify('success', 'Guard keluar dari channel.');
     } catch (err) {
       onNotify('error', (err as Error).message);
     } finally {
@@ -246,13 +250,13 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
   const handleFetchUsers = async () => {
     const roomId = roomInput.trim();
     if (!roomId) {
-      onNotify('error', 'Nama Room wajib diisi.');
+      onNotify('error', 'Nama Channel Guard wajib diisi.');
       return;
     }
     setBusy('users');
     try {
       const res = await apiRequest<{ guard: GuardState }>('/api/guard/users', 'POST', { roomId });
-      onNotify('success', `${res.guard.roomUsers.length} user ditemukan di "${roomId}".`);
+      onNotify('success', `${res.guard.roomUsers.length} user ditemukan di channel "${roomId}".`);
     } catch (err) {
       onNotify('error', (err as Error).message);
     } finally {
@@ -452,7 +456,7 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
     }
     const targetRoom = (guard.activeRoom || roomInput).trim();
     if (!targetRoom) {
-      onNotify('error', 'Nama Room wajib diisi.');
+      onNotify('error', 'Nama Channel Guard wajib diisi.');
       return;
     }
     const parsedDelay = Number(banDelayInput.trim());
@@ -590,9 +594,16 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
               </strong>
             </span>
             <span className="truncate">
-              Room:{' '}
-              <strong className={guard.activeRoom ? 'text-emerald-400' : theme.textPrimary}>
-                {guard.activeRoom || '-'}
+              Channel:{' '}
+              <strong
+                className={guard.activeRoom ? 'text-emerald-400' : theme.textPrimary}
+                title={guard.activeRoom || undefined}
+              >
+                {guard.activeRoom
+                  ? /^\d+$/.test(guard.activeRoom) && guard.roomId && !/^\d+$/.test(guard.roomId)
+                    ? guard.roomId
+                    : guard.activeRoom
+                  : '-'}
               </strong>
             </span>
             <span className="tabular-nums">
@@ -607,15 +618,16 @@ export const GuardView: React.FC<GuardViewProps> = memo(({ theme, guard, onNotif
           )}
         </div>
 
-        {/* Room & Delay Kick Textboxes + Enter / Leave / List User */}
+        {/* Channel Guard & Delay Kick Textboxes + Enter / Leave / List User */}
         <div className={`border-t pt-3 space-y-2.5 ${theme.cardBorder}`}>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <label className="block space-y-1 sm:col-span-2">
               <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-                Room
+                Channel Guard
               </span>
               <input
                 type="text"
+                aria-label="Channel Guard"
                 value={roomInput}
                 onFocus={() => setRoomFocused(true)}
                 onChange={(e) => setRoomInput(e.target.value)}

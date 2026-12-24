@@ -113,6 +113,9 @@ interface InternalAccount {
   balance: number;
   lastError: string | null;
   lastErrorCode: string | null;
+  lastErrorAtMs?: number;
+  lastRecvLabel?: string;
+  lastRecvAtMs?: number;
   profile: MigPyAccountProfile | null;
   messagesSent: number;
   kicksSent: number;
@@ -504,6 +507,8 @@ export class MigPyEngine {
     lastEventText: null,
   };
   private voteTimerDeadlinePerfMs: number | null = null;
+  private voteTimerDetectedWallMs: number | null = null;
+  private voteTimerPacketTsMs: number | null = null;
   private voteTimerTriggerTimer: ReturnType<typeof setTimeout> | null = null;
   private voteTimerEndTimer: ReturnType<typeof setTimeout> | null = null;
   private voteTimerEpoch = 0;
@@ -1858,6 +1863,8 @@ export class MigPyEngine {
     const opcodeVal = env[2];
     const opcode = typeof opcodeVal === 'bigint' ? Number(opcodeVal) : 0;
     const opName = OPCODE_NAMES[opcode] || formatOpcodeHex(opcode);
+    acc.lastRecvLabel = opName;
+    acc.lastRecvAtMs = Date.now();
 
     // 1. OP_CHALLENGE (129 / 0x81)
     if (opcode === MIGPY_OPCODES.CHALLENGE) {
@@ -2121,13 +2128,39 @@ export class MigPyEngine {
           isNotInRoom &&
           acc.desiredRooms.size === 0 &&
           Array.from(acc.leftCooldownUntilByRoom.values()).some((until) => until > nowErr);
-        if (!isExpectedPostLeave) {
+        const isKickOnlyError =
+          /^KICK_/i.test(msg.trim()) ||
+          /\b(already_voted|vote_in_progress|kick_target_not_in_room|immune)\b/i.test(msg);
+        const isAlreadyInRoom =
+          !isKickOnlyError &&
+          /\bALREADY_IN_ROOM\b|\balready\s+in\s+(?:this\s+|the\s+)?(?:room|channel)\b|\balready\s+joined\b|\bsudah\s+(?:di\s+dalam|masuk)\s+(?:room|channel)\b/i.test(
+            msg
+          );
+        acc.lastRecvLabel = `OP_ERROR(${msg.trim().slice(0, 28)})`;
+        acc.lastRecvAtMs = nowErr;
+        if (!isExpectedPostLeave && !isAlreadyInRoom) {
           if (hadPendingKick && this.voteKickRun.running) {
             if (this.voteKickRun.succeeded > 0) this.voteKickRun.succeeded -= 1;
             this.voteKickRun.failed += 1;
           }
           acc.lastError = msg;
+          acc.lastErrorAtMs = nowErr;
           this.recordVoteKickServerError(acc, msg);
+        }
+        if (isAlreadyInRoom && (acc.pendingJoin || acc.desiredRooms.size > 0)) {
+          const alreadyRoom =
+            acc.pendingJoin?.roomId ||
+            Array.from(acc.desiredRooms)[0] ||
+            targetRoom;
+          if (alreadyRoom && !['unknown', 'system'].includes(alreadyRoom.trim().toLowerCase())) {
+            this.recordAccountJoinedRoom(acc, alreadyRoom, {
+              aliasRoomId: acc.pendingJoin?.roomId || undefined,
+              resolvePendingJoin: true,
+              requireNotOnCooldown: true,
+            });
+            this.emitNow();
+            return;
+          }
         }
         if (acc.pendingJoin) {
           const isOldRoomLeaveError =
@@ -2138,7 +2171,6 @@ export class MigPyEngine {
                 !this.roomsLooselyMatch(leftKey, acc.pendingJoin!.roomId) &&
                 msg.toLowerCase().includes(leftKey)
             );
-          const isKickOnlyError = /^KICK_/i.test(msg.trim()) || /\b(already_voted|vote_in_progress|kick_target_not_in_room|immune)\b/i.test(msg);
           if (!isExpectedPostLeave && !isOldRoomLeaveError && !isKickOnlyError) {
             clearTimeout(acc.pendingJoin.timeoutTimer);
             acc.pendingJoin.resolve(false);
@@ -2578,6 +2610,8 @@ export class MigPyEngine {
       const sub = parseProtobufMap(appBuf);
       const evtName = sub[1] instanceof Buffer ? sub[1].toString('utf8').replace(/\0/g, '').trim() : '';
       const errName = sub[2] instanceof Buffer ? sub[2].toString('utf8').replace(/\0/g, '').trim() : '';
+      acc.lastRecvLabel = `OP_APP(${(evtName || errName || 'proto').slice(0, 28)})`;
+      acc.lastRecvAtMs = Date.now();
       const appStrings = this.extractStringsFromProtobuf(appBuf);
       const allAppStrings =
         appStrings.length > 0
@@ -2692,17 +2726,39 @@ export class MigPyEngine {
           isNotInRoom &&
           acc.desiredRooms.size === 0 &&
           Array.from(acc.leftCooldownUntilByRoom.values()).some((until) => until > nowErr);
-        if (!isExpectedPostLeave) {
+        const isKickProtoErr = /^KICK_/i.test(errName.trim());
+        const isAlreadyInRoomProto =
+          !isKickProtoErr &&
+          /\bALREADY_IN_ROOM\b|\balready\s+in\s+(?:this\s+|the\s+)?(?:room|channel)\b|\balready\s+joined\b|\bsudah\s+(?:di\s+dalam|masuk)\s+(?:room|channel)\b/i.test(
+            `${errName} ${combinedAppText}`.trim()
+          );
+        if (!isExpectedPostLeave && !isAlreadyInRoomProto) {
           if (hadPendingKick && this.voteKickRun.running) {
             if (this.voteKickRun.succeeded > 0) this.voteKickRun.succeeded -= 1;
             this.voteKickRun.failed += 1;
           }
           acc.lastErrorCode = errName;
           acc.lastError = errName;
+          acc.lastErrorAtMs = nowErr;
           this.recordVoteKickServerError(acc, errName);
         }
-        const isSenderNotInRoom = this.isSenderNotInRoomMessage(`${errName} ${combinedAppText}`.trim());
         const targetRoom = acc.activeRoom || this.voteKickConfig.roomId;
+        if (isAlreadyInRoomProto && (acc.pendingJoin || acc.desiredRooms.size > 0)) {
+          const alreadyRoom =
+            acc.pendingJoin?.roomId ||
+            Array.from(acc.desiredRooms)[0] ||
+            targetRoom;
+          if (alreadyRoom && !['unknown', 'system'].includes(alreadyRoom.trim().toLowerCase())) {
+            this.recordAccountJoinedRoom(acc, alreadyRoom, {
+              aliasRoomId: acc.pendingJoin?.roomId || undefined,
+              resolvePendingJoin: true,
+              requireNotOnCooldown: true,
+            });
+            this.emitNow();
+            return;
+          }
+        }
+        const isSenderNotInRoom = this.isSenderNotInRoomMessage(`${errName} ${combinedAppText}`.trim());
         const isSessionErr = this.isSessionOrTokenErrorMessage(`${errName} ${combinedAppText}`.trim());
         if (isSessionErr || isNotInRoom || isSenderNotInRoom) {
           this.invalidateRoutingToken(acc);
@@ -3216,22 +3272,54 @@ export class MigPyEngine {
     }
 
     const eventNameLower = eventName.toLowerCase();
+    acc.lastRecvLabel = `JSON(${(eventName || action || errCode || 'ev').slice(0, 28)})`;
+    acc.lastRecvAtMs = Date.now();
     const isLeaveAction =
       /\b(leave|left|exit|user_left|member_left|member_remove)\b/i.test(action) ||
       /\b(leave|left|exit|user_left|member_left|member_remove)\b/i.test(eventNameLower) ||
       (!errCode && Boolean(jsonAllStrings) && this.isRoomLeftNotice(jsonAllStrings));
     const isLeaveOrKickAction =
       isLeaveAction || /join_self|kick/i.test(action) || /kick/i.test(eventNameLower);
+    const isErrorStatus = /(fail|error|denied|reject)/i.test(statusLower);
+    const isSelfJoinAction = [
+      'join',
+      'joined',
+      'join_self',
+      'join_ok',
+      'enter',
+      'room_state',
+      'state',
+      'snapshot',
+      'welcome',
+    ].includes(action);
     const isSelfJoinConfirm =
       !errCode &&
       !isLeaveAction &&
+      !isErrorStatus &&
       !/kick/i.test(action) &&
       !/kick/i.test(eventNameLower) &&
-      (action === 'join_self' ||
-        (/(^|\.|_)(joined|join_self|join_ok|room_joined)$/i.test(eventNameLower) &&
-          !/(fail|error|denied|reject)/i.test(statusLower)));
-    if (isSelfJoinConfirm && roomId && !['unknown', 'system'].includes(roomId.trim().toLowerCase())) {
-      this.recordAccountJoinedRoom(acc, roomId, {
+      (isSelfJoinAction ||
+        /(^|\.|_)(joined|join_self|join_ok|room_joined|room_join|room_state|room_snapshot|enter_self)$/i.test(
+          eventNameLower
+        ));
+    const hasMatchingExplicitRoom =
+      !errCode &&
+      !isLeaveAction &&
+      !isErrorStatus &&
+      Boolean(explicitEventRoomId) &&
+      !['unknown', 'system'].includes(explicitEventRoomId.trim().toLowerCase()) &&
+      Boolean(
+        (acc.pendingJoin &&
+          (this.roomsLooselyMatch(acc.pendingJoin.roomId, explicitEventRoomId) ||
+            acc.joinedRooms.size === 0)) ||
+          Array.from(acc.desiredRooms).some((r) => this.roomsLooselyMatch(r, explicitEventRoomId))
+      );
+    if (
+      (isSelfJoinConfirm && roomId && !['unknown', 'system'].includes(roomId.trim().toLowerCase())) ||
+      hasMatchingExplicitRoom
+    ) {
+      const confirmRoom = hasMatchingExplicitRoom ? explicitEventRoomId : roomId;
+      this.recordAccountJoinedRoom(acc, confirmRoom, {
         aliasRoomId: acc.pendingJoin?.roomId || undefined,
         resolvePendingJoin: true,
         requireNotOnCooldown: true,
@@ -3402,7 +3490,15 @@ export class MigPyEngine {
         isNotInRoom &&
         acc.desiredRooms.size === 0 &&
         Array.from(acc.leftCooldownUntilByRoom.values()).some((until) => until > nowErr);
-      if (!isExpectedPostLeave) {
+      const msgText = typeof data.message === 'string' ? data.message : '';
+      const errCombinedFull = `${errCode} ${msgText}`.trim();
+      const isKickJsonErr = /^KICK_/i.test(errCode.trim());
+      const isAlreadyInRoomJson =
+        !isKickJsonErr &&
+        /\bALREADY_IN_ROOM\b|\balready\s+in\s+(?:this\s+|the\s+)?(?:room|channel)\b|\balready\s+joined\b|\bsudah\s+(?:di\s+dalam|masuk)\s+(?:room|channel)\b/i.test(
+          errCombinedFull
+        );
+      if (!isExpectedPostLeave && !isAlreadyInRoomJson) {
         if (hadPendingKick && this.voteKickRun.running) {
           if (this.voteKickRun.succeeded > 0) this.voteKickRun.succeeded -= 1;
           this.voteKickRun.failed += 1;
@@ -3410,11 +3506,29 @@ export class MigPyEngine {
         acc.lastErrorCode = errCode;
         const errFormatted = typeof data.message === 'string' ? `${errCode}: ${data.message}` : errCode;
         acc.lastError = errFormatted;
+        acc.lastErrorAtMs = nowErr;
         this.recordVoteKickServerError(acc, errFormatted);
       }
-      const msgText = typeof data.message === 'string' ? data.message : '';
-      const isSenderNotInRoom = this.isSenderNotInRoomMessage(`${errCode} ${msgText}`.trim());
-      const isSessionErr = this.isSessionOrTokenErrorMessage(`${errCode} ${msgText}`.trim());
+      if (isAlreadyInRoomJson && (acc.pendingJoin || acc.desiredRooms.size > 0)) {
+        const alreadyRoom =
+          acc.pendingJoin?.roomId ||
+          (explicitEventRoomId && !['unknown', 'system'].includes(explicitEventRoomId.trim().toLowerCase())
+            ? explicitEventRoomId
+            : '') ||
+          Array.from(acc.desiredRooms)[0] ||
+          roomId;
+        if (alreadyRoom && !['unknown', 'system'].includes(alreadyRoom.trim().toLowerCase())) {
+          this.recordAccountJoinedRoom(acc, alreadyRoom, {
+            aliasRoomId: acc.pendingJoin?.roomId || undefined,
+            resolvePendingJoin: true,
+            requireNotOnCooldown: true,
+          });
+          this.emitNow();
+          return triggeredVoteTimer;
+        }
+      }
+      const isSenderNotInRoom = this.isSenderNotInRoomMessage(errCombinedFull);
+      const isSessionErr = this.isSessionOrTokenErrorMessage(errCombinedFull);
       if (isSessionErr || isNotInRoom || isSenderNotInRoom) {
         this.invalidateRoutingToken(acc);
       }
@@ -3439,7 +3553,7 @@ export class MigPyEngine {
         if (isSenderNotInRoom) {
           this.handleSenderNotInRoomDesync(acc, roomId);
         }
-        const errCombined = `${errCode} ${msgText}`.trim();
+        const errCombined = errCombinedFull;
         const absentTarget = isSenderNotInRoom
           ? null
           : this.extractAbsentTargetFromError(errCombined, roomId, acc, explicitTarget);
@@ -3449,7 +3563,11 @@ export class MigPyEngine {
           this.recordTargetAbsentInRoom(acc, absentTarget, roomId, { explicitNamed });
         }
       }
-      if (acc.pendingJoin && /room|join|channel|capacity|full|ban|rate/i.test(errCode)) {
+      if (
+        acc.pendingJoin &&
+        !isKickJsonErr &&
+        /room|join|channel|capacity|full|ban|rate/i.test(errCode)
+      ) {
         clearTimeout(acc.pendingJoin.timeoutTimer);
         acc.pendingJoin.resolve(false);
         acc.pendingJoin = null;
@@ -3517,6 +3635,9 @@ export class MigPyEngine {
       ...this.clockSkewSamples.filter((s) => nowMs - s.atMs < 180_000).slice(-11),
       { offsetMs, rttMs: cleanRtt, source, atMs: nowMs },
     ];
+    if (source === 'pong') {
+      this.applyLiveClockSkewToVoteTimer();
+    }
   }
 
   private getKickSyncMetrics(roomId?: string): KickSyncMetrics {
@@ -3558,11 +3679,22 @@ export class MigPyEngine {
       effectiveOneWayBase !== null
         ? Math.min(250, Math.max(0, Math.round(effectiveOneWayBase / 2)))
         : 0;
+    const jitterLeadMs =
+      jitterMs !== null && jitterMs > 0 ? Math.min(80, Math.round(jitterMs * 0.5)) : 0;
+    const leadMs = Math.min(300, oneWayMs + jitterLeadMs);
 
     const freshSamples = this.clockSkewSamples.filter((s) => nowMs - s.atMs < 180_000);
     this.clockSkewSamples = freshSamples;
+    const recentPongSamples = freshSamples.filter(
+      (s) => s.source === 'pong' && nowMs - s.atMs < 60_000
+    );
     const pongSamples = freshSamples.filter((s) => s.source === 'pong');
-    const skewPool = pongSamples.length > 0 ? pongSamples : freshSamples;
+    const skewPool =
+      recentPongSamples.length > 0
+        ? recentPongSamples
+        : pongSamples.length > 0
+          ? pongSamples
+          : freshSamples;
     let bestSkew: { offsetMs: number; rttMs: number; source: 'pong' | 'packet'; atMs: number } | null = null;
     for (const s of skewPool) {
       if (!bestSkew || s.rttMs < bestSkew.rttMs || (s.rttMs === bestSkew.rttMs && s.atMs > bestSkew.atMs)) {
@@ -3575,6 +3707,8 @@ export class MigPyEngine {
       minRttMs,
       jitterMs,
       oneWayMs,
+      jitterLeadMs,
+      leadMs,
       skewMs: bestSkew?.offsetMs ?? 0,
       skewSamples: skewPool.length,
       source: bestSkew ? bestSkew.source : 'none',
@@ -3583,7 +3717,58 @@ export class MigPyEngine {
   }
 
   private getKickOneWayLeadMs(roomId?: string): number {
-    return this.getKickSyncMetrics(roomId).oneWayMs;
+    const sync = this.getKickSyncMetrics(roomId);
+    return sync.leadMs ?? sync.oneWayMs;
+  }
+
+  private getAccountKickLeadMs(acc: InternalAccount, fallback: KickSyncMetrics): number {
+    const baseRtt = acc.rttMinMs ?? acc.latencyMs ?? fallback.minRttMs ?? fallback.rttMs;
+    if (baseRtt === null || !Number.isFinite(baseRtt) || baseRtt <= 0) return 0;
+    const jitter = acc.jitterMs ?? fallback.jitterMs ?? 0;
+    const oneWay = baseRtt * 0.5;
+    const jitterBuf = jitter > 0 ? Math.min(80, jitter * 0.5) : 0;
+    return Math.min(300, Math.max(0, Math.round(oneWay + jitterBuf)));
+  }
+
+  private applyLiveClockSkewToVoteTimer(): void {
+    if (
+      this.destroyed ||
+      !this.voteTimer.running ||
+      this.voteTimer.source !== 'server_vote' ||
+      this.voteTimer.triggeredKickAll ||
+      this.voteTimerDeadlinePerfMs === null ||
+      this.voteTimerDetectedWallMs === null ||
+      this.voteTimerPacketTsMs === null
+    ) {
+      return;
+    }
+    const roomId = this.voteTimer.detectedRoomId || this.voteKickConfig.roomId;
+    const updatedSync = this.getKickSyncMetrics(roomId);
+    const maxPlausibleTransitMs = Math.max(1500, (updatedSync.rttMs ?? 200) * 3);
+    const correctedAgeRaw =
+      this.voteTimerDetectedWallMs + updatedSync.skewMs - this.voteTimerPacketTsMs;
+    if (!Number.isFinite(correctedAgeRaw) || correctedAgeRaw < 0 || correctedAgeRaw > maxPlausibleTransitMs) {
+      return;
+    }
+    const correctedAgeMs = Math.max(0, Math.min(this.voteTimer.initialMs, Math.round(correctedAgeRaw)));
+    const deltaLagMs = correctedAgeMs - this.voteTimer.detectedLagMs;
+    if (Math.abs(deltaLagMs) < 3) {
+      // Still keep displayed skew & lead fresh without churning timers
+      this.voteTimer.clockSkewMs = updatedSync.skewMs;
+      this.voteTimer.oneWayLeadMs = updatedSync.leadMs ?? updatedSync.oneWayMs;
+      return;
+    }
+    this.voteTimerDeadlinePerfMs -= deltaLagMs;
+    this.voteTimer.detectedLagMs = correctedAgeMs;
+    this.voteTimer.clockSkewMs = updatedSync.skewMs;
+    this.voteTimer.oneWayLeadMs = updatedSync.leadMs ?? updatedSync.oneWayMs;
+    const remPerf = Math.max(0, Math.round(this.voteTimerDeadlinePerfMs - getPerfNow()));
+    const nowWall = Date.now();
+    this.voteTimer.remainingMs = remPerf;
+    this.voteTimer.serverDeadlineMs = remPerf > 0 ? nowWall + remPerf : null;
+    this.voteTimer.updatedAtServerMs = nowWall;
+    this.scheduleVoteTimerChecks();
+    this.scheduleFastEmit(25);
   }
 
   private sendPingForAccount(acc: InternalAccount): void {
@@ -3818,25 +4003,36 @@ export class MigPyEngine {
     return true;
   }
 
-  private buildRoomIdWireCandidates(roomIdRaw: string): string[] {
+  private buildRoomIdWireCandidates(roomIdRaw: string, extraAliasRoomId?: string): string[] {
     const requested = roomIdRaw.trim();
-    if (!requested) return [];
+    const alias = (extraAliasRoomId || '').trim();
+    if (!requested && !alias) return [];
     const candidates: string[] = [];
     const pushUnique = (val: string) => {
       const clean = val.trim();
       if (!clean) return;
       if (!candidates.includes(clean)) candidates.push(clean);
     };
-    const cached = this.getCachedCanonicalRoomId(requested);
-    if (cached) pushUnique(cached);
-    pushUnique(requested);
-    const lowerReq = requested.toLowerCase();
-    if (lowerReq !== requested) {
-      pushUnique(lowerReq);
-    }
-    if (/\s/.test(requested)) {
-      pushUnique(lowerReq.replace(/\s+/g, '-'));
-    }
+    const pushVariants = (seed: string) => {
+      const clean = seed.trim();
+      if (!clean) return;
+      pushUnique(clean);
+      const lower = clean.toLowerCase();
+      if (lower !== clean) {
+        pushUnique(lower);
+      }
+      if (/\s/.test(lower)) {
+        pushUnique(lower.replace(/\s+/g, '-'));
+        pushUnique(lower.replace(/\s+/g, '_'));
+        pushUnique(lower.replace(/\s+/g, ''));
+      }
+    };
+    const cached = requested ? this.getCachedCanonicalRoomId(requested) : null;
+    if (cached) pushVariants(cached);
+    const cachedAlias = alias ? this.getCachedCanonicalRoomId(alias) : null;
+    if (cachedAlias) pushVariants(cachedAlias);
+    if (requested) pushVariants(requested);
+    if (alias && alias !== requested) pushVariants(alias);
     return candidates;
   }
 
@@ -3976,7 +4172,7 @@ export class MigPyEngine {
         throw new Error('Login minimal 1 akun terlebih dahulu untuk mengambil LIST USER.');
       }
 
-      const wireCandidates = this.buildRoomIdWireCandidates(requestedRoom);
+      const wireCandidates = this.buildRoomIdWireCandidates(requestedRoom, roomId);
       let lastError = `Gagal mengambil daftar user room "${roomId}".`;
 
       for (const wireRoomId of wireCandidates) {
@@ -4358,7 +4554,7 @@ export class MigPyEngine {
     };
     const joinStartMs = Date.now();
     const joinCandidatesBase = this.buildRoomIdWireCandidates(roomId);
-    const joinPaceMs = readyTargets.length > 1 ? 45 : 0;
+    const joinPaceMs = readyTargets.length > 1 ? 60 : 0;
 
     // Wave 1: Gently paced OP_JOIN across ready sockets so gateway does not drop/throttle 0ms bursts
     const joinTasks: Array<Promise<boolean>> = [];
@@ -4411,7 +4607,11 @@ export class MigPyEngine {
             return false;
           }
           if (attempt < 2) {
-            await waitPreciseMs(180 + (i % 5) * 35, () => this.destroyed || acc.joinGeneration !== expectedGen);
+            const isRateErr =
+              (acc.lastErrorAtMs ?? 0) >= joinStartMs &&
+              /rate|too many|slow down|cooldown|429/i.test(acc.lastError || '');
+            const retryWaitMs = isRateErr ? 700 + (i % 5) * 60 : 200 + (i % 5) * 40;
+            await waitPreciseMs(retryWaitMs, () => this.destroyed || acc.joinGeneration !== expectedGen);
           }
         }
         return false;
@@ -4433,7 +4633,7 @@ export class MigPyEngine {
       for (let pass = 0; pass < 2; pass++) {
         if (anyCancelled()) break;
         const verifyRoomId = this.resolveRoomIdFromActiveSockets(roomId);
-        const verifyRes = await this.fetchRoomUsernamesSilentDetailed(verifyRoomId);
+        const verifyRes = await this.fetchRoomUsernamesSilentDetailed(verifyRoomId, undefined, roomId);
         lastRestStatus = verifyRes.status;
         const presentUsers = verifyRes.users;
         const canonicalVerifyRoom =
@@ -4465,7 +4665,7 @@ export class MigPyEngine {
         );
         if (missing.length === 0) break;
 
-        const retryCandidates = this.buildRoomIdWireCandidates(canonicalVerifyRoom || roomId);
+        const retryCandidates = this.buildRoomIdWireCandidates(canonicalVerifyRoom || roomId, roomId);
         const retryRoom =
           pass === 0
             ? canonicalVerifyRoom || retryCandidates[0] || roomId
@@ -4479,7 +4679,7 @@ export class MigPyEngine {
           if (anyCancelled()) break;
           const acc = missing[i];
           const gen = acc.joinGeneration;
-          const staggerMs = i * 80;
+          const staggerMs = i * 100;
           retryTasks.push(
             (async () => {
               if (staggerMs > 0) {
@@ -4495,7 +4695,7 @@ export class MigPyEngine {
       if (!anyCancelled()) {
         await waitPreciseMs(200, () => anyCancelled());
         const finalVerifyRoom = this.resolveRoomIdFromActiveSockets(roomId);
-        const finalVerifyRes = await this.fetchRoomUsernamesSilentDetailed(finalVerifyRoom);
+        const finalVerifyRes = await this.fetchRoomUsernamesSilentDetailed(finalVerifyRoom, undefined, roomId);
         lastRestStatus = finalVerifyRes.status || lastRestStatus;
         const finalUsers = finalVerifyRes.users;
         if (finalUsers) {
@@ -4519,8 +4719,9 @@ export class MigPyEngine {
 
     const finalReady = this.getSortedReadyAccountsForFlood();
     let joined = 0;
-    let firstJoinErr = '';
+    let freshJoinErr = '';
     let udpRepliedCount = 0;
+    const rxCounts = new Map<string, number>();
     for (const acc of finalReady) {
       if ((acc.lastIncomingAtMs ?? 0) >= joinStartMs) {
         udpRepliedCount += 1;
@@ -4539,15 +4740,28 @@ export class MigPyEngine {
             this.getOrCreateRoutingToken(acc, matchedJoined, true);
           }
         }
-      } else if (!firstJoinErr && acc.lastError) {
-        firstJoinErr = acc.lastError.trim();
+      } else {
+        if (!freshJoinErr && (acc.lastErrorAtMs ?? 0) >= joinStartMs && acc.lastError) {
+          freshJoinErr = acc.lastError.trim();
+        }
+        if ((acc.lastRecvAtMs ?? 0) >= joinStartMs && acc.lastRecvLabel) {
+          rxCounts.set(acc.lastRecvLabel, (rxCounts.get(acc.lastRecvLabel) ?? 0) + 1);
+        }
       }
     }
+
+    const rxSummary = Array.from(rxCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([label, count]) => `${label}x${count}`)
+      .join(',');
 
     const diagParts: string[] = [];
     if (lastRestStatus) diagParts.push(`REST:${lastRestStatus}`);
     if (finalReady.length > 0 && joined < finalReady.length) {
       diagParts.push(udpRepliedCount > 0 ? `UDP:${udpRepliedCount}/${finalReady.length}` : 'UDP:no_reply');
+      if (rxSummary) diagParts.push(`RX:${rxSummary}`);
+      if (freshJoinErr) diagParts.push(`ERR:${freshJoinErr.slice(0, 48)}`);
     }
     const diagSuffix = diagParts.length > 0 ? ` [${diagParts.join(' | ')}]` : '';
 
@@ -4558,14 +4772,17 @@ export class MigPyEngine {
         this.voteKickRun.lastResult = `Masuk room "${roomId}": ${joined}/${finalReady.length} socket siap.`;
       } else if (joined > 0) {
         this.voteKickRun.lastResult = `Masuk room "${roomId}": ${joined}/${finalReady.length} socket siap (${finalReady.length - joined} belum tercatat)${diagSuffix}.`;
-      } else if (firstJoinErr) {
-        this.voteKickRun.lastResult = `Gagal masuk room "${roomId}" (0/${finalReady.length}): ${firstJoinErr}${diagSuffix}`;
+      } else if (freshJoinErr) {
+        this.voteKickRun.lastResult = `Gagal masuk room "${roomId}" (0/${finalReady.length}): ${freshJoinErr}${diagSuffix}`;
       } else {
         this.voteKickRun.lastResult = `Gagal konfirmasi masuk room "${roomId}" (0/${finalReady.length})${diagSuffix}.`;
       }
     }
 
     if (!this.destroyed) {
+      if (joined > 0) {
+        this.maybeAutoPingRoom(roomId, 3_000);
+      }
       this.emitNow();
     }
     return { joined, totalReady: finalReady.length };
@@ -4864,7 +5081,8 @@ export class MigPyEngine {
 
   private async fetchRoomUsernamesSilentDetailed(
     roomId: string,
-    extraAuthAcc?: InternalAccount | null
+    extraAuthAcc?: InternalAccount | null,
+    aliasRoomId?: string
   ): Promise<{ users: Set<string> | null; status: string; roomId?: string }> {
     const cleanRoom = this.resolveRoomIdFromActiveSockets(roomId);
     if (!cleanRoom) return { users: null, status: 'empty_room' };
@@ -4882,7 +5100,7 @@ export class MigPyEngine {
     }
     if (tokenAccounts.length === 0) return { users: null, status: 'no_token' };
 
-    const wireCandidates = this.buildRoomIdWireCandidates(cleanRoom);
+    const wireCandidates = this.buildRoomIdWireCandidates(cleanRoom, aliasRoomId || roomId);
     const maxTries = Math.min(5, tokenAccounts.length);
     let lastStatus = 'unknown';
     let bestEmptyResult: { users: Set<string>; status: string; roomId?: string } | null = null;
@@ -6682,6 +6900,8 @@ export class MigPyEngine {
     target?: string | null;
     eventText?: string | null;
     detectedAtPerfMs?: number;
+    detectedAtWallMs?: number | null;
+    packetTsMs?: number | null;
   }): VoteTimerState {
     const baseMs =
       typeof params?.durationMs === 'number' && Number.isFinite(params.durationMs)
@@ -6714,6 +6934,10 @@ export class MigPyEngine {
       lastEventText: params?.eventText ?? null,
     };
     this.voteTimerDeadlinePerfMs = adjustedRemainingMs > 0 ? startPerf + adjustedRemainingMs : null;
+    this.voteTimerDetectedWallMs =
+      params?.source === 'server_vote' ? (params?.detectedAtWallMs ?? nowMs) : null;
+    this.voteTimerPacketTsMs =
+      params?.source === 'server_vote' ? (params?.packetTsMs ?? null) : null;
 
     if (adjustedRemainingMs > 0) {
       this.scheduleVoteTimerChecks();
@@ -6751,6 +6975,8 @@ export class MigPyEngine {
       lastEventText: null,
     };
     this.voteTimerDeadlinePerfMs = null;
+    this.voteTimerDetectedWallMs = null;
+    this.voteTimerPacketTsMs = null;
     if (emit) {
       this.emitNow();
     }
@@ -7217,7 +7443,8 @@ export class MigPyEngine {
         baseDurationMs: params.baseDurationMs,
         jedaMs: totalLagMs,
         rttMs: pingLagMs,
-        oneWayLeadMs: updatedSync.oneWayMs,
+        jitterMs: updatedSync.jitterMs,
+        oneWayLeadMs: updatedSync.leadMs ?? updatedSync.oneWayMs,
         clockSkewMs: updatedSync.skewMs,
         skewSource: updatedSync.source,
         adjustedRemainingMs: Math.max(0, params.baseDurationMs - totalLagMs),
@@ -7227,13 +7454,15 @@ export class MigPyEngine {
     this.startServerVoteTimer({
       durationMs: params.baseDurationMs,
       lagMs: totalLagMs,
-      oneWayLeadMs: updatedSync.oneWayMs,
+      oneWayLeadMs: updatedSync.leadMs ?? updatedSync.oneWayMs,
       clockSkewMs: updatedSync.skewMs,
       source: 'server_vote',
       roomId: params.roomId,
       target: params.target,
       eventText: params.eventText,
       detectedAtPerfMs: params.detectedPerfMs,
+      detectedAtWallMs: nowMs,
+      packetTsMs: params.packetTsMs,
     });
     // Refresh RTT/skew automatically while vote timer counts down toward Kick All
     this.maybeAutoPingRoom(params.roomId, 5_000);
@@ -8334,6 +8563,10 @@ export class MigPyEngine {
     const loops = Math.max(1, this.voteKickConfig.loopCount);
     const delayTargetMs = Math.max(0, this.voteKickConfig.delayTargetMs);
     const startDelayMs = options?.skipStartDelay ? 0 : Math.max(0, this.voteKickConfig.timerKickAllMs);
+    const kickSyncAtStart = this.getKickSyncMetrics(roomId);
+    const effectiveStartLeadMs = kickSyncAtStart.leadMs ?? kickSyncAtStart.oneWayMs;
+    const effectiveStartDelayMs =
+      startDelayMs > 0 ? Math.max(0, startDelayMs - effectiveStartLeadMs) : 0;
 
     const myRunId = ++this.voteKickRunId;
     const myVerifyEpoch = this.duelVerifyEpoch;
@@ -8347,20 +8580,22 @@ export class MigPyEngine {
       sent: 0,
       succeeded: 0,
       failed: 0,
-      currentLoop: startDelayMs > 0 ? 0 : 1,
+      currentLoop: effectiveStartDelayMs > 0 ? 0 : 1,
       totalLoops: loops,
       startedAt: nowIso(),
       lastResult:
-        startDelayMs > 0
-          ? `Menunggu timer ${startDelayMs}ms sebelum ${this.voteKickConfig.kickMethod.toUpperCase()} (${loops} loop)...`
+        effectiveStartDelayMs > 0
+          ? effectiveStartDelayMs !== startDelayMs
+            ? `Menunggu ${effectiveStartDelayMs}ms (timer ${startDelayMs}ms - lead ${effectiveStartLeadMs}ms) sebelum ${this.voteKickConfig.kickMethod.toUpperCase()} (${loops} loop)...`
+            : `Menunggu timer ${effectiveStartDelayMs}ms sebelum ${this.voteKickConfig.kickMethod.toUpperCase()} (${loops} loop)...`
           : `Menjalankan ${this.voteKickConfig.kickMethod.toUpperCase()} OP_KICK (${loops} loop)...`,
     };
     this.scheduleFastEmit(0);
 
     try {
-      // TIMER KICKALL (MS): exact monotonic delay before first kick (0 extra overhead)
-      if (startDelayMs > 0) {
-        await waitPreciseMs(startDelayMs, isDuelCancelled);
+      // TIMER KICKALL (MS): compensated by active one-way RTT + jitter lead so burst lands on time
+      if (effectiveStartDelayMs > 0) {
+        await waitPreciseMs(effectiveStartDelayMs, isDuelCancelled);
       }
 
       // LOOP = pengulangan putaran kick
@@ -8501,11 +8736,92 @@ export class MigPyEngine {
         for (let i = 0; i < totalFallback; i++) {
           this.clearPendingKickRetry(loopFallback[i]);
         }
+        const loopSync = this.getKickSyncMetrics(roomId);
+        const leadByAccId = new Map<string, number>();
+        for (const a of loopInRoom) leadByAccId.set(a.id, this.getAccountKickLeadMs(a, loopSync));
+        for (const a of loopFallback) leadByAccId.set(a.id, this.getAccountKickLeadMs(a, loopSync));
+        const allLoopLeadValues = Array.from(leadByAccId.values());
+        const maxSocketLeadMs = allLoopLeadValues.length > 0 ? Math.max(...allLoopLeadValues) : 0;
+        const minSocketLeadMs = allLoopLeadValues.length > 0 ? Math.min(...allLoopLeadValues) : 0;
+        const leadSpreadMs = Math.max(0, maxSocketLeadMs - minSocketLeadMs);
+        const hasLatencySpread = leadSpreadMs >= 2;
+        if (hasLatencySpread) {
+          // Slowest sockets (highest one-way RTT + jitter) always leave first so packets converge on server
+          loopInRoom.sort((a, b) => (leadByAccId.get(b.id) ?? 0) - (leadByAccId.get(a.id) ?? 0));
+          loopFallback.sort((a, b) => (leadByAccId.get(b.id) ?? 0) - (leadByAccId.get(a.id) ?? 0));
+        }
+
         const getRotatedSlotAccount = (inShift: number, fbShift: number, idx: number): InternalAccount => {
+          if (hasLatencySpread) {
+            if (idx < totalInRoom) return loopInRoom[idx];
+            return loopFallback[idx - totalInRoom];
+          }
           if (idx < totalInRoom) {
             return loopInRoom[(idx + inShift) % totalInRoom];
           }
           return loopFallback[(idx - totalInRoom + fbShift) % totalFallback];
+        };
+        const fireAlignedTargetBurst = async (
+          target: string,
+          inShift: number,
+          fbShift: number,
+          alignEnabled: boolean,
+          stopCheck: () => boolean,
+          onSent?: () => void
+        ): Promise<boolean> => {
+          const orderedSockets: InternalAccount[] = [];
+          for (let sockIdx = 0; sockIdx < loopTotalAccounts; sockIdx++) {
+            const acc = getRotatedSlotAccount(inShift, fbShift, sockIdx);
+            if (acc.phase !== 'ready' || !acc.udpSocket) continue;
+            orderedSockets.push(acc);
+          }
+          if (orderedSockets.length === 0) return false;
+
+          const topLead = orderedSockets.reduce(
+            (m, a) => Math.max(m, leadByAccId.get(a.id) ?? 0),
+            0
+          );
+          const lowLead = orderedSockets.reduce(
+            (m, a) => Math.min(m, leadByAccId.get(a.id) ?? 0),
+            topLead
+          );
+          const cappedSpread = Math.min(80, Math.max(0, topLead - lowLead));
+          const useAlignWaits = alignEnabled && cappedSpread >= 2 && orderedSockets.length > 1;
+          const delayedTasks: Array<Promise<void>> = [];
+          let sentAny = false;
+
+          for (const acc of orderedSockets) {
+            if (stopCheck()) break;
+            const accLead = leadByAccId.get(acc.id) ?? 0;
+            const offsetMs = useAlignWaits ? Math.min(80, Math.max(0, topLead - accLead)) : 0;
+            if (offsetMs >= 2) {
+              delayedTasks.push(
+                (async () => {
+                  await waitPreciseMs(offsetMs, stopCheck);
+                  if (stopCheck() || acc.phase !== 'ready' || !acc.udpSocket) return;
+                  try {
+                    dispatchBurstKick(acc, target);
+                    onSent?.();
+                  } catch {
+                    this.voteKickRun.failed += 1;
+                  }
+                })()
+              );
+              sentAny = true;
+            } else {
+              sentAny = true;
+              try {
+                dispatchBurstKick(acc, target);
+                onSent?.();
+              } catch {
+                this.voteKickRun.failed += 1;
+              }
+            }
+          }
+          if (delayedTasks.length > 0) {
+            await Promise.all(delayedTasks);
+          }
+          return sentAny;
         };
         const computeShifts = (offset: number): [number, number] => [
           totalInRoom > 0 ? ((offset % totalInRoom) + totalInRoom) % totalInRoom : 0,
@@ -8539,20 +8855,18 @@ export class MigPyEngine {
             if (this.isTargetKicked(target)) continue;
             const stopForTarget = () => isDuelCancelled() || this.isTargetKicked(target);
             const [inShift, fbShift] = computeShifts(loop + targetIdx - 1);
-            let sentAnyForTarget = false;
+            const alignThisTarget =
+              (loop === 1 && targetIdx === 0) ||
+              (delayTargetMs > 0 && delayTargetMs >= Math.min(80, leadSpreadMs));
 
-            // Fire OP_KICK from all ready accounts simultaneously for this target
-            for (let sockIdx = 0; sockIdx < loopTotalAccounts; sockIdx++) {
-              if (stopForTarget()) break;
-              const acc = getRotatedSlotAccount(inShift, fbShift, sockIdx);
-              if (acc.phase !== 'ready' || !acc.udpSocket) continue;
-              sentAnyForTarget = true;
-              try {
-                dispatchBurstKick(acc, target);
-              } catch {
-                this.voteKickRun.failed += 1;
-              }
-            }
+            // Fire OP_KICK slowest-first and converge arrivals on the server
+            const sentAnyForTarget = await fireAlignedTargetBurst(
+              target,
+              inShift,
+              fbShift,
+              alignThisTarget,
+              stopForTarget
+            );
 
             if (sentAnyForTarget) sentTargetSlots += 1;
             this.scheduleFastEmit(120);
@@ -8591,25 +8905,24 @@ export class MigPyEngine {
             const [inShift, fbShift] = computeShifts(loop + waveIdx - 1);
             let sentAnyInWave = false;
 
-            // Fire OP_KICK from all ready accounts per target in the 10-target wave, pacing by delayTargetMs
+            // Fire OP_KICK slowest-first per target in the 10-target wave, aligning arrival
             for (let tIdx = 0; tIdx < pendingWaveTargets.length; tIdx++) {
               if (isDuelCancelled()) break;
               const target = pendingWaveTargets[tIdx];
               if (this.isTargetKicked(target)) continue;
-              let sentAnyForTarget = false;
-              for (let sockIdx = 0; sockIdx < loopTotalAccounts; sockIdx++) {
-                if (isDuelCancelled()) break;
-                if (this.isTargetKicked(target)) break;
-                const acc = getRotatedSlotAccount(inShift, fbShift, sockIdx);
-                if (acc.phase !== 'ready' || !acc.udpSocket) continue;
-                sentAnyForTarget = true;
-                sentAnyInWave = true;
-                try {
-                  dispatchBurstKick(acc, target);
-                } catch {
-                  this.voteKickRun.failed += 1;
+              const alignThisTarget =
+                (loop === 1 && waveStart === 0 && tIdx === 0) ||
+                (delayTargetMs > 0 && delayTargetMs >= Math.min(80, leadSpreadMs));
+              const sentAnyForTarget = await fireAlignedTargetBurst(
+                target,
+                inShift,
+                fbShift,
+                alignThisTarget,
+                () => isDuelCancelled() || this.isTargetKicked(target),
+                () => {
+                  sentAnyInWave = true;
                 }
-              }
+              );
               if (sentAnyForTarget) sentTargetSlots += 1;
 
               const hasPendingLaterInWave = pendingWaveTargets
@@ -8644,7 +8957,7 @@ export class MigPyEngine {
           }
           if (allCompletedByKick || abortedNoSockets) break;
         } else if (this.voteKickConfig.kickMethod === 'smart') {
-          // Smart method: interleaved per-account rotation prioritizing confirmed in-room accounts,
+          // Smart method: slowest-first when RTT spread exists (otherwise rotation),
           // immediate skip on kicked targets, non-blocking event-loop yield, and throttled UI emits.
           const [inShift, fbShift] = computeShifts(loop - 1);
           let sentAnyInLoop = false;
@@ -8728,6 +9041,12 @@ export class MigPyEngine {
               sentAccounts: loopSentAccIds.size,
               readyAccounts: loopTotalAccounts,
               inRoomAccounts: totalInRoom,
+              syncRttMs: loopSync.rttMs,
+              syncJitterMs: loopSync.jitterMs,
+              syncSkewMs: loopSync.skewMs,
+              syncLeadMs: loopSync.leadMs ?? loopSync.oneWayMs,
+              leadSpreadMs,
+              ...(startDelayMs > 0 ? { effectiveStartDelayMs } : {}),
               ...(missingUsernames.length > 0 ? { missingUsernames: missingUsernames.slice(0, 10) } : {}),
               targets: orderedTargets.length,
             },
@@ -8744,6 +9063,19 @@ export class MigPyEngine {
       }
 
       if (this.voteKickRunId === myRunId) {
+        const finalSync = this.getKickSyncMetrics(roomId);
+        const finalLead = finalSync.leadMs ?? finalSync.oneWayMs;
+        const syncTagParts: string[] = [];
+        if (finalLead > 0) syncTagParts.push(`Lead ${finalLead}ms`);
+        if (finalSync.rttMs !== null && finalSync.rttMs > 0) {
+          syncTagParts.push(
+            `RTT ${finalSync.rttMs}${finalSync.jitterMs ? `±${finalSync.jitterMs}` : ''}ms`
+          );
+        }
+        if (finalSync.skewSamples > 0 && finalSync.skewMs !== 0) {
+          syncTagParts.push(`Skew ${finalSync.skewMs > 0 ? '+' : ''}${finalSync.skewMs}ms`);
+        }
+        const syncTag = syncTagParts.length > 0 ? ` [${syncTagParts.join(' · ')}]` : '';
         this.voteKickRun.lastResult = this.cancelVoteKick
           ? `Dihentikan (${this.voteKickRun.sent} kick terkirim, loop ${this.voteKickRun.currentLoop}/${loops}).`
           : abortedNoSockets
@@ -8751,8 +9083,8 @@ export class MigPyEngine {
             : this.voteKickRunServerError
               ? this.voteKickRunServerError
               : allCompletedByKick
-                ? `Selesai lebih cepat: semua target sudah ditandai KICKED (${this.voteKickRun.sent} kick terkirim).`
-                : `Selesai ${loops} putaran (${this.voteKickRun.sent} kick terkirim).`;
+                ? `Selesai lebih cepat: semua target sudah ditandai KICKED (${this.voteKickRun.sent} kick terkirim)${syncTag}.`
+                : `Selesai ${loops} putaran (${this.voteKickRun.sent} kick terkirim)${syncTag}.`;
       }
       if (latestTargets.some((t) => !selfSet.has(t.toLowerCase()) && !this.isTargetKicked(t))) {
         this.scheduleDuelPostRunVerify(roomId, myVerifyEpoch);

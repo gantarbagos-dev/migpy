@@ -1521,6 +1521,14 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                 {kickSync && kickSync.oneWayMs > 0 ? `${kickSync.oneWayMs}ms` : '—'}
               </span>
             </span>
+            {kickSync && (kickSync.leadMs ?? 0) > kickSync.oneWayMs && (
+              <span>
+                Lead{' '}
+                <span className="font-bold text-amber-400">
+                  {kickSync.leadMs}ms
+                </span>
+              </span>
+            )}
           </div>
           {voteKickRun.lastResult && (
             <p

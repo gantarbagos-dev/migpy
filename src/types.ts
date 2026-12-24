@@ -206,6 +206,8 @@ export interface KickSyncMetrics {
   minRttMs: number | null;
   jitterMs: number | null;
   oneWayMs: number;
+  jitterLeadMs?: number;
+  leadMs?: number;
   skewMs: number;
   skewSamples: number;
   source: 'pong' | 'packet' | 'none';

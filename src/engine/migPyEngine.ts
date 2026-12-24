@@ -1131,7 +1131,8 @@ export class MigPyEngine {
   }
 
   public async loginSlotsBatch(
-    slots: Array<{ slotIndex: number; username: string; password: string; invisible?: boolean }>
+    slots: Array<{ slotIndex: number; username: string; password: string; invisible?: boolean }>,
+    options?: { maxSlots?: number | null }
   ): Promise<{ succeeded: number; failed: Array<{ username: string; error: string }> }> {
     const valid = slots.filter((s) => s.username.trim() && s.password);
     if (valid.length === 0) {
@@ -1140,9 +1141,9 @@ export class MigPyEngine {
 
     const seenUsers = new Set<string>();
     const uniqueSlots: Array<{ slotIndex: number; username: string; password: string; invisible?: boolean }> = [];
-    const MAX_MULTI_LOGIN_SLOTS = 10;
+    const maxSlots = options?.maxSlots === undefined ? 10 : options.maxSlots;
     for (const slot of valid) {
-      if (uniqueSlots.length >= MAX_MULTI_LOGIN_SLOTS) break;
+      if (maxSlots !== null && uniqueSlots.length >= maxSlots) break;
       const cleanUser = slot.username.trim();
       const lower = cleanUser.toLowerCase();
       if (seenUsers.has(lower)) continue;

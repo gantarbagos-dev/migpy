@@ -52,6 +52,19 @@ function clampSlotsToMaxTen(raw: Array<Partial<AccountSlotDraft>>): AccountSlotD
   });
 }
 
+function normalizeSlotsDynamic(raw: Array<Partial<AccountSlotDraft>>): AccountSlotDraft[] {
+  const len = Math.max(MAX_LOGIN_SLOTS, raw.length);
+  return Array.from({ length: len }, (_, idx) => {
+    const item = raw[idx];
+    return {
+      slotIndex: idx + 1,
+      username: typeof item?.username === 'string' ? item.username : '',
+      password: typeof item?.password === 'string' ? item.password : '',
+      invisible: Boolean(item?.invisible),
+    };
+  });
+}
+
 function createDefaultSlots(): AccountSlotDraft[] {
   try {
     const saved = localStorage.getItem('migpy_active_slots_v1');
@@ -197,9 +210,10 @@ export default function App() {
     };
   }, []);
 
-  const handleChangeSlots = useCallback((next: AccountSlotDraft[]) => {
-    const clamped = clampSlotsToMaxTen(next);
-    setSlots(clamped);
+  const featureUnlockedRef = useRef<boolean>(false);
+  featureUnlockedRef.current = featureUnlocked;
+
+  const persistSlotsIfEnabled = useCallback((nextSlots: AccountSlotDraft[]) => {
     if (localStorage.getItem('migpy_device_lock') === '1') {
       if (slotPersistTimerRef.current) {
         clearTimeout(slotPersistTimerRef.current);
@@ -207,13 +221,32 @@ export default function App() {
       slotPersistTimerRef.current = setTimeout(() => {
         slotPersistTimerRef.current = null;
         try {
-          localStorage.setItem('migpy_active_slots_v1', JSON.stringify(clamped));
+          localStorage.setItem('migpy_active_slots_v1', JSON.stringify(nextSlots));
         } catch {
           // ignore quota errors
         }
       }, 250);
     }
   }, []);
+
+  useEffect(() => {
+    if (!featureUnlocked) {
+      setSlots((prev) => {
+        if (prev.length <= MAX_LOGIN_SLOTS) return prev;
+        const clamped = clampSlotsToMaxTen(prev);
+        persistSlotsIfEnabled(clamped);
+        return clamped;
+      });
+    }
+  }, [featureUnlocked, persistSlotsIfEnabled]);
+
+  const handleChangeSlots = useCallback((next: AccountSlotDraft[]) => {
+    const normalized = featureUnlockedRef.current
+      ? normalizeSlotsDynamic(next)
+      : clampSlotsToMaxTen(next);
+    setSlots(normalized);
+    persistSlotsIfEnabled(normalized);
+  }, [persistSlotsIfEnabled]);
 
   const handleChangeTheme = useCallback((next: UiThemeId) => {
     setThemeId(next);
@@ -230,8 +263,15 @@ export default function App() {
     } catch {
       // still lock locally
     }
+    featureUnlockedRef.current = false;
     setFeatureUnlocked(false);
-  }, []);
+    setSlots((prev) => {
+      if (prev.length <= MAX_LOGIN_SLOTS) return prev;
+      const clamped = clampSlotsToMaxTen(prev);
+      persistSlotsIfEnabled(clamped);
+      return clamped;
+    });
+  }, [persistSlotsIfEnabled]);
 
   return (
     <div className={`min-h-screen flex flex-col ${theme.pageBg}`}>
@@ -280,6 +320,7 @@ export default function App() {
                 bridgeConnected={bridgeConnected}
                 slots={slots}
                 onChangeSlots={handleChangeSlots}
+                allowExtraSlots={featureUnlocked}
                 onNotify={notify}
               />
             </TabFreezeGate>

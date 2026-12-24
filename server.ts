@@ -387,7 +387,11 @@ async function startServer(): Promise<void> {
       const { slots } = (req.body ?? {}) as {
         slots?: Array<{ slotIndex: number; username: string; password: string; invisible?: boolean }>;
       };
-      const result = await engine.loginSlotsBatch(Array.isArray(slots) ? slots : []);
+      const allowExtraSlots = Boolean(req.migSession?.unlockedGuardFlood);
+      const result = await engine.loginSlotsBatch(
+        Array.isArray(slots) ? slots : [],
+        allowExtraSlots ? { maxSlots: null } : { maxSlots: 10 }
+      );
       res.json({ ok: true, ...result, snapshot: engine.getSnapshot() });
     } catch (err) {
       res.status(400).json({ ok: false, error: (err as Error).message });

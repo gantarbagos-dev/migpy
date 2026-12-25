@@ -149,7 +149,7 @@ export const AnalysModal: React.FC<AnalysModalProps> = memo(({
                 <div className={`rounded-xl border p-3 ${theme.inputBg} ${theme.cardBorder}`}>
                   <p className="text-[11px] font-semibold uppercase text-slate-400">Loop</p>
                   <p className="mt-1 font-mono text-xl font-bold tabular-nums">
-                    {voteKickRun.currentLoop}/{voteKickRun.totalLoops}
+                    {voteKickRun.currentLoop}/{voteKickRun.totalLoops > 0 ? voteKickRun.totalLoops : '∞'}
                   </p>
                 </div>
               </div>

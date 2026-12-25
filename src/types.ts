@@ -126,6 +126,7 @@ export interface VoteKickConfig {
   whitelist: string[];
   suicideEnabled?: boolean;
   suicideCount?: number;
+  autoKickLoop?: boolean;
 }
 
 export interface VoteKickRunState {

@@ -503,8 +503,8 @@ export function encodeAppFrameProtobuf(payload: Record<string, unknown>): Buffer
   return encodeBytesField(1, Buffer.from(JSON.stringify(payload), 'utf8'));
 }
 
-export function decodeAppEventJson(payload: Buffer): Record<string, unknown> | null {
-  if (!payload || payload.length === 0) return null;
+export function decodeAppEventJson(payload: Buffer, depth = 0): Record<string, unknown> | null {
+  if (!payload || payload.length === 0 || depth > 4) return null;
   const trimmed = payload.toString('utf8').trim();
   if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
     try {
@@ -517,7 +517,7 @@ export function decodeAppEventJson(payload: Buffer): Record<string, unknown> | n
     }
   }
   for (const entry of decodeProtobufEntries(payload)) {
-    if (entry.wireType === 2 && entry.bytes) {
+    if (entry.wireType === 2 && entry.bytes && entry.bytes.length > 0) {
       const candidate = entry.bytes.toString('utf8').trim();
       if (candidate.startsWith('{') && candidate.endsWith('}')) {
         try {
@@ -526,8 +526,12 @@ export function decodeAppEventJson(payload: Buffer): Record<string, unknown> | n
             return parsed as Record<string, unknown>;
           }
         } catch {
-          // continue
+          // continue to nested check
         }
+      }
+      if (depth < 4 && entry.bytes.length >= 4) {
+        const nested = decodeAppEventJson(entry.bytes, depth + 1);
+        if (nested) return nested;
       }
     }
   }

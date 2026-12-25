@@ -10,6 +10,7 @@ import {
   FolderOpen,
   List,
   RotateCcw,
+  RotateCw,
   Save,
   Send,
   Shuffle,
@@ -148,15 +149,14 @@ function normalizeDuelConfigPatch(raw: Record<string, unknown>): Partial<VoteKic
   if (raw.targetOrder === 'ascending' || raw.targetOrder === 'descending' || raw.targetOrder === 'random') {
     out.targetOrder = raw.targetOrder;
   }
-  if (raw.kickMethod === 'smart') {
-    out.kickMethod = 'smart';
+  if (raw.kickMethod === 'rotary' || raw.kickMethod === 'smart') {
+    out.kickMethod = 'rotary';
   } else if (raw.kickMethod === 'wave') {
     out.kickMethod = 'wave';
   } else if (
     raw.kickMethod === 'paralel' ||
     raw.kickMethod === 'parallel' ||
-    raw.kickMethod === 'loop-tail' ||
-    raw.kickMethod === 'rotary'
+    raw.kickMethod === 'loop-tail'
   ) {
     out.kickMethod = 'paralel';
   }
@@ -1654,7 +1654,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                 [
                   { id: 'paralel', label: 'Paralel', Icon: Zap },
                   { id: 'wave', label: 'Wave', Icon: Waves },
-                  { id: 'smart', label: 'Smart', Icon: Crosshair },
+                  { id: 'rotary', label: 'Rotary', Icon: RotateCw },
                 ] as Array<{ id: KickMethod; label: string; Icon: React.ComponentType<{ className?: string }> }>
               ).map(({ id, label, Icon }) => {
                 const active = localCfg.kickMethod === id;

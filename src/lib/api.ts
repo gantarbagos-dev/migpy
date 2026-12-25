@@ -242,9 +242,9 @@ const EMPTY_SNAPSHOT: MigPyEngineSnapshot = {
   roomEvents: [],
   voteKickConfig: {
     roomId: '',
-    timerKickAllMs: 1000,
+    timerKickAllMs: 2000,
     kickLimitPerSec: 50,
-    delaySocketMs: 0,
+    delaySocketMs: 1,
     delayTargetMs: 5,
     delayMs: 0,
     loopCount: 120,

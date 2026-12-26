@@ -461,25 +461,25 @@ class LocalMigServer private constructor(private val assets: AssetManager) {
                 }
 
                 method == "POST" && path.startsWith("/api/accounts/") && path.endsWith("/refresh") -> {
-                    val id = path.removePrefix("/api/accounts/").removeSuffix("/refresh")
+                    val id = java.net.URLDecoder.decode(path.removePrefix("/api/accounts/").removeSuffix("/refresh"), "UTF-8")
                     engine.refreshAccountToken(id)
                     writeJson(output, 200, headers, JSONObject().put("ok", true).put("snapshot", engine.getSnapshot()))
                 }
 
                 method == "POST" && path.startsWith("/api/accounts/") && path.endsWith("/reconnect") -> {
-                    val id = path.removePrefix("/api/accounts/").removeSuffix("/reconnect")
+                    val id = java.net.URLDecoder.decode(path.removePrefix("/api/accounts/").removeSuffix("/reconnect"), "UTF-8")
                     engine.reconnectAccountUdp(id)
                     writeJson(output, 200, headers, JSONObject().put("ok", true).put("snapshot", engine.getSnapshot()))
                 }
 
                 method == "POST" && path.startsWith("/api/accounts/") && path.endsWith("/logout") -> {
-                    val id = path.removePrefix("/api/accounts/").removeSuffix("/logout")
+                    val id = java.net.URLDecoder.decode(path.removePrefix("/api/accounts/").removeSuffix("/logout"), "UTF-8")
                     engine.logoutAccount(id)
                     writeJson(output, 200, headers, JSONObject().put("ok", true).put("snapshot", engine.getSnapshot()))
                 }
 
                 method == "DELETE" && path.startsWith("/api/accounts/") -> {
-                    val id = path.removePrefix("/api/accounts/")
+                    val id = java.net.URLDecoder.decode(path.removePrefix("/api/accounts/"), "UTF-8")
                     engine.removeAccount(id)
                     writeJson(output, 200, headers, JSONObject().put("ok", true).put("snapshot", engine.getSnapshot()))
                 }

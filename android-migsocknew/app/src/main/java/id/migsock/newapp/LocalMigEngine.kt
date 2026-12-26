@@ -1,6 +1,8 @@
 package id.migsock.newapp
 
 import android.util.Base64
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -49,13 +51,23 @@ class LocalMigEngine {
     private val destroyed = AtomicBoolean(false)
 
     private val httpClient = OkHttpClient.Builder()
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 128
+            maxRequestsPerHost = 64
+        })
+        .connectionPool(ConnectionPool(32, 2, TimeUnit.MINUTES))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    private val scheduler: ScheduledExecutorService = Executors.newScheduledThreadPool(4)
+    private val scheduler: ScheduledExecutorService = Executors.newScheduledThreadPool(6)
     private val workerExecutor = Executors.newCachedThreadPool()
+
+    private val accountsLock = Any()
+    private val snapshotLock = Any()
+    private val emitLock = Any()
+    private val udpResolveLock = Any()
 
     private val listeners = CopyOnWriteArrayList<(JSONObject) -> Unit>()
     private val emitPending = AtomicBoolean(false)
@@ -136,6 +148,7 @@ class LocalMigEngine {
         @Volatile var pendingJoinRoom: String? = null
         @Volatile var pendingJoinCallback: ((Boolean) -> Unit)? = null
         @Volatile var pendingJoinTimer: ScheduledFuture<*>? = null
+        val loginGeneration = AtomicLong(0L)
         val sendLock = Any()
     }
 
@@ -256,11 +269,14 @@ class LocalMigEngine {
 
     private fun emitNow() {
         if (destroyed.get()) return
-        val snap = getSnapshot()
-        for (l in listeners) {
-            try {
-                l(snap)
-            } catch (_: Throwable) {
+        synchronized(emitLock) {
+            if (destroyed.get()) return
+            val snap = getSnapshot()
+            for (l in listeners) {
+                try {
+                    l(snap)
+                } catch (_: Throwable) {
+                }
             }
         }
     }
@@ -351,6 +367,7 @@ class LocalMigEngine {
     fun updateConfig(patch: JSONObject): JSONObject {
         if (patch.has("restBaseUrl")) {
             val raw = patch.optString("restBaseUrl", "").trim().trimEnd('/')
+                .replace(Regex("/v1$", RegexOption.IGNORE_CASE), "")
             if (raw.isNotEmpty()) {
                 restBaseUrl = if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) raw else "https://$raw"
             }
@@ -391,13 +408,33 @@ class LocalMigEngine {
     // ==================== REST HELPERS ====================
 
     private fun parseNumericBalance(data: JSONObject): Double {
-        val keys = listOf("balance", "credits", "credit", "coin", "coins")
-        for (k in keys) {
-            if (!data.has(k) || data.isNull(k)) continue
-            val v = data.opt(k)
+        val nestedWallet = data.optJSONObject("wallet")
+        val nestedUser = data.optJSONObject("user")
+        val nestedProfile = data.optJSONObject("profile")
+        val candidates = listOf(
+            data.opt("credit"),
+            data.opt("credits"),
+            data.opt("balance"),
+            data.opt("balanceAfter"),
+            data.opt("coin"),
+            data.opt("coins"),
+            nestedWallet?.opt("balance"),
+            nestedWallet?.opt("credit"),
+            nestedWallet?.opt("credits"),
+            nestedUser?.opt("credit"),
+            nestedUser?.opt("credits"),
+            nestedUser?.opt("balance"),
+            nestedProfile?.opt("credit"),
+            nestedProfile?.opt("balance")
+        )
+        for (v in candidates) {
+            if (v == null || v === JSONObject.NULL) continue
             when (v) {
-                is Number -> return v.toDouble()
-                is String -> v.trim().toDoubleOrNull()?.let { return it }
+                is Number -> {
+                    val d = v.toDouble()
+                    if (d.isFinite()) return d
+                }
+                is String -> v.trim().toDoubleOrNull()?.let { if (it.isFinite()) return it }
             }
         }
         return 0.0
@@ -543,36 +580,70 @@ class LocalMigEngine {
         if (cleanUser.isEmpty()) throw IllegalArgumentException("Username wajib diisi.")
         if (password.isEmpty()) throw IllegalArgumentException("Password wajib diisi.")
 
-        val existing = if (slotIndex != null) {
-            accounts.values.firstOrNull { it.slotIndex == slotIndex }
-        } else {
-            accounts.values.firstOrNull { it.username.equals(cleanUser, true) }
+        synchronized(accountsLock) {
+            if (slotIndex != null) {
+                for ((otherId, other) in accounts.entries.toList()) {
+                    if (other.slotIndex == slotIndex && !other.username.equals(cleanUser, true)) {
+                        if (other.phase == "disconnected" || other.phase == "error") {
+                            other.manualDisconnect = true
+                            other.autoReconnect = false
+                            other.loginGeneration.incrementAndGet()
+                            closeUdpSocketOnly(other)
+                            other.refreshTimer?.cancel(false)
+                            accounts.remove(otherId)
+                        } else {
+                            other.slotIndex = null
+                        }
+                    }
+                }
+            }
+
+            val existing = accounts.values.firstOrNull { it.username.equals(cleanUser, true) }
+            if (existing != null) {
+                existing.password = password
+                existing.invisible = invisible
+                if (slotIndex != null) {
+                    existing.slotIndex = slotIndex
+                }
+                return existing
+            }
+
+            val slug = cleanUser.lowercase(Locale.US).replace(Regex("[^a-z0-9_-]"), "")
+            val suffix = UUID.randomUUID().toString().replace("-", "").take(6)
+            val id = "acc-$slug-$suffix"
+            val acc = InternalAccount(id, slotIndex, cleanUser, password, invisible)
+            accounts[id] = acc
+            return acc
         }
-        if (existing != null) {
-            existing.username = cleanUser
-            existing.password = password
-            existing.invisible = invisible
-            existing.slotIndex = slotIndex
-            return existing
-        }
-        val id = if (slotIndex != null) "slot-$slotIndex" else "acc-${UUID.randomUUID().toString().take(8)}"
-        val acc = InternalAccount(id, slotIndex, cleanUser, password, invisible)
-        accounts[id] = acc
-        return acc
     }
 
-    fun loginAccount(username: String, password: String, invisible: Boolean, slotIndex: Int?, connectUdp: Boolean = true): JSONObject {
+    fun loginAccount(
+        username: String,
+        password: String,
+        invisible: Boolean,
+        slotIndex: Int?,
+        connectUdp: Boolean = true,
+        suppressEmit: Boolean = false
+    ): JSONObject {
         val acc = getOrCreateAccount(username, password, invisible, slotIndex)
+        val myLoginGen = acc.loginGeneration.incrementAndGet()
         acc.manualDisconnect = false
         acc.autoReconnect = true
         acc.lastError = null
         acc.lastErrorCode = null
         acc.phase = "rest_logging_in"
-        emitNow()
+        if (suppressEmit) {
+            scheduleEmit(25L)
+        } else {
+            emitNow()
+        }
 
         addLog("rest", acc.id, acc.username, "REST", "POST /v1/login", payload = JSONObject().put("username", acc.username))
         try {
             val res = restLoginCall(acc.username, acc.password, acc.invisible)
+            if (destroyed.get() || acc.manualDisconnect || acc.loginGeneration.get() != myLoginGen || accounts[acc.id] !== acc) {
+                throw IllegalStateException("Login dibatalkan karena akun sudah logout.")
+            }
             acc.username = res.username
             acc.userId = res.username
             acc.token = res.token
@@ -594,17 +665,35 @@ class LocalMigEngine {
             addLog("recv", acc.id, acc.username, "REST", "POST /v1/login -> success", payload = JSONObject().put("balance", acc.balance))
             scheduleTokenRefresh(acc, res.expiresIn)
             if (connectUdp) {
-                startUdpHandshake(acc, 0)
+                startUdpHandshake(acc, 0, suppressEmit)
             } else {
                 acc.phase = "disconnected"
             }
-            emitNow()
+            if (suppressEmit) {
+                scheduleEmit(25L)
+            } else {
+                emitNow()
+            }
             return mapAccountState(acc)
         } catch (err: Throwable) {
-            acc.phase = "error"
-            acc.lastError = err.message ?: "Login gagal."
-            acc.lastErrorCode = "REST_LOGIN_FAILED"
-            emitNow()
+            if (!destroyed.get() && !acc.manualDisconnect && acc.loginGeneration.get() == myLoginGen && accounts[acc.id] === acc) {
+                acc.phase = "error"
+                acc.lastError = err.message ?: "Login gagal."
+                acc.lastErrorCode = "REST_LOGIN_FAILED"
+                acc.token = null
+                acc.tokenType = "Bearer"
+                acc.refreshToken = null
+                acc.tokenExpiresAtMs = null
+                acc.loginCookies.clear()
+                acc.loginHeaders.clear()
+                acc.balance = 0.0
+                acc.profile = null
+                if (suppressEmit) {
+                    scheduleEmit(25L)
+                } else {
+                    emitNow()
+                }
+            }
             throw err
         }
     }
@@ -647,7 +736,7 @@ class LocalMigEngine {
                 val p = item.optString("password", "")
                 val inv = item.optBoolean("invisible", false)
                 try {
-                    loginAccount(u, p, inv, slotIndex, true)
+                    loginAccount(u, p, inv, slotIndex, true, true)
                     succeeded.incrementAndGet()
                 } catch (err: Throwable) {
                     failedByIndex[idx] = JSONObject()
@@ -660,7 +749,7 @@ class LocalMigEngine {
 
         for (i in futures.indices) {
             try {
-                futures[i].get(25, TimeUnit.SECONDS)
+                futures[i].get(45, TimeUnit.SECONDS)
             } catch (err: Throwable) {
                 if (failedByIndex[i] == null) {
                     failedByIndex[i] = JSONObject()
@@ -710,6 +799,9 @@ class LocalMigEngine {
                         mergeSessionHeaders(acc.loginHeaders, resp, data)
                     }
                     if (resp.isSuccessful && body.optString("status") == "success" && data.optString("token").isNotEmpty()) {
+                        if (destroyed.get() || acc.manualDisconnect || (accountId != "guard" && accounts[accountId] !== acc)) {
+                            return
+                        }
                         acc.token = data.optString("token")
                         data.optString("tokenType").takeIf { it.isNotBlank() }?.let { acc.tokenType = it }
                         data.optString("refreshToken").takeIf { it.isNotBlank() }?.let { acc.refreshToken = it }
@@ -742,6 +834,7 @@ class LocalMigEngine {
 
     fun logoutAccount(accountId: String, suppressEmit: Boolean = false) {
         val acc = accounts[accountId] ?: return
+        acc.loginGeneration.incrementAndGet()
         acc.manualDisconnect = true
         acc.autoReconnect = false
         val roomsToLeave = HashSet<String>()
@@ -795,15 +888,105 @@ class LocalMigEngine {
     }
 
     fun disconnectAll(roomId: String?) {
-        val ids = accounts.keys.toList()
-        for (id in ids) {
-            val acc = accounts[id] ?: continue
-            if (!roomId.isNullOrBlank() && acc.phase == "ready") {
-                try { leaveRoom(roomId, acc.id, true) } catch (_: Throwable) {}
+        val fallbackRooms = LinkedHashMap<String, String>()
+        fun addFallbackRoom(r: String?) {
+            val clean = r?.trim().orEmpty()
+            if (clean.isNotEmpty()) {
+                val lower = clean.lowercase(Locale.US)
+                if (!fallbackRooms.containsKey(lower)) fallbackRooms[lower] = clean
             }
-            logoutAccount(id, true)
         }
-        accounts.clear()
+        addFallbackRoom(roomId)
+        addFallbackRoom(vkRoomId)
+        for (roomKey in rooms.keys.toList()) {
+            addFallbackRoom(roomKey)
+        }
+
+        val targets = accounts.values.sortedWith(
+            compareBy({ it.slotIndex ?: Int.MAX_VALUE }, { it.username.lowercase(Locale.US) })
+        )
+        val roomsByAccId = HashMap<String, List<String>>()
+
+        for (acc in targets) {
+            acc.loginGeneration.incrementAndGet()
+            acc.manualDisconnect = true
+            acc.autoReconnect = false
+            val perAccRooms = LinkedHashMap<String, String>()
+            fun pushRoom(r: String?) {
+                val clean = r?.trim().orEmpty()
+                if (clean.isNotEmpty()) {
+                    val lower = clean.lowercase(Locale.US)
+                    if (!perAccRooms.containsKey(lower)) perAccRooms[lower] = clean
+                }
+            }
+            for (r in acc.joinedRooms.toList()) pushRoom(r)
+            pushRoom(acc.activeRoom)
+            pushRoom(acc.pendingJoinRoom)
+            for (r in acc.desiredRooms.toList()) pushRoom(r)
+            for (r in fallbackRooms.values) pushRoom(r)
+            roomsByAccId[acc.id] = perAccRooms.values.toList()
+
+            acc.pendingJoinTimer?.cancel(false)
+            acc.pendingJoinTimer = null
+            acc.pendingJoinCallback?.invoke(false)
+            acc.pendingJoinCallback = null
+            acc.pendingJoinRoom = null
+            acc.joinedRooms.clear()
+            acc.desiredRooms.clear()
+            acc.activeRoom = null
+            acc.balance = 0.0
+        }
+
+        // Stop duel/flood state just like server mode
+        cancelVoteKick.set(true)
+        voteKickRunId.incrementAndGet()
+        vkRunning = false
+        resetVoteTimerInternal()
+        kickedTargets.clear()
+        kickedTargetsOrdered.clear()
+        suicideTargetByRoom.clear()
+        autoSuicidedByRoom.clear()
+        suicideVotedByKey.clear()
+        rooms.clear()
+        cancelFlood.set(true)
+        floodRunId.incrementAndGet()
+        floodRunning = false
+
+        var sentLeave = false
+        val readyTargets = targets.filter { it.phase == "ready" && it.udpSocket != null && it.udpSessionId != 0L && it.sessionKey != null }
+        for ((idx, acc) in readyTargets.withIndex()) {
+            acc.cachedRoutingToken = null
+            val roomList = roomsByAccId[acc.id].orEmpty()
+            for (targetRoom in roomList) {
+                try {
+                    val ok = sendAuthenticatedFrame(
+                        acc,
+                        MigPyProtocol.OP_LEAVE,
+                        21,
+                        MigPyProtocol.encodeRoomRefBody(targetRoom),
+                        true,
+                        targetRoom,
+                        "OP_LEAVE",
+                        true
+                    )
+                    if (ok) sentLeave = true
+                } catch (_: Throwable) {
+                }
+            }
+            if (!destroyed.get() && idx < readyTargets.size - 1 && roomList.isNotEmpty()) {
+                sleepQuiet(25L)
+            }
+        }
+        if (sentLeave && !destroyed.get()) {
+            sleepQuiet(100L)
+        }
+
+        synchronized(accountsLock) {
+            for (id in accounts.keys.toList()) {
+                logoutAccount(id, true)
+            }
+            accounts.clear()
+        }
         emitNow()
     }
 
@@ -815,11 +998,18 @@ class LocalMigEngine {
         if (cached != null && cachedUdpHostName == udpHost && now - cachedUdpResolvedAtMs < 60_000L) {
             return cached
         }
-        val resolved = InetAddress.getByName(udpHost)
-        cachedUdpAddress = resolved
-        cachedUdpHostName = udpHost
-        cachedUdpResolvedAtMs = now
-        return resolved
+        synchronized(udpResolveLock) {
+            val nowInner = System.currentTimeMillis()
+            val cachedInner = cachedUdpAddress
+            if (cachedInner != null && cachedUdpHostName == udpHost && nowInner - cachedUdpResolvedAtMs < 60_000L) {
+                return cachedInner
+            }
+            val resolved = InetAddress.getByName(udpHost)
+            cachedUdpAddress = resolved
+            cachedUdpHostName = udpHost
+            cachedUdpResolvedAtMs = nowInner
+            return resolved
+        }
     }
 
     private fun closeUdpSocketOnly(acc: InternalAccount) {
@@ -839,13 +1029,13 @@ class LocalMigEngine {
         try { sock?.close() } catch (_: Throwable) {}
     }
 
-    private fun startUdpHandshake(acc: InternalAccount, retryAttempt: Int) {
+    private fun startUdpHandshake(acc: InternalAccount, retryAttempt: Int, suppressEmit: Boolean = false) {
         if (destroyed.get() || acc.manualDisconnect || acc.token.isNullOrBlank()) return
         closeUdpSocketOnly(acc)
         acc.authRetryCount = retryAttempt
         acc.phase = "udp_hello"
         acc.clientNonce = MigPyProtocol.randomBytes(16)
-        emitNow()
+        if (suppressEmit) scheduleEmit(25L) else emitNow()
 
         val sock = try {
             DatagramSocket().apply {
@@ -993,6 +1183,7 @@ class LocalMigEngine {
     }
 
     private fun handleUdpDatagram(acc: InternalAccount, raw: ByteArray) {
+        if (destroyed.get() || acc.manualDisconnect || (acc !== guardAccount && accounts[acc.id] !== acc)) return
         val env = MigPyProtocol.parseProtobufMap(raw)
         val opcode = env[2]?.varint?.toInt() ?: 0
         acc.lastIncomingAtMs = System.currentTimeMillis()
@@ -2509,48 +2700,50 @@ class LocalMigEngine {
     }
 
     fun getSnapshot(includeLogs: Boolean = false, includeRoomEvents: Boolean = false): JSONObject {
-        val sortedAccounts = accounts.values.sortedWith(
-            compareBy({ it.slotIndex ?: Int.MAX_VALUE }, { it.username.lowercase(Locale.US) })
-        )
-        val accountsArr = JSONArray()
-        sortedAccounts.forEach { accountsArr.put(mapAccountState(it)) }
+        synchronized(snapshotLock) {
+            val sortedAccounts = accounts.values.sortedWith(
+                compareBy({ it.slotIndex ?: Int.MAX_VALUE }, { it.username.lowercase(Locale.US) })
+            )
+            val accountsArr = JSONArray()
+            sortedAccounts.forEach { accountsArr.put(mapAccountState(it)) }
 
-        val roomsObj = JSONObject()
-        for ((k, v) in rooms) roomsObj.put(k, v)
+            val roomsObj = JSONObject()
+            for ((k, v) in rooms) roomsObj.put(k, v)
 
-        val eventsArr = JSONArray()
-        val logsArr = JSONArray()
-        synchronized(listLock) {
-            if (includeRoomEvents) roomEvents.forEach { eventsArr.put(it) }
-            if (includeLogs) logs.forEach { logsArr.put(it) }
-        }
+            val eventsArr = JSONArray()
+            val logsArr = JSONArray()
+            synchronized(listLock) {
+                if (includeRoomEvents) roomEvents.forEach { eventsArr.put(it) }
+                if (includeLogs) logs.forEach { logsArr.put(it) }
+            }
 
-        return JSONObject().apply {
-            put("engineInstanceId", engineInstanceId)
-            put("snapshotSeq", snapshotSeq.getAndIncrement())
-            put("serverTimeMs", System.currentTimeMillis())
-            put("config", buildConfigJson())
-            put("accounts", accountsArr)
-            put("rooms", roomsObj)
-            put("roomEvents", eventsArr)
-            put("voteKickConfig", buildVoteKickConfigJson())
-            put("voteKickRun", JSONObject().apply {
-                put("running", vkRunning)
-                put("sent", vkSent)
-                put("succeeded", vkSucceeded)
-                put("failed", vkFailed)
-                put("currentLoop", vkCurrentLoop)
-                put("totalLoops", vkTotalLoops)
-                put("startedAt", vkStartedAt ?: JSONObject.NULL)
-                put("lastResult", vkLastResult ?: JSONObject.NULL)
-            })
-            put("voteTimer", buildVoteTimerJson())
-            put("kickedTargets", buildKickedTargetsArray())
-            put("bank", buildBankJson())
-            put("flatRun", buildFlatRunJson())
-            put("floodRun", buildFloodJson())
-            put("guard", buildGuardJson())
-            put("logs", logsArr)
+            return JSONObject().apply {
+                put("engineInstanceId", engineInstanceId)
+                put("snapshotSeq", snapshotSeq.getAndIncrement())
+                put("serverTimeMs", System.currentTimeMillis())
+                put("config", buildConfigJson())
+                put("accounts", accountsArr)
+                put("rooms", roomsObj)
+                put("roomEvents", eventsArr)
+                put("voteKickConfig", buildVoteKickConfigJson())
+                put("voteKickRun", JSONObject().apply {
+                    put("running", vkRunning)
+                    put("sent", vkSent)
+                    put("succeeded", vkSucceeded)
+                    put("failed", vkFailed)
+                    put("currentLoop", vkCurrentLoop)
+                    put("totalLoops", vkTotalLoops)
+                    put("startedAt", vkStartedAt ?: JSONObject.NULL)
+                    put("lastResult", vkLastResult ?: JSONObject.NULL)
+                })
+                put("voteTimer", buildVoteTimerJson())
+                put("kickedTargets", buildKickedTargetsArray())
+                put("bank", buildBankJson())
+                put("flatRun", buildFlatRunJson())
+                put("floodRun", buildFloodJson())
+                put("guard", buildGuardJson())
+                put("logs", logsArr)
+            }
         }
     }
 

@@ -643,26 +643,29 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
               aria-label="Mode slot login"
               className={`inline-flex h-9 shrink-0 items-center rounded-xl border p-0.5 ${theme.inputBg} ${theme.inputBorder}`}
             >
-              <button
-                type="button"
-                aria-pressed={slotMode === 'duel'}
-                onClick={() => onChangeSlotMode?.('duel')}
-                className={`h-full rounded-lg px-2.5 text-[11px] font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors ${
-                  slotMode === 'duel' ? theme.limeBtn : theme.textMuted
-                }`}
-              >
-                DUEL
-              </button>
-              <button
-                type="button"
-                aria-pressed={slotMode === 'flood'}
-                onClick={() => onChangeSlotMode?.('flood')}
-                className={`h-full rounded-lg px-2.5 text-[11px] font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors ${
-                  slotMode === 'flood' ? theme.limeBtn : theme.textMuted
-                }`}
-              >
-                FLOOD
-              </button>
+              {connectionMode === 'localhost' ? (
+                <button
+                  type="button"
+                  aria-pressed={slotMode === 'flood'}
+                  onClick={() => onChangeSlotMode?.('flood')}
+                  className={`h-full rounded-lg px-2.5 text-[11px] font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors ${
+                    slotMode === 'flood' ? theme.limeBtn : theme.textMuted
+                  }`}
+                >
+                  FLOOD
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  aria-pressed={slotMode === 'duel'}
+                  onClick={() => onChangeSlotMode?.('duel')}
+                  className={`h-full rounded-lg px-2.5 text-[11px] font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors ${
+                    slotMode === 'duel' ? theme.limeBtn : theme.textMuted
+                  }`}
+                >
+                  DUEL
+                </button>
+              )}
             </div>
             <input
               ref={fileInputRef}

@@ -501,12 +501,16 @@ export default function App() {
     : NAV_ITEMS.filter((item) => item.id !== 'flood');
 
   useEffect(() => {
+    const targetSlotMode = isLocalMode ? 'flood' : 'duel';
+    if (slotMode !== targetSlotMode) {
+      handleChangeSlotMode(targetSlotMode);
+    }
     if (isLocalMode && activeTab !== 'setting' && activeTab !== 'flood') {
       setActiveTab('setting');
     } else if (!isLocalMode && activeTab === 'flood') {
       setActiveTab('setting');
     }
-  }, [isLocalMode, activeTab]);
+  }, [isLocalMode, activeTab, slotMode, handleChangeSlotMode]);
 
   if (!accessUser) {
     if (restoringSession) {

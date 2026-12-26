@@ -3346,7 +3346,11 @@ class LocalMigEngine {
                         donors.removeAt(0)
                         continue
                     }
-                    val dTok = donor.acc.token ?: run { donors.removeAt(0); continue }
+                    val dTok = donor.acc.token
+                    if (dTok == null) {
+                        donors.removeAt(0)
+                        continue
+                    }
                     flatSentCount++
                     val res = performTransfer(
                         dTok,

@@ -59,7 +59,7 @@ class LocalMigServer private constructor(private val assets: AssetManager) {
     private val sessions = ConcurrentHashMap<String, ClientSession>()
 
     private val noDelaySocketFactory = object : javax.net.SocketFactory() {
-        private val delegate = getDefault()
+        private val delegate = javax.net.SocketFactory.getDefault()
         private fun tune(socket: Socket): Socket {
             try { socket.tcpNoDelay = true } catch (_: Throwable) {}
             return socket

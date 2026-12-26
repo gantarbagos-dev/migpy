@@ -269,7 +269,7 @@ class LocalMigEngine {
         if (destroyed.get()) return
         if (!emitPending.compareAndSet(false, true)) return
         try {
-            scheduler.schedule({
+            scheduler.schedule(Runnable {
                 emitPending.set(false)
                 emitNow()
             }, delayMs, TimeUnit.MILLISECONDS)
@@ -627,7 +627,7 @@ class LocalMigEngine {
         val failCount = AtomicInteger(0)
         val results = CopyOnWriteArrayList<JSONObject>()
         val futures = list.map { item ->
-            workerExecutor.submit {
+            workerExecutor.submit(Runnable {
                 val slotIndex = item.optInt("slotIndex")
                 val u = item.optString("username", "").trim()
                 val p = item.optString("password", "")
@@ -640,7 +640,7 @@ class LocalMigEngine {
                     failCount.incrementAndGet()
                     results.add(JSONObject().put("slotIndex", slotIndex).put("username", u).put("ok", false).put("error", err.message ?: "Login gagal"))
                 }
-            }
+            })
         }
         for (f in futures) {
             try { f.get(25, TimeUnit.SECONDS) } catch (_: Throwable) {}
@@ -657,7 +657,7 @@ class LocalMigEngine {
     private fun scheduleTokenRefresh(acc: InternalAccount, expiresInSec: Long) {
         acc.refreshTimer?.cancel(false)
         val refreshDelayMs = max(30_000L, (expiresInSec - 30L) * 1000L)
-        acc.refreshTimer = scheduler.schedule({
+        acc.refreshTimer = scheduler.schedule(Runnable {
             if (!destroyed.get() && !acc.manualDisconnect && acc.refreshToken != null) {
                 try { refreshAccountToken(if (acc === guardAccount) "guard" else acc.id) } catch (_: Throwable) {}
             }
@@ -822,7 +822,7 @@ class LocalMigEngine {
         acc.udpThread = recvThread
         recvThread.start()
 
-        acc.authTimer = scheduler.schedule({
+        acc.authTimer = scheduler.schedule(Runnable {
             if (acc.udpSocket === sock && acc.phase != "ready") {
                 handleAuthFailure(acc, "Timeout autentikasi UDP ke $udpHost:$udpPort pada tahap ${acc.phase}.")
             }
@@ -854,7 +854,7 @@ class LocalMigEngine {
             acc.phase = "reconnecting"
             acc.lastError = "$reason Mencoba ulang ($nextRetry/$authMaxRetries)..."
             emitNow()
-            acc.reconnectTimer = scheduler.schedule({
+            acc.reconnectTimer = scheduler.schedule(Runnable {
                 if (!destroyed.get() && !acc.manualDisconnect && !acc.token.isNullOrBlank()) {
                     startUdpHandshake(acc, nextRetry)
                 }
@@ -983,7 +983,7 @@ class LocalMigEngine {
                 acc.connectedAt = nowIso()
                 acc.lastError = null
                 acc.lastErrorCode = null
-                addLog("recv", acc.id, acc.username, "UDP", "OP_HELLO_OK (CONNECTED)", opcode, JSONObject().put("sessionId", java.lang.Long.toUnsignedString(sid)))
+                addLog("recv", acc.id, acc.username, "UDP", "OP_HELLO_OK (CONNECTED)", opcode, JSONObject().put("sessionId", sid.toULong().toString()))
                 startKeepAlive(acc)
                 emitNow()
                 try { sendPingForAccount(acc) } catch (_: Throwable) {}
@@ -1203,7 +1203,7 @@ class LocalMigEngine {
     private fun scheduleKickAllOnVoteTimer(roomId: String, durationMs: Long) {
         vtKickAllTimer?.cancel(false)
         val triggerInMs = max(50L, durationMs - vkTimerKickAllMs.coerceAtLeast(0L))
-        vtKickAllTimer = scheduler.schedule({
+        vtKickAllTimer = scheduler.schedule(Runnable {
             if (!destroyed.get() && vtRunning && !vtTriggeredKickAll && vkTargets.isNotEmpty()) {
                 vtTriggeredKickAll = true
                 emitNow()
@@ -1324,7 +1324,7 @@ class LocalMigEngine {
             done.countDown()
         }
         acc.pendingJoinTimer?.cancel(false)
-        acc.pendingJoinTimer = scheduler.schedule({
+        acc.pendingJoinTimer = scheduler.schedule(Runnable {
             resolvePendingJoin(acc, roomId, false)
         }, waitMs, TimeUnit.MILLISECONDS)
         sendAuthenticatedFrame(acc, MigPyProtocol.OP_JOIN, 21, body, true, roomId, "OP_JOIN", floodRunning)
@@ -1359,7 +1359,8 @@ class LocalMigEngine {
         val clean = resolveCanonicalRoom(roomId)
         acc.desiredRooms.removeIf { roomsLooselyMatch(it, clean) }
         acc.joinedRooms.removeIf { roomsLooselyMatch(it, clean) }
-        if (acc.activeRoom != null && roomsLooselyMatch(acc.activeRoom!!, clean)) {
+        val currentActive = acc.activeRoom
+        if (currentActive != null && roomsLooselyMatch(currentActive, clean)) {
             acc.activeRoom = acc.joinedRooms.firstOrNull()
         }
         acc.leftCooldownUntilByRoom[clean.lowercase(Locale.US)] = System.currentTimeMillis() + 5000L
@@ -1608,8 +1609,8 @@ class LocalMigEngine {
         else -> list.sortedBy { it.lowercase(Locale.US) }
     }
 
-    fun runVoteKick(override: JSONObject?): JSONObject {
-        if (override != null) updateVoteKickConfig(override)
+    fun runVoteKick(overridePatch: JSONObject?): JSONObject {
+        if (overridePatch != null) updateVoteKickConfig(overridePatch)
         val roomId = resolveCanonicalRoom(vkRoomId)
         if (roomId.isEmpty()) throw IllegalArgumentException("Nama ROOM wajib diisi.")
         val ready = getSortedReadyAccounts()
@@ -2312,14 +2313,14 @@ class LocalMigEngine {
 
     private fun mapAccountState(acc: InternalAccount): JSONObject = JSONObject().apply {
         put("id", acc.id)
-        if (acc.slotIndex != null) put("slotIndex", acc.slotIndex) else put("slotIndex", JSONObject.NULL)
+        put("slotIndex", acc.slotIndex ?: JSONObject.NULL)
         put("username", acc.username)
         put("invisible", acc.invisible)
         put("phase", acc.phase)
         put("hasToken", !acc.token.isNullOrBlank())
         put("hasRefreshToken", !acc.refreshToken.isNullOrBlank())
         put("tokenExpiresAtMs", acc.tokenExpiresAtMs ?: JSONObject.NULL)
-        put("udpSessionId", if (acc.udpSessionId != 0L) java.lang.Long.toUnsignedString(acc.udpSessionId) else JSONObject.NULL)
+        put("udpSessionId", if (acc.udpSessionId != 0L) acc.udpSessionId.toULong().toString() else JSONObject.NULL)
         put("joinedRooms", listToJsonArray(acc.joinedRooms.toList()))
         put("activeRoom", acc.activeRoom ?: JSONObject.NULL)
         put("balance", acc.balance)

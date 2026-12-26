@@ -576,6 +576,16 @@ class LocalMigServer private constructor(private val assets: AssetManager) {
                     writeJson(output, 200, headers, JSONObject().put("ok", true).put("snapshot", engine.getSnapshot()))
                 }
 
+                method == "POST" && path == "/api/votekick/autoloop/start" -> {
+                    val autoLoop = engine.startAutoLoop(body)
+                    writeJson(output, 200, headers, JSONObject().put("ok", true).put("autoLoop", autoLoop).put("snapshot", engine.getSnapshot()))
+                }
+
+                method == "POST" && path == "/api/votekick/autoloop/stop" -> {
+                    val autoLoop = engine.stopAutoLoop()
+                    writeJson(output, 200, headers, JSONObject().put("ok", true).put("autoLoop", autoLoop).put("snapshot", engine.getSnapshot()))
+                }
+
                 method == "POST" && path == "/api/votekick/suicide" -> {
                     val roomId = if (body.has("roomId") && !body.isNull("roomId")) body.optString("roomId") else null
                     val count = if (body.has("count") && !body.isNull("count")) body.optInt("count") else null

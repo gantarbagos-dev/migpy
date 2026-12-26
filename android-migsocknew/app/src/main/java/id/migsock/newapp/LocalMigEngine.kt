@@ -167,8 +167,8 @@ class LocalMigEngine {
     @Volatile private var vkRoomId: String = ""
     @Volatile private var vkTimerKickAllMs: Long = 2000L
     @Volatile private var vkKickLimitPerSec: Int = 50
-    @Volatile private var vkDelaySocketMs: Long = 1L
-    @Volatile private var vkDelayTargetMs: Long = 5L
+    @Volatile private var vkDelaySocketMs: Double = 1.0
+    @Volatile private var vkDelayTargetMs: Double = 5.0
     @Volatile private var vkDelayMs: Long = 0L
     @Volatile private var vkLoopCount: Int = 120
     @Volatile private var vkTargetOrder: String = "ascending"
@@ -188,6 +188,17 @@ class LocalMigEngine {
     @Volatile private var vkStartedAt: String? = null
     @Volatile private var vkLastResult: String? = null
     private val cancelVoteKick = AtomicBoolean(false)
+
+    // AutoLoop state
+    private val autoLoopRunId = AtomicLong(0L)
+    private val cancelAutoLoop = AtomicBoolean(false)
+    @Volatile private var autoLoopRunning: Boolean = false
+    @Volatile private var autoLoopIntervalMs: Long = 1000L
+    @Volatile private var autoLoopMaxCycles: Int = 0
+    @Volatile private var autoLoopCycle: Int = 0
+    @Volatile private var autoLoopTotalSent: Int = 0
+    @Volatile private var autoLoopStatusText: String = "Siap."
+    @Volatile private var autoLoopWorkerThread: Thread? = null
 
     // Vote timer state
     @Volatile private var vtAwaitingReset: Boolean = false
@@ -945,6 +956,7 @@ class LocalMigEngine {
         cancelVoteKick.set(true)
         voteKickRunId.incrementAndGet()
         vkRunning = false
+        abortAutoLoopInternal(updateStatus = true)
         resetVoteTimerInternal()
         kickedTargets.clear()
         kickedTargetsOrdered.clear()
@@ -1646,19 +1658,118 @@ class LocalMigEngine {
         emitNow()
     }
 
+    private fun resetDuelState(clearAllRooms: Boolean = true, roomIdLower: String = "") {
+        vkRunning = false
+        vkSent = 0
+        vkSucceeded = 0
+        vkFailed = 0
+        vkCurrentLoop = 0
+        vkTotalLoops = 0
+        vkStartedAt = null
+        vkLastResult = null
+        vkTargets = emptyList()
+        kickedTargets.clear()
+        kickedTargetsOrdered.clear()
+        suicideTargetByRoom.clear()
+        autoSuicidedByRoom.clear()
+        suicideVotedByKey.clear()
+        if (clearAllRooms) {
+            rooms.clear()
+        } else if (roomIdLower.isNotEmpty()) {
+            rooms.keys.filter { it.lowercase(Locale.US) == roomIdLower || roomsLooselyMatch(it, roomIdLower) }
+                .forEach { rooms.remove(it) }
+        }
+        resetVoteTimerInternal()
+    }
+
     fun joinRoomAll(roomId: String, configPatch: JSONObject?): JSONObject {
-        if (configPatch != null) updateVoteKickConfig(configPatch)
         val clean = roomId.trim()
-        if (clean.isEmpty()) throw IllegalArgumentException("Nama room wajib diisi.")
+        if (clean.isEmpty()) throw IllegalArgumentException("Nama Room wajib diisi.")
+
         val ready = getSortedReadyAccounts()
-        if (ready.isEmpty()) throw IllegalStateException("Belum ada socket ready.")
+        val prevRoomId = vkRoomId.trim()
+        val hadOtherSocketRoom = ready.any { acc ->
+            acc.joinedRooms.any { !roomsLooselyMatch(it, clean) } ||
+                (acc.activeRoom != null && !roomsLooselyMatch(acc.activeRoom!!, clean))
+        }
+        val isSameRoom = !hadOtherSocketRoom && prevRoomId.isNotEmpty() && roomsLooselyMatch(prevRoomId, clean)
+
+        rooms.clear()
+        if (configPatch != null) {
+            val nextPatch = JSONObject(configPatch.toString())
+            nextPatch.put("roomId", clean)
+            if (!isSameRoom) {
+                nextPatch.put("targets", JSONArray())
+            }
+            updateVoteKickConfig(nextPatch)
+        } else {
+            synchronized(vkLock) { vkRoomId = clean }
+        }
+        if (!isSameRoom) {
+            cancelVoteKick.set(true)
+            voteKickRunId.incrementAndGet()
+            vkRunning = false
+            abortAutoLoopInternal(updateStatus = true)
+            synchronized(vkLock) { vkTargets = emptyList() }
+            kickedTargets.clear()
+            kickedTargetsOrdered.clear()
+            suicideTargetByRoom.clear()
+            autoSuicidedByRoom.clear()
+            suicideVotedByKey.clear()
+        }
+        resetVoteTimerInternal()
+
+        if (ready.isEmpty()) {
+            emitNow()
+            throw IllegalStateException("Belum ada akun dengan sesi UDP ready.")
+        }
+
+        val cooldownUntil = System.currentTimeMillis() + 10_000L
         var sent = 0
         for ((idx, acc) in ready.withIndex()) {
+            acc.leaveDelayTimer?.cancel(false)
+            acc.leaveDelayTimer = null
+            acc.joinGeneration.incrementAndGet()
+            cancelAccountPendingJoin(acc, false)
+
+            // Leave old non-matching rooms when switching rooms
+            val oldRooms = (acc.joinedRooms.toList() + acc.desiredRooms.toList() + listOfNotNull(acc.activeRoom))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !roomsLooselyMatch(it, clean) }
+                .distinctBy { it.lowercase(Locale.US) }
+            for (oldRoom in oldRooms) {
+                acc.leftCooldownUntilByRoom[oldRoom.lowercase(Locale.US)] = cooldownUntil
+                try {
+                    sendAuthenticatedFrame(
+                        acc,
+                        MigPyProtocol.OP_LEAVE,
+                        21,
+                        MigPyProtocol.encodeRoomRefBody(oldRoom),
+                        true,
+                        oldRoom,
+                        "OP_LEAVE",
+                        true
+                    )
+                } catch (_: Throwable) {}
+            }
+            acc.joinedRooms.removeIf { !roomsLooselyMatch(it, clean) }
+            acc.desiredRooms.removeIf { !roomsLooselyMatch(it, clean) }
+            if (acc.activeRoom != null && !roomsLooselyMatch(acc.activeRoom!!, clean)) {
+                acc.activeRoom = acc.joinedRooms.firstOrNull()
+                acc.cachedRoutingToken = null
+            }
+            acc.leftCooldownUntilByRoom.keys.filter { roomsLooselyMatch(it, clean) }
+                .forEach { acc.leftCooldownUntilByRoom.remove(it) }
+
             if (joinRoomInternal(acc, clean)) sent++
             if (idx < ready.size - 1 && ready.size > 10) sleepQuiet(20L)
         }
         emitNow()
-        return JSONObject().put("joinedCount", sent).put("total", ready.size)
+        return JSONObject()
+            .put("joined", sent)
+            .put("joinedCount", sent)
+            .put("totalReady", ready.size)
+            .put("total", ready.size)
     }
 
     fun leaveRoom(roomId: String, accountId: String, skipEmit: Boolean = false) {
@@ -1684,14 +1795,98 @@ class LocalMigEngine {
 
     fun leaveRoomAll(roomId: String): JSONObject {
         val clean = roomId.trim()
-        val ready = getSortedReadyAccounts()
-        var sent = 0
-        for (acc in ready) {
-            leaveRoom(clean, acc.id, true)
-            sent++
+        val roomLower = clean.lowercase(Locale.US)
+        cancelVoteKick.set(true)
+        voteKickRunId.incrementAndGet()
+        abortAutoLoopInternal(updateStatus = true)
+
+        val targets = accounts.values.sortedWith(
+            compareBy({ it.slotIndex ?: Int.MAX_VALUE }, { it.username.lowercase(Locale.US) })
+        )
+        if (targets.isEmpty()) {
+            val hadDuelState = rooms.isNotEmpty() || vkTargets.isNotEmpty() || kickedTargets.isNotEmpty() || vkRunning || vkSent > 0
+            if (hadDuelState) {
+                resetDuelState(clearAllRooms = true, roomIdLower = roomLower)
+                emitNow()
+                return JSONObject().put("remaining", 0).put("totalReady", 0).put("leftCount", 0).put("total", 0)
+            }
+            throw IllegalStateException("Belum ada akun yang terdaftar atau aktif.")
         }
+
+        val cooldownUntil = System.currentTimeMillis() + 10_000L
+        val allRoomNames = LinkedHashSet<String>()
+        var sent = 0
+        var readyCount = 0
+
+        for (acc in targets) {
+            if (acc.phase == "ready") readyCount++
+            acc.leaveDelayTimer?.cancel(false)
+            acc.leaveDelayTimer = null
+            acc.joinGeneration.incrementAndGet()
+            val roomsToLeave = LinkedHashSet<String>()
+            if (clean.isNotEmpty()) roomsToLeave.add(clean)
+            acc.joinedRooms.forEach { if (it.isNotBlank()) roomsToLeave.add(it) }
+            acc.desiredRooms.forEach { if (it.isNotBlank()) roomsToLeave.add(it) }
+            acc.activeRoom?.let { if (it.isNotBlank()) roomsToLeave.add(it) }
+            acc.pendingJoinRoom?.let { if (it.isNotBlank()) roomsToLeave.add(it) }
+            rooms.keys.forEach { if (it.isNotBlank()) roomsToLeave.add(it) }
+
+            cancelAccountPendingJoin(acc, false)
+            acc.joinedRooms.clear()
+            acc.desiredRooms.clear()
+            acc.activeRoom = null
+            acc.cachedRoutingToken = null
+            for (r in roomsToLeave) {
+                acc.leftCooldownUntilByRoom[r.lowercase(Locale.US)] = cooldownUntil
+                allRoomNames.add(r)
+            }
+            if (acc.phase == "ready" && acc.udpSocket != null && acc.udpSessionId != 0L && acc.sessionKey != null) {
+                for (r in roomsToLeave) {
+                    val resolved = resolveCanonicalRoom(r)
+                    if (resolved.isNotEmpty()) {
+                        try {
+                            sendAuthenticatedFrame(
+                                acc,
+                                MigPyProtocol.OP_LEAVE,
+                                21,
+                                MigPyProtocol.encodeRoomRefBody(resolved),
+                                true,
+                                resolved,
+                                "OP_LEAVE",
+                                true
+                            )
+                        } catch (_: Throwable) {}
+                    }
+                }
+                sent++
+            }
+        }
+
+        if (floodRunning) {
+            abortPendingFloodRuns()
+            floodStatusText = if (clean.isNotEmpty()) {
+                "Semua socket leave $clean ($floodSentCount terkirim)."
+            } else {
+                "Semua socket leave room ($floodSentCount terkirim)."
+            }
+        }
+
+        resetDuelState(clearAllRooms = true, roomIdLower = roomLower)
+        vkLastResult = "Dihentikan oleh LEAVE ALL."
+        val summaryRoom = clean.ifEmpty { allRoomNames.firstOrNull() ?: "room" }
+        addRoomEvent(
+            summaryRoom,
+            "left",
+            "${targets.size} socket",
+            "LEAVE ALL: ${targets.size} socket keluar dari room $summaryRoom.",
+            "system"
+        )
         emitNow()
-        return JSONObject().put("leftCount", sent).put("total", ready.size)
+        return JSONObject()
+            .put("remaining", 0)
+            .put("totalReady", readyCount)
+            .put("leftCount", sent)
+            .put("total", readyCount)
     }
 
     fun fetchRoomUsers(rawRoomId: String): JSONObject {
@@ -1804,16 +1999,41 @@ class LocalMigEngine {
     }
 
     fun sendRoomMessageAll(rawRoomId: String, content: String): JSONObject {
+        val roomId = rawRoomId.trim()
+        if (roomId.isEmpty()) throw IllegalArgumentException("Nama Room wajib diisi.")
+        val text = content.trim()
+        if (text.isEmpty()) throw IllegalArgumentException("Isi pesan tidak boleh kosong.")
         val ready = getSortedReadyAccounts()
+        if (ready.isEmpty()) throw IllegalStateException("Belum ada socket UDP yang siap.")
+        val paceMs = when {
+            ready.size > 10 -> 35L
+            ready.size > 1 -> 15L
+            else -> 0L
+        }
+        val kind = if (text.startsWith("/")) "slash_command" else "text"
         var sentCount = 0
-        for (acc in ready) {
+        var failedCount = 0
+        for ((idx, acc) in ready.withIndex()) {
+            if (destroyed.get()) break
             try {
-                val res = sendRoomMessage(acc.id, rawRoomId, content, true)
-                sentCount += res.optInt("sentCount", 0)
-            } catch (_: Throwable) {}
+                val res = sendRoomMessage(acc.id, roomId, text, true)
+                val s = res.optInt("sentCount", 0)
+                sentCount += s
+                if (s == 0) failedCount++
+            } catch (_: Throwable) {
+                failedCount++
+            }
+            if (paceMs > 0L && idx < ready.size - 1 && !destroyed.get()) {
+                sleepQuiet(paceMs)
+            }
         }
         emitNow()
-        return JSONObject().put("sentCount", sentCount).put("total", ready.size)
+        return JSONObject()
+            .put("kind", kind)
+            .put("sentCount", sentCount)
+            .put("failedCount", failedCount)
+            .put("totalReady", ready.size)
+            .put("total", ready.size)
     }
 
     fun sendSlashCommand(accountId: String, roomId: String, command: String, args: String, target: String?) {
@@ -1848,10 +2068,19 @@ class LocalMigEngine {
     fun updateVoteKickConfig(patch: JSONObject): JSONObject {
         synchronized(vkLock) {
             if (patch.has("roomId")) vkRoomId = patch.optString("roomId", "").trim()
-            if (patch.has("timerKickAllMs")) vkTimerKickAllMs = patch.optLong("timerKickAllMs", vkTimerKickAllMs).coerceIn(0L, 60_000L)
+            if (patch.has("timerKickAllMs")) {
+                val v = patch.optLong("timerKickAllMs", vkTimerKickAllMs)
+                vkTimerKickAllMs = v.coerceIn(0L, 600_000L)
+            }
             if (patch.has("kickLimitPerSec")) vkKickLimitPerSec = patch.optInt("kickLimitPerSec", vkKickLimitPerSec).coerceIn(1, 500)
-            if (patch.has("delaySocketMs")) vkDelaySocketMs = patch.optLong("delaySocketMs", vkDelaySocketMs).coerceIn(0L, 10_000L)
-            if (patch.has("delayTargetMs")) vkDelayTargetMs = patch.optLong("delayTargetMs", vkDelayTargetMs).coerceIn(0L, 10_000L)
+            if (patch.has("delaySocketMs")) {
+                val raw = patch.optDouble("delaySocketMs", vkDelaySocketMs)
+                if (raw.isFinite()) vkDelaySocketMs = (kotlin.math.round(raw.coerceIn(0.0, 10_000.0) * 10_000.0) / 10_000.0)
+            }
+            if (patch.has("delayTargetMs")) {
+                val raw = patch.optDouble("delayTargetMs", vkDelayTargetMs)
+                if (raw.isFinite()) vkDelayTargetMs = (kotlin.math.round(raw.coerceIn(0.0, 10_000.0) * 10_000.0) / 10_000.0)
+            }
             if (patch.has("delayMs")) vkDelayMs = patch.optLong("delayMs", vkDelayMs).coerceIn(0L, 10_000L)
             if (patch.has("loopCount")) vkLoopCount = patch.optInt("loopCount", vkLoopCount).coerceIn(1, 5000)
             if (patch.has("targetOrder")) {
@@ -1923,12 +2152,169 @@ class LocalMigEngine {
         else -> list.sortedBy { it.lowercase(Locale.US) }
     }
 
+    private fun collectEligibleKickTargets(roomId: String): List<String> {
+        val whitelistSet = vkWhitelist.map { it.lowercase(Locale.US) }.toSet()
+        val selfSet = accounts.values.map { it.username.lowercase(Locale.US) }.toSet()
+        val seen = HashSet<String>()
+        val out = mutableListOf<String>()
+        for (rawT in vkTargets) {
+            val clean = rawT.trim()
+            val lower = clean.lowercase(Locale.US)
+            if (clean.isEmpty() || lower in whitelistSet || lower in selfSet || !seen.add(lower)) continue
+            out.add(clean)
+            if (out.size >= 10) break
+        }
+        if (vkSuicideEnabled) {
+            val roomKey = roomId.lowercase(Locale.US)
+            val used = autoSuicidedByRoom.getOrPut(roomKey) { ConcurrentHashMap.newKeySet() }
+            val detected = suicideTargetByRoom[roomKey]
+            if (!detected.isNullOrBlank() && used.size < vkSuicideCount && detected.lowercase(Locale.US) !in used) {
+                val dl = detected.lowercase(Locale.US)
+                if (seen.add(dl)) out.add(detected)
+            }
+        }
+        return out
+    }
+
+    private fun executeVoteKickInternal(
+        roomId: String,
+        myRunId: Long,
+        skipWhenEmpty: Boolean = false
+    ): Int {
+        val ready = getSortedReadyAccounts()
+        if (ready.isEmpty()) {
+            throw IllegalStateException("Socket Ready: 0. Login dan pastikan koneksi UDP berhasil.")
+        }
+        val eligibleInitial = collectEligibleKickTargets(roomId)
+        if (eligibleInitial.isEmpty()) {
+            if (skipWhenEmpty) {
+                vkLastResult = "Auto KickAll dilewati: belum ada TARGET aktif (tap user di daftar USER atau tunggu vote lawan)."
+                scheduleEmit(40L)
+                return 0
+            }
+            throw IllegalStateException("Daftar TARGET kosong (tap user di daftar USER atau aktifkan Suicide).")
+        }
+        val rawInitial = eligibleInitial.filter { it.lowercase(Locale.US) !in kickedTargets }
+        if (rawInitial.isEmpty()) {
+            if (skipWhenEmpty) {
+                vkLastResult = "Auto KickAll dilewati: semua target yang dipilih sudah ditandai KICKED."
+                scheduleEmit(40L)
+                return 0
+            }
+            throw IllegalStateException("Semua target yang dipilih sudah ditandai KICKED.")
+        }
+
+        var localSent = 0
+        try {
+            var loop = 1
+            var rotaryIdx = 0
+            while (!destroyed.get() && !cancelVoteKick.get() && voteKickRunId.get() == myRunId) {
+                if (!vkAutoKickLoop && loop > vkLoopCount) break
+                val eligible = collectEligibleKickTargets(roomId)
+                    .filter { it.lowercase(Locale.US) !in kickedTargets }
+                if (eligible.isEmpty()) {
+                    vkLastResult = "Semua target selesai."
+                    break
+                }
+                val ordered = orderTargets(eligible, vkTargetOrder)
+                val activeReady = getSortedReadyAccounts()
+                if (activeReady.isEmpty()) {
+                    vkLastResult = "Berhenti: tidak ada socket ready."
+                    break
+                }
+
+                vkCurrentLoop = loop
+                vkTotalLoops = if (vkAutoKickLoop) 0 else vkLoopCount
+                vkLastResult = if (vkAutoKickLoop) {
+                    "Auto Loop putaran #$loop ($vkKickMethod)..."
+                } else {
+                    "Putaran $loop/$vkLoopCount ($vkKickMethod)..."
+                }
+                scheduleEmit(80L)
+
+                val sockDelay = vkDelaySocketMs
+                val targetDelay = vkDelayTargetMs
+
+                when (vkKickMethod) {
+                    "rotary" -> {
+                        for (tIdx in ordered.indices) {
+                            if (destroyed.get() || cancelVoteKick.get() || voteKickRunId.get() != myRunId) break
+                            val target = ordered[tIdx]
+                            val acc = activeReady[rotaryIdx % activeReady.size]
+                            rotaryIdx++
+                            if (acc.username.equals(target, true)) continue
+                            val ok = sendKickCommand(acc, roomId, target, "kicked by migsockteam", true)
+                            vkSent++
+                            localSent++
+                            if (ok) vkSucceeded++ else vkFailed++
+                            if (targetDelay > 0.0 && tIdx < ordered.size - 1) sleepPreciseMs(targetDelay)
+                            if (sockDelay > 0.0) sleepPreciseMs(sockDelay)
+                        }
+                    }
+                    "wave" -> {
+                        val chunks = ordered.chunked(10)
+                        for (chunk in chunks) {
+                            if (destroyed.get() || cancelVoteKick.get() || voteKickRunId.get() != myRunId) break
+                            for ((sIdx, acc) in activeReady.withIndex()) {
+                                if (destroyed.get() || cancelVoteKick.get() || voteKickRunId.get() != myRunId) break
+                                for ((tIdx, target) in chunk.withIndex()) {
+                                    if (acc.username.equals(target, true)) continue
+                                    val ok = sendKickCommand(acc, roomId, target, "kicked by migsockteam", true)
+                                    vkSent++
+                                    localSent++
+                                    if (ok) vkSucceeded++ else vkFailed++
+                                    if (targetDelay > 0.0 && tIdx < chunk.size - 1) sleepPreciseMs(targetDelay)
+                                }
+                                if (sockDelay > 0.0 && sIdx < activeReady.size - 1) sleepPreciseMs(sockDelay)
+                            }
+                        }
+                    }
+                    else -> {
+                        for ((tIdx, target) in ordered.withIndex()) {
+                            if (destroyed.get() || cancelVoteKick.get() || voteKickRunId.get() != myRunId) break
+                            for ((sIdx, acc) in activeReady.withIndex()) {
+                                if (destroyed.get() || cancelVoteKick.get() || voteKickRunId.get() != myRunId) break
+                                if (acc.username.equals(target, true)) continue
+                                val ok = sendKickCommand(acc, roomId, target, "kicked by migsockteam", true)
+                                vkSent++
+                                localSent++
+                                if (ok) vkSucceeded++ else vkFailed++
+                                if (sockDelay > 0.0 && sIdx < activeReady.size - 1) sleepPreciseMs(sockDelay)
+                            }
+                            if (targetDelay > 0.0 && tIdx < ordered.size - 1) sleepPreciseMs(targetDelay)
+                        }
+                    }
+                }
+
+                if (vkDelayMs > 0L && !cancelVoteKick.get() && voteKickRunId.get() == myRunId) sleepQuiet(vkDelayMs)
+                loop++
+            }
+        } finally {
+            if (voteKickRunId.get() == myRunId) {
+                vkRunning = false
+                if (cancelVoteKick.get()) vkLastResult = "Dihentikan oleh pengguna."
+                emitNow()
+            }
+        }
+        return localSent
+    }
+
     fun runVoteKick(overridePatch: JSONObject?): JSONObject {
+        if (vkRunning) throw IllegalStateException("Proses KICK ALL masih berjalan.")
         if (overridePatch != null) updateVoteKickConfig(overridePatch)
         val roomId = resolveCanonicalRoom(vkRoomId)
         if (roomId.isEmpty()) throw IllegalArgumentException("Nama ROOM wajib diisi.")
         val ready = getSortedReadyAccounts()
-        if (ready.isEmpty()) throw IllegalStateException("Belum ada socket ready.")
+        if (ready.isEmpty()) throw IllegalStateException("Socket Ready: 0. Login dan pastikan koneksi UDP berhasil.")
+
+        val eligibleInitial = collectEligibleKickTargets(roomId)
+        if (eligibleInitial.isEmpty()) {
+            throw IllegalStateException("Daftar TARGET kosong (tap user di daftar USER atau aktifkan Suicide).")
+        }
+        val rawInitial = eligibleInitial.filter { it.lowercase(Locale.US) !in kickedTargets }
+        if (rawInitial.isEmpty()) {
+            throw IllegalStateException("Semua target yang dipilih sudah ditandai KICKED.")
+        }
 
         val myRunId = voteKickRunId.incrementAndGet()
         cancelVoteKick.set(false)
@@ -1944,96 +2330,11 @@ class LocalMigEngine {
 
         workerExecutor.execute {
             try {
-                var loop = 1
-                var rotaryIdx = 0
-                while (!destroyed.get() && !cancelVoteKick.get() && voteKickRunId.get() == myRunId) {
-                    if (!vkAutoKickLoop && loop > vkLoopCount) break
-                    val whitelistSet = vkWhitelist.map { it.lowercase(Locale.US) }.toSet()
-                    val selfSet = accounts.values.map { it.username.lowercase(Locale.US) }.toSet()
-                    val eligible = vkTargets
-                        .map { it.trim() }
-                        .filter {
-                            val l = it.lowercase(Locale.US)
-                            l.isNotEmpty() && l !in whitelistSet && l !in kickedTargets && l !in selfSet
-                        }
-                    if (eligible.isEmpty()) {
-                        vkLastResult = "Semua target selesai."
-                        break
-                    }
-                    val ordered = orderTargets(eligible, vkTargetOrder)
-                    val activeReady = getSortedReadyAccounts()
-                    if (activeReady.isEmpty()) {
-                        vkLastResult = "Berhenti: tidak ada socket ready."
-                        break
-                    }
-
-                    vkCurrentLoop = loop
-                    vkTotalLoops = if (vkAutoKickLoop) 0 else vkLoopCount
-                    vkLastResult = if (vkAutoKickLoop) {
-                        "Auto Loop putaran #$loop ($vkKickMethod)..."
-                    } else {
-                        "Putaran $loop/$vkLoopCount ($vkKickMethod)..."
-                    }
-                    scheduleEmit(80L)
-
-                    val sockDelay = vkDelaySocketMs
-                    val targetDelay = vkDelayTargetMs
-
-                    when (vkKickMethod) {
-                        "rotary" -> {
-                            for (tIdx in ordered.indices) {
-                                if (cancelVoteKick.get() || voteKickRunId.get() != myRunId) break
-                                val target = ordered[tIdx]
-                                val acc = activeReady[rotaryIdx % activeReady.size]
-                                rotaryIdx++
-                                if (acc.username.equals(target, true)) continue
-                                val ok = sendKickCommand(acc, roomId, target, "kicked by migsockteam", true)
-                                vkSent++
-                                if (ok) vkSucceeded++ else vkFailed++
-                                if (targetDelay > 0L && tIdx < ordered.size - 1) sleepQuiet(targetDelay)
-                                if (sockDelay > 0L) sleepQuiet(sockDelay)
-                            }
-                        }
-                        "wave" -> {
-                            val chunks = ordered.chunked(10)
-                            for (chunk in chunks) {
-                                if (cancelVoteKick.get() || voteKickRunId.get() != myRunId) break
-                                for ((sIdx, acc) in activeReady.withIndex()) {
-                                    if (cancelVoteKick.get() || voteKickRunId.get() != myRunId) break
-                                    for ((tIdx, target) in chunk.withIndex()) {
-                                        if (acc.username.equals(target, true)) continue
-                                        val ok = sendKickCommand(acc, roomId, target, "kicked by migsockteam", true)
-                                        vkSent++
-                                        if (ok) vkSucceeded++ else vkFailed++
-                                        if (targetDelay > 0L && tIdx < chunk.size - 1) sleepQuiet(targetDelay)
-                                    }
-                                    if (sockDelay > 0L && sIdx < activeReady.size - 1) sleepQuiet(sockDelay)
-                                }
-                            }
-                        }
-                        else -> {
-                            for ((tIdx, target) in ordered.withIndex()) {
-                                if (cancelVoteKick.get() || voteKickRunId.get() != myRunId) break
-                                for ((sIdx, acc) in activeReady.withIndex()) {
-                                    if (cancelVoteKick.get() || voteKickRunId.get() != myRunId) break
-                                    if (acc.username.equals(target, true)) continue
-                                    val ok = sendKickCommand(acc, roomId, target, "kicked by migsockteam", true)
-                                    vkSent++
-                                    if (ok) vkSucceeded++ else vkFailed++
-                                    if (sockDelay > 0L && sIdx < activeReady.size - 1) sleepQuiet(sockDelay)
-                                }
-                                if (targetDelay > 0L && tIdx < ordered.size - 1) sleepQuiet(targetDelay)
-                            }
-                        }
-                    }
-
-                    if (vkDelayMs > 0L) sleepQuiet(vkDelayMs)
-                    loop++
-                }
-            } finally {
+                executeVoteKickInternal(roomId, myRunId, skipWhenEmpty = false)
+            } catch (err: Throwable) {
                 if (voteKickRunId.get() == myRunId) {
+                    vkLastResult = err.message ?: "VoteKick gagal."
                     vkRunning = false
-                    if (cancelVoteKick.get()) vkLastResult = "VoteKick dihentikan."
                     emitNow()
                 }
             }
@@ -2041,12 +2342,155 @@ class LocalMigEngine {
         return JSONObject().put("started", true).put("sent", vkSent)
     }
 
+    private fun abortAutoLoopInternal(updateStatus: Boolean) {
+        cancelAutoLoop.set(true)
+        autoLoopRunId.incrementAndGet()
+        if (autoLoopRunning) {
+            autoLoopRunning = false
+            if (updateStatus) {
+                autoLoopStatusText = "Dihentikan ($autoLoopCycle siklus · $autoLoopTotalSent kick)"
+            }
+        }
+        try { autoLoopWorkerThread?.interrupt() } catch (_: Throwable) {}
+    }
+
     fun stopVoteKick() {
         cancelVoteKick.set(true)
         voteKickRunId.incrementAndGet()
         vkRunning = false
-        vkLastResult = "VoteKick dihentikan."
+        vkLastResult = "Dihentikan oleh pengguna."
+        if (autoLoopRunning) {
+            abortAutoLoopInternal(updateStatus = true)
+        }
         emitNow()
+    }
+
+    fun startAutoLoop(body: JSONObject?): JSONObject {
+        if (autoLoopRunning) throw IllegalStateException("AUTOLOOP masih berjalan.")
+        body?.optJSONObject("config")?.let { updateVoteKickConfig(it) }
+        val rawRoomId = vkRoomId.trim()
+        if (rawRoomId.isEmpty()) throw IllegalArgumentException("Nama ROOM wajib diisi.")
+        if (getSortedReadyAccounts().isEmpty()) {
+            throw IllegalStateException("Socket Ready: 0. Login dan pastikan koneksi UDP berhasil.")
+        }
+        val intervalMs = if (body != null && body.has("intervalMs") && !body.isNull("intervalMs")) {
+            body.optLong("intervalMs", 1000L).coerceIn(0L, 600_000L)
+        } else 1000L
+        val maxCycles = if (body != null && body.has("maxCycles") && !body.isNull("maxCycles")) {
+            body.optInt("maxCycles", 0).coerceIn(0, 10_000)
+        } else 0
+
+        val myRunId = autoLoopRunId.incrementAndGet()
+        cancelAutoLoop.set(false)
+        autoLoopRunning = true
+        autoLoopIntervalMs = intervalMs
+        autoLoopMaxCycles = maxCycles
+        autoLoopCycle = 0
+        autoLoopTotalSent = 0
+        autoLoopStatusText = "Memulai..."
+        emitNow()
+
+        workerExecutor.execute {
+            val currentThread = Thread.currentThread()
+            autoLoopWorkerThread = currentThread
+            try {
+                executeAutoLoop(myRunId, intervalMs, maxCycles)
+            } finally {
+                if (autoLoopWorkerThread === currentThread) autoLoopWorkerThread = null
+                Thread.interrupted()
+                if (autoLoopRunId.get() == myRunId) {
+                    autoLoopRunning = false
+                    emitNow()
+                }
+            }
+        }
+        return buildAutoLoopJson()
+    }
+
+    fun stopAutoLoop(): JSONObject {
+        abortAutoLoopInternal(updateStatus = true)
+        if (vkRunning) {
+            cancelVoteKick.set(true)
+            voteKickRunId.incrementAndGet()
+            vkRunning = false
+            vkLastResult = "Dihentikan oleh AUTOLOOP."
+        }
+        emitNow()
+        return buildAutoLoopJson()
+    }
+
+    private fun executeAutoLoop(myRunId: Long, intervalMs: Long, maxCycles: Int) {
+        fun isCancelled(): Boolean = destroyed.get() || cancelAutoLoop.get() || autoLoopRunId.get() != myRunId
+        var cycle = 0
+        while (!isCancelled()) {
+            if (vkRunning) {
+                try { Thread.sleep(50L) } catch (_: InterruptedException) { break }
+                continue
+            }
+            if (isCancelled()) break
+            val rawRoomId = vkRoomId.trim()
+            if (rawRoomId.isEmpty()) {
+                autoLoopStatusText = "Dihentikan: ROOM kosong."
+                break
+            }
+            val roomId = resolveCanonicalRoom(rawRoomId)
+            if (getSortedReadyAccounts().isEmpty()) {
+                autoLoopStatusText = "Dihentikan: tidak ada socket ready."
+                break
+            }
+
+            cycle++
+            autoLoopCycle = cycle
+            autoLoopStatusText = if (maxCycles > 0) {
+                "Siklus $cycle/$maxCycles berjalan..."
+            } else {
+                "Siklus #$cycle berjalan..."
+            }
+            scheduleEmit(25L)
+
+            var sent = 0
+            try {
+                val vkId = voteKickRunId.incrementAndGet()
+                cancelVoteKick.set(false)
+                vkRunning = true
+                vkSent = 0
+                vkSucceeded = 0
+                vkFailed = 0
+                vkCurrentLoop = 1
+                vkTotalLoops = if (vkAutoKickLoop) 0 else vkLoopCount
+                vkStartedAt = nowIso()
+                vkLastResult = "Menjalankan ${vkKickMethod.uppercase(Locale.US)} OP_KICK..."
+                emitNow()
+                sent = executeVoteKickInternal(roomId, vkId, skipWhenEmpty = true)
+                autoLoopTotalSent += sent
+            } catch (err: Throwable) {
+                autoLoopStatusText = "Error: ${err.message ?: "AutoLoop gagal."}"
+                break
+            }
+
+            if (isCancelled()) break
+            if (maxCycles > 0 && cycle >= maxCycles) {
+                autoLoopStatusText = "Selesai $cycle siklus ($autoLoopTotalSent kick)"
+                break
+            }
+            val waitMs = if (sent == 0) max(intervalMs, 500L) else intervalMs
+            autoLoopStatusText = when {
+                sent == 0 -> "Menunggu target aktif... ($autoLoopTotalSent kick)"
+                maxCycles > 0 -> "Siklus $cycle/$maxCycles · jeda ${waitMs}ms"
+                else -> "Siklus #$cycle · $autoLoopTotalSent kick"
+            }
+            scheduleEmit(25L)
+            if (waitMs > 0L) {
+                val end = System.currentTimeMillis() + waitMs
+                while (!isCancelled()) {
+                    val left = end - System.currentTimeMillis()
+                    if (left <= 0L) break
+                    try { Thread.sleep(min(left, 30L)) } catch (_: InterruptedException) { break }
+                }
+            } else {
+                try { Thread.sleep(1L) } catch (_: InterruptedException) { break }
+            }
+        }
     }
 
     fun runSuicideVote(rawRoomId: String?, countOverride: Int?): JSONObject {
@@ -2117,9 +2561,9 @@ class LocalMigEngine {
             throw IllegalStateException("Socket Ready: 0. Login akun di SETTING terlebih dahulu.")
         }
 
-        val dFlood = ((delayFloodOverride ?: if (mode == "flood") delayMs else null) ?: 2L).coerceIn(0L, 60_000L)
-        val dFast = ((delayFastrollOverride ?: if (mode == "fastroll") delayMs else null) ?: 50L).coerceIn(0L, 60_000L)
-        val dRoll = ((delayRollfloodOverride ?: if (mode == "rollflood") delayMs else null) ?: 75L).coerceIn(0L, 60_000L)
+        val dFlood = ((delayFloodOverride ?: if (mode == "flood") delayMs else null) ?: 2L).coerceIn(0L, 600_000L)
+        val dFast = ((delayFastrollOverride ?: if (mode == "fastroll") delayMs else null) ?: 50L).coerceIn(0L, 600_000L)
+        val dRoll = ((delayRollfloodOverride ?: if (mode == "rollflood") delayMs else null) ?: 75L).coerceIn(0L, 600_000L)
 
         val myRunId = floodRunId.incrementAndGet()
         cancelFlood.set(false)
@@ -2589,13 +3033,49 @@ class LocalMigEngine {
         bankUsername = ""
         bankPassword = ""
         bankToken = null
+        bankTokenType = "Bearer"
         bankRefreshToken = null
         bankBalance = 0.0
         bankLastError = null
         bankCookies.clear()
         bankHeaders.clear()
+        flatRunning = false
+        flatStatusText = "Bank belum login."
+        flatTotalCount = 0
+        flatProcessedCount = 0
+        flatSentCount = 0
+        flatSuccessCount = 0
+        flatFailCount = 0
+        flatRows = emptyList()
         emitNow()
         return buildBankJson()
+    }
+
+    private data class TransferResult(
+        val ok: Boolean,
+        val balanceAfter: Double? = null,
+        val error: String? = null
+    )
+
+    private fun isFatalTransferAttemptError(msg: String): Boolean {
+        if (msg.isBlank()) return false
+        val lower = msg.lowercase(Locale.US)
+        if (lower.contains("too many failed") ||
+            lower.contains("failed attempts") ||
+            lower.contains("try again later") ||
+            lower.contains("locked") ||
+            lower.contains("lockout")
+        ) {
+            return true
+        }
+        return lower.contains("pin") && (
+            lower.contains("invalid") ||
+                lower.contains("wrong") ||
+                lower.contains("salah") ||
+                lower.contains("incorrect") ||
+                lower.contains("mismatch") ||
+                lower.contains("required")
+            )
     }
 
     private fun performTransfer(
@@ -2606,8 +3086,9 @@ class LocalMigEngine {
         senderLabel: String,
         toUsername: String,
         amount: Double,
-        pin: String
-    ): Pair<Boolean, String?> {
+        pin: String,
+        isBank: Boolean = false
+    ): TransferResult {
         val jwtSub = extractJwtSubject(token) ?: senderLabel.trim()
         val secToken = MigPyProtocol.computeTransferSecurityToken(jwtSub, token)
         val payload = JSONObject().apply {
@@ -2626,15 +3107,16 @@ class LocalMigEngine {
                 val data = body.optJSONObject("data") ?: JSONObject()
                 val ok = resp.isSuccessful && !body.has("error") && body.optBoolean("ok", true) && body.optBoolean("success", true)
                 if (ok) {
-                    extractExplicitBalance(data)?.let { if (senderLabel == bankUsername) bankBalance = it }
-                    Pair(true, null)
+                    val balAfter = extractExplicitBalance(data) ?: extractExplicitBalance(body)
+                    if (isBank && balAfter != null) bankBalance = balAfter
+                    TransferResult(true, balAfter, null)
                 } else {
                     val msg = data.optString("message").ifBlank { body.optString("message").ifBlank { body.optString("error", "HTTP ${resp.code}") } }
-                    Pair(false, msg)
+                    TransferResult(false, null, msg)
                 }
             }
         } catch (err: Throwable) {
-            Pair(false, err.message ?: "Network error")
+            TransferResult(false, null, err.message ?: "Network error")
         }
     }
 
@@ -2656,95 +3138,289 @@ class LocalMigEngine {
     }
 
     fun setTransferPinAllMulti(password: String, newPin: String): JSONObject {
+        val cleanPin = newPin.trim()
+        if (cleanPin.isEmpty()) throw IllegalArgumentException("Masukkan PIN baru.")
         val list = accounts.values.filter { !it.token.isNullOrBlank() }
-        var ok = 0; var fail = 0
-        for (acc in list) {
-            try { setTransferPin(acc.id, password, newPin); ok++ } catch (_: Throwable) { fail++ }
+        if (list.isEmpty()) throw IllegalStateException("Belum ada akun multi yang login.")
+
+        var succeeded = 0
+        val failedArr = JSONArray()
+        for ((idx, acc) in list.withIndex()) {
+            try {
+                val effectivePassword = if (password.isNotEmpty()) password else acc.password
+                if (effectivePassword.isEmpty()) {
+                    throw IllegalStateException("Password akun tidak tersedia.")
+                }
+                setTransferPin(acc.id, effectivePassword, cleanPin)
+                succeeded++
+            } catch (err: Throwable) {
+                val errMsg = err.message ?: "Gagal set PIN transfer."
+                failedArr.put(
+                    JSONObject()
+                        .put("username", acc.username.ifBlank { "akun-${idx + 1}" })
+                        .put("error", errMsg)
+                )
+                if (isFatalTransferAttemptError(errMsg) || (password.isNotEmpty() && errMsg.contains("password", ignoreCase = true))) {
+                    break
+                }
+            }
+            if (idx < list.size - 1) sleepQuiet(80L)
         }
-        return JSONObject().put("okCount", ok).put("failCount", fail).put("total", list.size)
+        return JSONObject()
+            .put("total", list.size)
+            .put("succeeded", succeeded)
+            .put("failed", failedArr)
     }
 
     fun runFlatTransfer(pin: String, targetAmount: Double, slotUsernames: List<Pair<Int, String>>, bankUserOverride: String?, bankPassOverride: String?): JSONObject {
-        if (!bankLoggedIn && !bankUserOverride.isNullOrBlank() && !bankPassOverride.isNullOrBlank()) {
-            loginBank(bankUserOverride, bankPassOverride)
+        if (flatRunning) throw IllegalStateException("Proses FLAT / Even Out masih berjalan.")
+        val reqBankUser = bankUserOverride?.trim().orEmpty()
+        val reqBankPass = bankPassOverride.orEmpty()
+
+        if (reqBankUser.isNotEmpty() && reqBankPass.isNotEmpty() &&
+            (!bankLoggedIn || bankToken.isNullOrBlank() || !bankUsername.equals(reqBankUser, true))
+        ) {
+            loginBank(reqBankUser, reqBankPass)
+        } else if ((!bankLoggedIn || bankToken.isNullOrBlank()) && reqBankUser.isNotEmpty()) {
+            val matchedAcc = accounts.values.firstOrNull { it.username.equals(reqBankUser, true) && !it.token.isNullOrBlank() }
+            if (matchedAcc != null && !matchedAcc.token.isNullOrBlank()) {
+                bankToken = matchedAcc.token
+                bankTokenType = matchedAcc.tokenType
+                bankRefreshToken = matchedAcc.refreshToken
+                bankCookies.clear(); bankCookies.putAll(matchedAcc.loginCookies)
+                bankHeaders.clear(); bankHeaders.putAll(matchedAcc.loginHeaders)
+                bankPassword = matchedAcc.password
+                bankLoggedIn = true
+                bankUsername = matchedAcc.username
+                bankBalance = matchedAcc.balance
+                bankLastError = null
+            }
         }
-        val bTok = bankToken ?: throw IllegalStateException("Bank belum login.")
+
+        if (!bankLoggedIn || bankToken.isNullOrBlank()) throw IllegalStateException("Login akun Bank terlebih dahulu.")
+        val bTok = bankToken!!
+        val cleanPin = pin.trim()
+        if (cleanPin.isEmpty()) throw IllegalArgumentException("Masukkan PIN transfer Bank.")
+        val targetInt = max(1, floor(targetAmount).toInt())
+
+        val seenLower = HashSet<String>()
+        val validSlots = slotUsernames.filter { (_, name) ->
+            val clean = name.trim()
+            clean.isNotEmpty() && seenLower.add(clean.lowercase(Locale.US))
+        }
+        if (validSlots.isEmpty()) throw IllegalArgumentException("Tidak ada username troop yang terisi.")
+
+        val bankUserLower = bankUsername.trim().lowercase(Locale.US)
+        val rows = validSlots.map { (slotIdx, name) ->
+            val clean = name.trim()
+            val acc = accounts.values.firstOrNull { it.username.equals(clean, true) }
+            JSONObject()
+                .put("slotIndex", slotIdx)
+                .put("username", clean)
+                .put("startBalance", acc?.balance ?: 0.0)
+                .put("targetBalance", targetInt)
+                .put("status", "pending")
+        }
+
         flatRunning = true
-        flatStatusText = "Memproses flat transfer..."
-        flatTotalCount = slotUsernames.size
+        flatStatusText = "Menjalankan FLAT ke ${rows.size} akun troop (target $targetInt)..."
+        flatTotalCount = rows.size
         flatProcessedCount = 0
         flatSentCount = 0
         flatSuccessCount = 0
         flatFailCount = 0
-        val rows = mutableListOf<JSONObject>()
-        for ((slotIdx, u) in slotUsernames) {
-            val acc = accounts.values.firstOrNull { it.username.equals(u, true) }
-            val startBal = acc?.balance ?: 0.0
-            val diff = targetAmount - startBal
-            val row = JSONObject().put("slotIndex", slotIdx).put("username", u).put("startBalance", startBal).put("targetBalance", targetAmount)
-            if (diff <= 0.0001) {
-                row.put("status", "skipped").put("message", "Saldo cukup")
-            } else {
-                flatSentCount++
-                val (ok, err) = performTransfer(bTok, bankTokenType, bankCookies, bankHeaders, bankUsername, u, diff, pin)
-                if (ok) {
-                    flatSuccessCount++
-                    acc?.let { it.balance = targetAmount }
-                    row.put("status", "success").put("message", "+$diff")
-                } else {
-                    flatFailCount++
-                    row.put("status", "error").put("message", err ?: "Gagal")
-                }
-            }
-            flatProcessedCount++
-            rows.add(row)
-        }
         flatRows = rows
-        flatRunning = false
-        flatStatusText = "Selesai: $flatSuccessCount sukses, $flatFailCount gagal."
         emitNow()
-        return buildFlatRunJson()
+
+        try {
+            var firstErr: String? = null
+            for (i in rows.indices) {
+                val row = rows[i]
+                val u = row.optString("username")
+                val startBal = row.optDouble("startBalance", 0.0)
+                if (u.lowercase(Locale.US) == bankUserLower) {
+                    row.put("status", "skipped").put("message", "Akun Bank")
+                    flatProcessedCount++
+                    flatSuccessCount++
+                    emitNow()
+                    continue
+                }
+                val delta = targetInt - startBal
+                if (delta <= 0.0) {
+                    row.put("status", "skipped").put("message", "Sudah >= $targetInt")
+                    flatProcessedCount++
+                    flatSuccessCount++
+                    emitNow()
+                    continue
+                }
+
+                flatSentCount++
+                val res = performTransfer(bTok, bankTokenType, bankCookies, bankHeaders, bankUsername, u, delta, cleanPin, isBank = true)
+                flatProcessedCount++
+                if (res.ok) {
+                    val deltaText = if (delta == floor(delta)) "${delta.toLong()}" else String.format(Locale.US, "%.2f", delta)
+                    row.put("status", "success").put("message", "+$deltaText CR")
+                    if (res.balanceAfter != null) {
+                        bankBalance = res.balanceAfter
+                    } else {
+                        bankBalance = max(0.0, bankBalance - delta)
+                    }
+                    accounts.values.firstOrNull { it.username.equals(u, true) }?.let { it.balance = targetInt.toDouble() }
+                    flatSuccessCount++
+                } else {
+                    val errMsg = res.error ?: "Transfer gagal"
+                    if (firstErr == null) firstErr = errMsg
+                    row.put("status", "error").put("message", errMsg)
+                    flatFailCount++
+                    if (isFatalTransferAttemptError(errMsg)) {
+                        emitNow()
+                        break
+                    }
+                }
+                emitNow()
+                if (i < rows.size - 1) sleepQuiet(120L)
+            }
+            flatStatusText = if (flatFailCount > 0 && firstErr != null) {
+                "FLAT selesai: $flatSuccessCount berhasil, $flatFailCount gagal ($firstErr)."
+            } else {
+                "FLAT selesai: $flatSuccessCount berhasil, $flatFailCount gagal."
+            }
+            flatRunning = false
+            return buildFlatRunJson()
+        } finally {
+            flatRunning = false
+            emitNow()
+        }
     }
 
     fun runEvenOutBalanceTroop(pin: String): JSONObject {
+        if (flatRunning) throw IllegalStateException("Proses FLAT / Even Out masih berjalan.")
+        val cleanPin = pin.trim()
+        if (cleanPin.isEmpty()) throw IllegalArgumentException("Masukkan PIN TROOP terlebih dahulu.")
         val ready = accounts.values.filter { !it.token.isNullOrBlank() }
-        if (ready.size < 2) throw IllegalStateException("Minimal 2 akun login untuk meratakan saldo.")
-        val total = ready.sumOf { it.balance }
-        val avg = floor((total / ready.size) * 100.0) / 100.0
+        if (ready.size < 2) throw IllegalStateException("Minimal 2 akun troop harus login untuk meratakan saldo.")
+
+        val total = ready.sumOf { floor(it.balance).toLong() }
+        val avg = (total / ready.size).toDouble()
+        val avgInt = avg.toLong()
+        val rows = ready.mapIndexed { idx, a ->
+            JSONObject()
+                .put("slotIndex", a.slotIndex ?: (idx + 1))
+                .put("username", a.username)
+                .put("startBalance", a.balance)
+                .put("targetBalance", avgInt)
+                .put("status", "pending")
+        }
+
         flatRunning = true
-        flatStatusText = "Meratakan saldo..."
-        val rows = mutableListOf<JSONObject>()
-        var sent = 0; var okCount = 0; var failCount = 0
-        val donors = ready.filter { it.balance > avg + 0.01 }.toMutableList()
-        val receivers = ready.filter { it.balance < avg - 0.01 }.toMutableList()
-        for (r in receivers) {
-            var need = avg - r.balance
-            for (d in donors) {
-                if (need <= 0.01) break
-                val give = min(need, d.balance - avg)
-                if (give <= 0.01) continue
-                val dTok = d.token ?: continue
-                sent++
-                val (ok, err) = performTransfer(dTok, d.tokenType, d.loginCookies, d.loginHeaders, d.username, r.username, give, pin)
-                if (ok) {
-                    okCount++; d.balance -= give; r.balance += give; need -= give
-                    rows.add(JSONObject().put("slotIndex", r.slotIndex ?: -1).put("username", r.username).put("startBalance", r.balance - give).put("targetBalance", r.balance).put("status", "success").put("message", "dari ${d.username}"))
-                } else {
-                    failCount++
-                    rows.add(JSONObject().put("slotIndex", r.slotIndex ?: -1).put("username", r.username).put("startBalance", r.balance).put("targetBalance", avg).put("status", "error").put("message", err ?: "Gagal"))
+        flatStatusText = "Meratakan saldo ${ready.size} troop ke target $avgInt..."
+        flatTotalCount = rows.size
+        flatProcessedCount = 0
+        flatSentCount = 0
+        flatSuccessCount = 0
+        flatFailCount = 0
+        flatRows = rows
+        emitNow()
+
+        try {
+            class DonorEntry(val acc: InternalAccount, var excess: Int)
+            class ReceiverEntry(val acc: InternalAccount, var need: Int)
+            val donors = ready.filter { it.balance > avg }
+                .map { DonorEntry(it, floor(it.balance - avg).toInt()) }
+                .toMutableList()
+            val receivers = ready.filter { it.balance < avg }
+                .map { ReceiverEntry(it, floor(avg - it.balance).toInt()) }
+
+            fun updateProcessed() {
+                flatProcessedCount = rows.count { it.optString("status") != "pending" }
+            }
+
+            var firstErr: String? = null
+            for (recv in receivers) {
+                val rRow = rows.firstOrNull { it.optString("username") == recv.acc.username }
+                var receivedSum = 0
+                while (recv.need > 0 && donors.isNotEmpty()) {
+                    val donor = donors[0]
+                    val sendAmt = min(recv.need, donor.excess)
+                    if (sendAmt <= 0) {
+                        donors.removeAt(0)
+                        continue
+                    }
+                    val dTok = donor.acc.token ?: run { donors.removeAt(0); continue }
+                    flatSentCount++
+                    val res = performTransfer(
+                        dTok,
+                        donor.acc.tokenType,
+                        donor.acc.loginCookies,
+                        donor.acc.loginHeaders,
+                        donor.acc.username,
+                        recv.acc.username,
+                        sendAmt.toDouble(),
+                        cleanPin
+                    )
+                    if (res.ok) {
+                        if (res.balanceAfter != null) {
+                            donor.acc.balance = res.balanceAfter
+                            donor.excess = max(0, floor(res.balanceAfter - avg).toInt())
+                        } else {
+                            donor.acc.balance -= sendAmt
+                            donor.excess -= sendAmt
+                        }
+                        recv.acc.balance += sendAmt
+                        recv.need -= sendAmt
+                        receivedSum += sendAmt
+                        flatSuccessCount++
+                        if (rRow != null) {
+                            rRow.put("message", "+$receivedSum CR")
+                            if (recv.need == 0) rRow.put("status", "success")
+                        }
+                        if (donor.excess <= 0) donors.removeAt(0)
+                    } else {
+                        flatFailCount++
+                        val errMsg = res.error ?: "Transfer gagal"
+                        if (firstErr == null) firstErr = errMsg
+                        val dRow = rows.firstOrNull { it.optString("username") == donor.acc.username }
+                        if (dRow != null && dRow.optString("status") == "pending") {
+                            dRow.put("status", "error").put("message", errMsg)
+                        }
+                        rRow?.put("status", "error")?.put("message", errMsg)
+                        donors.removeAt(0)
+                        updateProcessed()
+                        emitNow()
+                        if (isFatalTransferAttemptError(errMsg)) break
+                        continue
+                    }
+                    updateProcessed()
+                    emitNow()
+                    if (recv.need > 0 || donors.isNotEmpty()) sleepQuiet(120L)
+                }
+                if (rRow != null && rRow.optString("status") == "pending" && recv.need == 0) {
+                    rRow.put("status", "success")
+                    if (rRow.optString("message").isEmpty()) rRow.put("message", "Seimbang")
+                    updateProcessed()
+                    emitNow()
+                }
+                if (firstErr != null && isFatalTransferAttemptError(firstErr)) break
+            }
+
+            for (row in rows) {
+                if (row.optString("status") == "pending") {
+                    row.put("status", "success")
+                    if (row.optString("message").isEmpty()) row.put("message", "Seimbang")
                 }
             }
+            flatProcessedCount = rows.size
+            flatStatusText = if (flatFailCount > 0 && firstErr != null) {
+                "Even Out selesai: $flatSuccessCount berhasil, $flatFailCount gagal ($firstErr)."
+            } else {
+                "Even Out selesai (target rata-rata $avgInt)."
+            }
+            flatRunning = false
+            return buildFlatRunJson()
+        } finally {
+            flatRunning = false
+            emitNow()
         }
-        flatTotalCount = rows.size
-        flatProcessedCount = rows.size
-        flatSentCount = sent
-        flatSuccessCount = okCount
-        flatFailCount = failCount
-        flatRows = rows
-        flatRunning = false
-        flatStatusText = "Rata saldo selesai ($okCount sukses, $failCount gagal)."
-        emitNow()
-        return buildFlatRunJson()
     }
 
     // ==================== SNAPSHOT BUILDERS ====================
@@ -2798,6 +3474,15 @@ class LocalMigEngine {
         put("messagesSent", acc.messagesSent.get())
         put("kicksSent", acc.kicksSent.get())
         put("connectedAt", acc.connectedAt ?: JSONObject.NULL)
+    }
+
+    private fun buildAutoLoopJson(): JSONObject = JSONObject().apply {
+        put("running", autoLoopRunning)
+        put("intervalMs", autoLoopIntervalMs)
+        put("maxCycles", autoLoopMaxCycles)
+        put("cycle", autoLoopCycle)
+        put("totalSent", autoLoopTotalSent)
+        put("statusText", autoLoopStatusText)
     }
 
     private fun buildVoteKickConfigJson(): JSONObject = JSONObject().apply {
@@ -2944,6 +3629,7 @@ class LocalMigEngine {
                     put("startedAt", vkStartedAt ?: JSONObject.NULL)
                     put("lastResult", vkLastResult ?: JSONObject.NULL)
                 })
+                put("autoLoop", buildAutoLoopJson())
                 put("voteTimer", buildVoteTimerJson())
                 put("kickedTargets", buildKickedTargetsArray())
                 put("bank", buildBankJson())
@@ -2958,6 +3644,7 @@ class LocalMigEngine {
     fun destroy() {
         if (!destroyed.compareAndSet(false, true)) return
         cancelVoteKick.set(true)
+        abortAutoLoopInternal(updateStatus = false)
         abortPendingFloodRuns()
         cancelGuardBan.set(true)
         vtKickAllTimer?.cancel(false)
@@ -2981,6 +3668,15 @@ class LocalMigEngine {
     private fun sleepQuiet(ms: Long) {
         if (ms <= 0L) return
         try { Thread.sleep(ms) } catch (_: InterruptedException) {}
+    }
+
+    private fun sleepPreciseMs(ms: Double) {
+        if (ms <= 0.0) return
+        val totalNanos = (ms * 1_000_000.0).toLong()
+        if (totalNanos <= 0L) return
+        val millis = totalNanos / 1_000_000L
+        val nanos = (totalNanos % 1_000_000L).toInt()
+        try { Thread.sleep(millis, nanos) } catch (_: InterruptedException) {}
     }
 
     companion object {

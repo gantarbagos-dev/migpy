@@ -789,6 +789,18 @@ function stabilizeSnapshot(
   )
     ? prev.voteKickRun
     : next.voteKickRun;
+  const prevAutoLoop = prev.autoLoop;
+  const nextAutoLoop = next.autoLoop;
+  const autoLoop =
+    prevAutoLoop === nextAutoLoop ||
+    (prevAutoLoop !== undefined &&
+      nextAutoLoop !== undefined &&
+      shallowEqualFlat(
+        prevAutoLoop as unknown as Record<string, unknown>,
+        nextAutoLoop as unknown as Record<string, unknown>
+      ))
+      ? prevAutoLoop
+      : nextAutoLoop;
   const sameDeadline =
     prev.voteTimer.serverDeadlineMs === next.voteTimer.serverDeadlineMs ||
     (next.voteTimer.running &&
@@ -881,6 +893,7 @@ function stabilizeSnapshot(
     rooms === prev.rooms &&
     voteKickConfig === prev.voteKickConfig &&
     voteKickRun === prev.voteKickRun &&
+    autoLoop === prev.autoLoop &&
     voteTimer === prev.voteTimer &&
     kickedTargets === prev.kickedTargets &&
     bank === prev.bank &&
@@ -899,6 +912,7 @@ function stabilizeSnapshot(
     roomEvents: next.roomEvents.length === 0 && prev.roomEvents.length === 0 ? prev.roomEvents : next.roomEvents,
     voteKickConfig,
     voteKickRun,
+    autoLoop,
     voteTimer,
     kickedTargets,
     bank,
@@ -918,6 +932,7 @@ function isUrgentSnapshot(prev: MigPyEngineSnapshot, next: MigPyEngineSnapshot):
     prev.voteTimer.awaitingReset !== next.voteTimer.awaitingReset ||
     prev.voteTimer.triggeredKickAll !== next.voteTimer.triggeredKickAll ||
     prev.voteKickRun.running !== next.voteKickRun.running ||
+    Boolean(prev.autoLoop?.running) !== Boolean(next.autoLoop?.running) ||
     prev.floodRun.running !== next.floodRun.running ||
     prev.flatRun.running !== next.flatRun.running ||
     prev.bank.loggedIn !== next.bank.loggedIn ||

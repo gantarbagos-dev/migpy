@@ -13,6 +13,8 @@ import { UI_THEMES, type UiThemeTokens } from './lib/themes';
 import {
   apiRequest,
   probeLocalBackend,
+  setAccessAuthHeadersProvider,
+  subscribeAccessRevoked,
   subscribeFeatureUnlock,
   useMigPyEngine,
   type ConnectionMode,
@@ -30,9 +32,17 @@ import {
 } from './components/AccessGate';
 import {
   AccessApiError,
+  getClientDeviceInfo,
+  getInMemoryAccessToken,
   logoutAccessSession,
   verifyAccessSession,
 } from './lib/accessClient';
+
+setAccessAuthHeadersProvider(() => {
+  const token = getInMemoryAccessToken();
+  if (!token) return null;
+  return { token, deviceId: getClientDeviceInfo().deviceId };
+});
 
 type MainTab = 'setting' | 'duel' | 'flood' | 'guard' | 'flat';
 
@@ -177,6 +187,9 @@ const PinLockCard: React.FC<PinLockCardProps> = memo(({ theme, tabLabel, onUnloc
 });
 
 export default function App() {
+  const [accessUser, setAccessUser] = useState<{ username: string; deviceId: string } | null>(null);
+  const [accessNotice, setAccessNotice] = useState<BlockedAccessNotice | null>(null);
+  const [showAdminModal, setShowAdminModal] = useState<boolean>(false);
   const {
     snapshot,
     bridgeConnected,
@@ -184,7 +197,7 @@ export default function App() {
     connectionError,
     setConnectionMode,
     retryConnectionNow,
-  } = useMigPyEngine();
+  } = useMigPyEngine(Boolean(accessUser));
   const [activeTab, setActiveTab] = useState<MainTab>('setting');
   const [themeId, setThemeId] = useState<UiThemeId>(() => {
     const saved = localStorage.getItem('migpy_ui_theme') as UiThemeId | null;
@@ -206,9 +219,6 @@ export default function App() {
     return !window.location.search.includes('mode_selected=1');
   });
   const [localBackendReady, setLocalBackendReady] = useState<boolean | null>(null);
-  const [accessUser, setAccessUser] = useState<{ username: string; deviceId: string } | null>(null);
-  const [accessNotice, setAccessNotice] = useState<BlockedAccessNotice | null>(null);
-  const [showAdminModal, setShowAdminModal] = useState<boolean>(false);
 
   const theme = UI_THEMES[themeId];
 
@@ -239,17 +249,44 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    return subscribeAccessRevoked(({ code, message, deviceId }) => {
+      void logoutAccessSession();
+      setAccessUser(null);
+      setShowAdminModal(false);
+      if (
+        code === 'DEVICE_PENDING' ||
+        code === 'DEVICE_BLOCKED' ||
+        code === 'DEVICE_BOUND_OTHER' ||
+        code === 'USER_BOUND_OTHER_DEVICE' ||
+        code === 'USER_DISABLED' ||
+        code === 'USER_REMOVED'
+      ) {
+        setAccessNotice({
+          code,
+          message,
+          deviceId: deviceId || getClientDeviceInfo().deviceId,
+        });
+      } else {
+        setAccessNotice(null);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
     if (!accessUser) return;
     let alive = true;
     const checkNow = () => {
       void verifyAccessSession().catch((err) => {
         if (!alive) return;
         if (err instanceof AccessApiError && (err.status === 401 || err.status === 403)) {
+          void logoutAccessSession();
           setAccessUser(null);
+          setShowAdminModal(false);
           if (
             err.code === 'DEVICE_PENDING' ||
             err.code === 'DEVICE_BLOCKED' ||
             err.code === 'DEVICE_BOUND_OTHER' ||
+            err.code === 'USER_BOUND_OTHER_DEVICE' ||
             err.code === 'USER_DISABLED' ||
             err.code === 'USER_REMOVED'
           ) {
@@ -264,7 +301,7 @@ export default function App() {
         }
       });
     };
-    const interval = setInterval(checkNow, 30_000);
+    const interval = setInterval(checkNow, 10_000);
     window.addEventListener('focus', checkNow);
     return () => {
       alive = false;
@@ -501,7 +538,11 @@ export default function App() {
                 slotMode={slotMode}
                 onChangeSlotMode={handleChangeSlotMode}
                 accessUsername={accessUser.username}
-                onOpenAdminPanel={() => setShowAdminModal(true)}
+                onOpenAdminPanel={
+                  accessUser.username.toLowerCase() === 'gantar'
+                    ? () => setShowAdminModal(true)
+                    : undefined
+                }
                 onLogoutAccess={handleLogoutAccess}
                 onNotify={notify}
               />
@@ -731,7 +772,7 @@ export default function App() {
         </div>
       )}
 
-      {showAdminModal && (
+      {showAdminModal && accessUser.username.toLowerCase() === 'gantar' && (
         <AdminPanelModal
           theme={theme}
           onClose={() => setShowAdminModal(false)}

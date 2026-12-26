@@ -11475,6 +11475,30 @@ var ArrowLeft = createLucideIcon("arrow-left", [["path", {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var ArrowRightLeft = createLucideIcon("arrow-right-left", [
+	["path", {
+		d: "m16 3 4 4-4 4",
+		key: "1x1c3m"
+	}],
+	["path", {
+		d: "M20 7H4",
+		key: "zbl0bi"
+	}],
+	["path", {
+		d: "m8 21-4-4 4-4",
+		key: "h9nckh"
+	}],
+	["path", {
+		d: "M4 17h16",
+		key: "g4d7ey"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var ArrowRight = createLucideIcon("arrow-right", [["path", {
 	d: "M5 12h14",
 	key: "1ays0h"
@@ -12002,46 +12026,6 @@ var Send = createLucideIcon("send", [["path", {
 	d: "m21.854 2.147-10.94 10.939",
 	key: "12cjpa"
 }]]);
-/**
-* @license lucide-react v0.546.0 - ISC
-*
-* This source code is licensed under the ISC license.
-* See the LICENSE file in the root directory of this source tree.
-*/
-var Server = createLucideIcon("server", [
-	["rect", {
-		width: "20",
-		height: "8",
-		x: "2",
-		y: "2",
-		rx: "2",
-		ry: "2",
-		key: "ngkwjq"
-	}],
-	["rect", {
-		width: "20",
-		height: "8",
-		x: "2",
-		y: "14",
-		rx: "2",
-		ry: "2",
-		key: "iecqi9"
-	}],
-	["line", {
-		x1: "6",
-		x2: "6.01",
-		y1: "6",
-		y2: "6",
-		key: "16zg32"
-	}],
-	["line", {
-		x1: "6",
-		x2: "6.01",
-		y1: "18",
-		y2: "18",
-		key: "nzw8ys"
-	}]
-]);
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -12696,6 +12680,51 @@ var snapshotListeners = /* @__PURE__ */ new Set();
 var sessionTokenListeners = /* @__PURE__ */ new Set();
 var featureUnlockListeners = /* @__PURE__ */ new Set();
 var connectionModeListeners = /* @__PURE__ */ new Set();
+var accessRevokedListeners = /* @__PURE__ */ new Set();
+var accessAuthHeadersProvider = null;
+var ACCESS_REVOKED_CODES = /* @__PURE__ */ new Set([
+	"ACCESS_TOKEN_REQUIRED",
+	"ACCESS_REVOKED",
+	"TOKEN_EXPIRED",
+	"DEVICE_MISMATCH",
+	"DEVICE_PENDING",
+	"DEVICE_BLOCKED",
+	"DEVICE_BOUND_OTHER",
+	"USER_BOUND_OTHER_DEVICE",
+	"USER_DISABLED",
+	"USER_REMOVED"
+]);
+function setAccessAuthHeadersProvider(provider) {
+	accessAuthHeadersProvider = provider;
+}
+function subscribeAccessRevoked(listener) {
+	accessRevokedListeners.add(listener);
+	return () => {
+		accessRevokedListeners.delete(listener);
+	};
+}
+function getAccessAuthHeaders() {
+	if (!accessAuthHeadersProvider) return {};
+	try {
+		const info = accessAuthHeadersProvider();
+		if (!info?.token || !info?.deviceId) return {};
+		return {
+			"X-Access-Token": info.token,
+			"X-Device-Id": info.deviceId
+		};
+	} catch {
+		return {};
+	}
+}
+function notifyAccessRevoked(code, message, deviceId) {
+	for (const listener of accessRevokedListeners) try {
+		listener({
+			code,
+			message,
+			deviceId
+		});
+	} catch {}
+}
 var activeConnectionMode = readStoredMode();
 var activeBaseUrl = resolveEndpointUrl(activeConnectionMode);
 var connectionEpoch = 1;
@@ -12834,7 +12863,8 @@ async function ensureSessionToken(forceRefresh = false) {
 		try {
 			const headers = {
 				"Content-Type": "application/json",
-				"X-Client-Id": CLIENT_ISOLATION_ID
+				"X-Client-Id": CLIENT_ISOLATION_ID,
+				...getAccessAuthHeaders()
 			};
 			if (previousToken) headers.Authorization = `Bearer ${previousToken}`;
 			res = await fetch(buildApiUrl("/api/session", reqBaseUrl), {
@@ -12848,6 +12878,7 @@ async function ensureSessionToken(forceRefresh = false) {
 		}
 		const data = await res.json();
 		if (reqEpoch !== connectionEpoch) throw new Error("Mode koneksi berubah.");
+		if ((res.status === 401 || res.status === 403) && data?.code && ACCESS_REVOKED_CODES.has(data.code)) notifyAccessRevoked(data.code, data.error || "Akses perangkat ditolak.", data.deviceId);
 		if (!res.ok || data.ok === false || !data.sessionToken) throw new Error(data.error || `Gagal membuat sesi isolasi (${res.status})`);
 		sessionToken = data.sessionToken;
 		notifyFeatureUnlock(Boolean(data.featureUnlocked));
@@ -12870,7 +12901,8 @@ async function apiRequest(url, method = "POST", body, retryOnExpired = true) {
 	if (reqEpoch !== connectionEpoch) throw new Error("Mode koneksi berubah.");
 	const headers = {
 		Authorization: `Bearer ${token}`,
-		"X-Client-Id": CLIENT_ISOLATION_ID
+		"X-Client-Id": CLIENT_ISOLATION_ID,
+		...getAccessAuthHeaders()
 	};
 	if (body !== void 0) headers["Content-Type"] = "application/json";
 	let res;
@@ -12891,6 +12923,7 @@ async function apiRequest(url, method = "POST", body, retryOnExpired = true) {
 		await ensureSessionToken(true);
 		return apiRequest(url, method, body, false);
 	}
+	if ((res.status === 401 || res.status === 403) && data?.code && ACCESS_REVOKED_CODES.has(data.code)) notifyAccessRevoked(data.code, data.error || "Akses perangkat telah dicabut.", data.deviceId);
 	if (res.status === 403 && data?.code === "PIN_REQUIRED") notifyFeatureUnlock(false);
 	if (!res.ok || typeof data === "object" && data && data.ok === false) throw new Error(data?.error || `Permintaan gagal (${res.status})`);
 	if (url === "/api/lock/unlock") notifyFeatureUnlock(Boolean(data.unlocked));
@@ -13110,7 +13143,7 @@ function isUrgentSnapshot(prev, next) {
 	return prev.engineInstanceId !== next.engineInstanceId || prev.accounts.length !== next.accounts.length || prev.voteTimer.runSeq !== next.voteTimer.runSeq || prev.voteTimer.running !== next.voteTimer.running || prev.voteTimer.awaitingReset !== next.voteTimer.awaitingReset || prev.voteTimer.triggeredKickAll !== next.voteTimer.triggeredKickAll || prev.voteKickRun.running !== next.voteKickRun.running || prev.floodRun.running !== next.floodRun.running || prev.flatRun.running !== next.flatRun.running || prev.bank.loggedIn !== next.bank.loggedIn || prev.guard.loggedIn !== next.guard.loggedIn || Boolean(prev.guard.banRun?.running) !== Boolean(next.guard.banRun?.running);
 }
 var SNAPSHOT_THROTTLE_MS = 90;
-function useMigPyEngine() {
+function useMigPyEngine(enabled = true) {
 	const [snapshot, setSnapshot] = import_react.useState(EMPTY_SNAPSHOT);
 	const [bridgeConnected, setBridgeConnected] = import_react.useState(false);
 	const [connectionState, setConnectionState] = import_react.useState(() => ({
@@ -13128,6 +13161,11 @@ function useMigPyEngine() {
 		});
 	}, []);
 	import_react.useEffect(() => {
+		if (!enabled) {
+			setBridgeConnected(false);
+			setConnectionError(null);
+			return;
+		}
 		const targetUrl = connectionState.url;
 		const effectEpoch = connectionState.epoch;
 		let active = true;
@@ -13349,7 +13387,8 @@ function useMigPyEngine() {
 					cache: "no-store",
 					headers: {
 						Authorization: `Bearer ${tokenToClose}`,
-						"X-Client-Id": CLIENT_ISOLATION_ID
+						"X-Client-Id": CLIENT_ISOLATION_ID,
+						...getAccessAuthHeaders()
 					}
 				}).catch(() => {});
 			} catch {}
@@ -13393,7 +13432,11 @@ function useMigPyEngine() {
 				currentWs?.close(4e3, "Client unmount");
 			} catch {}
 		};
-	}, [connectionState.epoch, connectionState.url]);
+	}, [
+		connectionState.epoch,
+		connectionState.url,
+		enabled
+	]);
 	return {
 		snapshot,
 		bridgeConnected,
@@ -18011,21 +18054,6 @@ function getCustomLicenseServerUrl() {
 		return "";
 	}
 }
-function setCustomLicenseServerUrl(raw) {
-	const trimmed = raw.trim();
-	if (!trimmed) {
-		try {
-			localStorage.removeItem(LICENSE_URL_STORAGE_KEY);
-		} catch {}
-		return "";
-	}
-	const normalized = normalizeOrigin(trimmed);
-	if (!normalized) throw new Error("URL server lisensi tidak valid. Contoh: http://43.128.92.248:3005");
-	try {
-		localStorage.setItem(LICENSE_URL_STORAGE_KEY, normalized);
-	} catch {}
-	return normalized;
-}
 function resolveLicenseServerUrl() {
 	const custom = getCustomLicenseServerUrl();
 	if (custom) return custom;
@@ -18044,10 +18072,14 @@ function buildUrl(path) {
 	if (typeof window !== "undefined" && base === window.location.origin) return path;
 	return `${base}${path}`;
 }
-async function requestAccessJson(path, method, body, token) {
+async function requestAccessJson(path, method, body, token, includeAccessHeaders = false) {
 	const headers = {};
 	if (body !== void 0) headers["Content-Type"] = "application/json";
 	if (token) headers.Authorization = `Bearer ${token}`;
+	if (includeAccessHeaders && inMemoryAccessToken) {
+		headers["X-Access-Token"] = inMemoryAccessToken;
+		headers["X-Device-Id"] = getClientDeviceInfo().deviceId;
+	}
 	let res;
 	try {
 		res = await fetch(buildUrl(path), {
@@ -18065,6 +18097,9 @@ async function requestAccessJson(path, method, body, token) {
 	} catch {}
 	if (!res.ok || data.ok === false) throw new AccessApiError(typeof data.error === "string" && data.error.trim().length > 0 ? data.error : `Permintaan gagal (HTTP ${res.status})`, res.status, typeof data.code === "string" ? data.code : void 0, typeof data.deviceId === "string" ? data.deviceId : void 0);
 	return data;
+}
+function getInMemoryAccessToken() {
+	return inMemoryAccessToken;
 }
 function getInMemoryAdminToken() {
 	return inMemoryAdminToken;
@@ -18099,17 +18134,34 @@ async function verifyAccessSession() {
 }
 async function logoutAccessSession() {
 	const token = inMemoryAccessToken;
+	const adminToken = inMemoryAdminToken;
 	inMemoryAccessToken = null;
+	inMemoryAdminToken = null;
+	if (adminToken) try {
+		await requestAccessJson("/api/access/admin/logout", "POST", void 0, adminToken);
+	} catch {}
 	if (!token) return;
 	try {
 		await requestAccessJson("/api/access/logout", "POST", void 0, token);
 	} catch {}
 }
 async function setupFirstAdminPassword(password) {
-	inMemoryAdminToken = (await requestAccessJson("/api/access/admin/setup", "POST", { password })).adminToken;
+	const info = getClientDeviceInfo();
+	const data = await requestAccessJson("/api/access/admin/setup", "POST", {
+		password,
+		deviceId: info.deviceId,
+		deviceLabel: info.deviceLabel,
+		platform: info.platform
+	});
+	inMemoryAccessToken = data.accessToken;
+	inMemoryAdminToken = data.adminToken;
+	return {
+		username: data.username,
+		deviceId: data.deviceId
+	};
 }
 async function loginAdminPanel(password) {
-	inMemoryAdminToken = (await requestAccessJson("/api/access/admin/login", "POST", { password })).adminToken;
+	inMemoryAdminToken = (await requestAccessJson("/api/access/admin/login", "POST", { password }, void 0, true)).adminToken;
 }
 async function logoutAdminPanel() {
 	const token = inMemoryAdminToken;
@@ -18120,27 +18172,56 @@ async function logoutAdminPanel() {
 	} catch {}
 }
 async function fetchAdminOverview() {
-	return requestAccessJson("/api/access/admin/overview", "GET", void 0, inMemoryAdminToken);
+	return requestAccessJson("/api/access/admin/overview", "GET", void 0, inMemoryAdminToken, true);
 }
-async function updateDeviceLockEnabled(enabled) {
-	return (await requestAccessJson("/api/access/admin/config", "PATCH", { deviceLockEnabled: enabled }, inMemoryAdminToken)).deviceLockEnabled;
+async function updateDeviceLockMode(mode) {
+	const data = await requestAccessJson("/api/access/admin/config", "PATCH", { deviceLockMode: mode }, inMemoryAdminToken, true);
+	return {
+		deviceLockEnabled: data.deviceLockEnabled,
+		deviceLockMode: data.deviceLockMode
+	};
 }
 async function createAccessUser(payload) {
-	return (await requestAccessJson("/api/access/admin/users", "POST", payload, inMemoryAdminToken)).user;
+	return (await requestAccessJson("/api/access/admin/users", "POST", payload, inMemoryAdminToken, true)).user;
 }
 async function updateAccessUser(username, payload) {
-	return (await requestAccessJson(`/api/access/admin/users/${encodeURIComponent(username)}`, "PATCH", payload, inMemoryAdminToken)).user;
+	return (await requestAccessJson(`/api/access/admin/users/${encodeURIComponent(username)}`, "PATCH", payload, inMemoryAdminToken, true)).user;
+}
+async function resetUserDevice(username) {
+	return (await requestAccessJson(`/api/access/admin/users/${encodeURIComponent(username)}/reset-device`, "POST", void 0, inMemoryAdminToken, true)).removedCount;
 }
 async function deleteAccessUser(username) {
-	await requestAccessJson(`/api/access/admin/users/${encodeURIComponent(username)}`, "DELETE", void 0, inMemoryAdminToken);
+	await requestAccessJson(`/api/access/admin/users/${encodeURIComponent(username)}`, "DELETE", void 0, inMemoryAdminToken, true);
 }
 async function updateAccessDevice(deviceId, payload) {
-	return (await requestAccessJson(`/api/access/admin/devices/${encodeURIComponent(deviceId)}`, "PATCH", payload, inMemoryAdminToken)).device;
+	return (await requestAccessJson(`/api/access/admin/devices/${encodeURIComponent(deviceId)}`, "PATCH", payload, inMemoryAdminToken, true)).device;
 }
 async function deleteAccessDevice(deviceId) {
-	await requestAccessJson(`/api/access/admin/devices/${encodeURIComponent(deviceId)}`, "DELETE", void 0, inMemoryAdminToken);
+	await requestAccessJson(`/api/access/admin/devices/${encodeURIComponent(deviceId)}`, "DELETE", void 0, inMemoryAdminToken, true);
 }
 // src/components/AccessGate.tsx
+var OWNER_USERNAME = "gantar";
+var LOCK_MODE_OPTIONS = [
+	{
+		mode: "auto_first",
+		label: "Otomatis",
+		desc: "HP pertama user langsung terkunci 1-ke-1. HP ke-2 otomatis ditolak sampai di-reset atau dipindah admin."
+	},
+	{
+		mode: "manual_approve",
+		label: "Manual",
+		desc: "Setiap HP baru wajib disetujui admin dulu sebelum bisa login."
+	},
+	{
+		mode: "off",
+		label: "Nonaktif",
+		desc: "Bebas perangkat — akun bisa masuk dari HP mana saja selama password benar."
+	}
+];
+function shortDeviceId(id) {
+	if (id.length <= 16) return id;
+	return `${id.slice(0, 8)}...${id.slice(-4)}`;
+}
 async function copyTextSafe(text) {
 	try {
 		if (navigator.clipboard?.writeText) {
@@ -18173,13 +18254,14 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 	const [authBusy, setAuthBusy] = import_react.useState(false);
 	const [activeSection, setActiveSection] = import_react.useState("users");
 	const [adminSource, setAdminSource] = import_react.useState("store");
-	const [deviceLockEnabled, setDeviceLockEnabled] = import_react.useState(true);
+	const [deviceLockMode, setDeviceLockMode] = import_react.useState("auto_first");
 	const [users, setUsers] = import_react.useState([]);
 	const [devices, setDevices] = import_react.useState([]);
 	const [loadingData, setLoadingData] = import_react.useState(false);
 	const [panelMessage, setPanelMessage] = import_react.useState(null);
 	const [newUsername, setNewUsername] = import_react.useState("");
 	const [newPassword, setNewPassword] = import_react.useState("");
+	const [newInitialDeviceId, setNewInitialDeviceId] = import_react.useState("");
 	const [newBypassDevice, setNewBypassDevice] = import_react.useState(false);
 	const [creatingUser, setCreatingUser] = import_react.useState(false);
 	const [editingPassUser, setEditingPassUser] = import_react.useState(null);
@@ -18199,12 +18281,12 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 		try {
 			const overview = await fetchAdminOverview();
 			setAdminSource(overview.adminSource);
-			setDeviceLockEnabled(overview.deviceLockEnabled);
+			setDeviceLockMode(overview.deviceLockMode ?? (overview.deviceLockEnabled ? "manual_approve" : "off"));
 			setUsers(overview.users);
 			setDevices(overview.devices);
 			setBoundDrafts(() => {
 				const next = {};
-				for (const d of overview.devices) next[d.deviceId] = d.boundUsername;
+				for (const d of overview.devices) next[d.deviceId] = d.boundUsername || "";
 				return next;
 			});
 		} catch (err) {
@@ -18222,7 +18304,7 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 		fetchAccessStatus().then((status) => {
 			if (!alive) return;
 			setAdminConfigured(status.adminConfigured);
-			setDeviceLockEnabled(status.deviceLockEnabled);
+			setDeviceLockMode(status.deviceLockMode ?? (status.deviceLockEnabled ? "manual_approve" : "off"));
 			if (getInMemoryAdminToken()) {
 				setIsAdminAuthed(true);
 				loadOverview();
@@ -18290,13 +18372,16 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 		setDevices([]);
 		setPanelMessage(null);
 	};
-	const handleToggleDeviceLock = async () => {
+	const handleChangeLockMode = async (nextMode) => {
+		if (nextMode === deviceLockMode) return;
 		try {
-			const next = await updateDeviceLockEnabled(!deviceLockEnabled);
-			setDeviceLockEnabled(next);
-			flash("success", next ? "Lock Device diaktifkan." : "Lock Device dinonaktifkan.");
+			const res = await updateDeviceLockMode(nextMode);
+			setDeviceLockMode(res.deviceLockMode);
+			const label = LOCK_MODE_OPTIONS.find((opt) => opt.mode === res.deviceLockMode)?.label ?? res.deviceLockMode;
+			flash("success", `Mode Lock Device diubah ke: ${label}.`);
+			await loadOverview();
 		} catch (err) {
-			flash("error", err.message || "Gagal mengubah pengaturan.");
+			flash("error", err.message || "Gagal mengubah mode Lock Device.");
 		}
 	};
 	const handleCreateUser = async (e) => {
@@ -18310,19 +18395,26 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 			flash("error", "Password user minimal 4 karakter.");
 			return;
 		}
+		const cleanDeviceId = newInitialDeviceId.trim().toLowerCase();
+		if (cleanDeviceId && !/^[a-z0-9_-]{8,64}$/.test(cleanDeviceId)) {
+			flash("error", "Format Device ID awal tidak valid.");
+			return;
+		}
 		setCreatingUser(true);
 		try {
 			const created = await createAccessUser({
 				username: uname,
 				password: newPassword,
 				enabled: true,
-				bypassDeviceLock: newBypassDevice
+				bypassDeviceLock: newBypassDevice,
+				deviceId: cleanDeviceId || void 0
 			});
-			setUsers((prev) => [...prev, created].sort((a, b) => a.username.localeCompare(b.username)));
 			setNewUsername("");
 			setNewPassword("");
+			setNewInitialDeviceId("");
 			setNewBypassDevice(false);
-			flash("success", `User "${created.username}" berhasil ditambahkan.`);
+			await loadOverview();
+			flash("success", created.boundDevice ? `User "${created.username}" dibuat & langsung terkunci ke ${created.boundDevice.deviceId}.` : `User "${created.username}" berhasil ditambahkan.`);
 		} catch (err) {
 			flash("error", err.message || "Gagal menambah user.");
 		} finally {
@@ -18332,8 +18424,11 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 	const handleToggleUserEnabled = async (user) => {
 		try {
 			const updated = await updateAccessUser(user.username, { enabled: !user.enabled });
-			setUsers((prev) => prev.map((u) => u.username === updated.username ? updated : u));
-			flash("success", `User "${updated.username}" ${updated.enabled ? "diaktifkan" : "dinonaktifkan"}.`);
+			setUsers((prev) => prev.map((u) => u.username === updated.username ? {
+				...u,
+				enabled: updated.enabled
+			} : u));
+			flash("success", `Akun "${updated.username}" ${updated.enabled ? "diaktifkan" : "dinonaktifkan"}.`);
 		} catch (err) {
 			flash("error", err.message || "Gagal mengubah status user.");
 		}
@@ -18341,20 +18436,29 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 	const handleToggleUserBypass = async (user) => {
 		try {
 			const updated = await updateAccessUser(user.username, { bypassDeviceLock: !user.bypassDeviceLock });
-			setUsers((prev) => prev.map((u) => u.username === updated.username ? updated : u));
-			flash("success", `Bypass device "${updated.username}" ${updated.bypassDeviceLock ? "aktif" : "nonaktif"}.`);
+			await loadOverview();
+			flash("success", updated.bypassDeviceLock ? `Akun "${updated.username}" kini bebas semua HP.` : `Akun "${updated.username}" kini wajib terkunci 1 HP.`);
 		} catch (err) {
-			flash("error", err.message || "Gagal mengubah bypass device.");
+			flash("error", err.message || "Gagal mengubah mode perangkat user.");
+		}
+	};
+	const handleResetUserDevice = async (username) => {
+		try {
+			await resetUserDevice(username);
+			await loadOverview();
+			flash("success", `Kunci HP untuk "${username}" direset. User bisa login dari HP baru sekarang.`);
+		} catch (err) {
+			flash("error", err.message || "Gagal mereset HP user.");
 		}
 	};
 	const handleSaveUserPassword = async (username) => {
-		if (replacementPass.length < 4) {
-			flash("error", "Password baru minimal 4 karakter.");
+		const minLen = username === OWNER_USERNAME ? 6 : 4;
+		if (replacementPass.length < minLen) {
+			flash("error", `Password baru minimal ${minLen} karakter.`);
 			return;
 		}
 		try {
-			const updated = await updateAccessUser(username, { password: replacementPass });
-			setUsers((prev) => prev.map((u) => u.username === updated.username ? updated : u));
+			await updateAccessUser(username, { password: replacementPass });
 			setEditingPassUser(null);
 			setReplacementPass("");
 			flash("success", `Password "${username}" berhasil diperbarui.`);
@@ -18369,22 +18473,18 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 		}
 		try {
 			await deleteAccessUser(username);
-			setUsers((prev) => prev.filter((u) => u.username !== username));
 			setConfirmDeleteUser(null);
+			await loadOverview();
 			flash("success", `User "${username}" berhasil dihapus.`);
 		} catch (err) {
 			flash("error", err.message || "Gagal menghapus user.");
 		}
 	};
-	const handleUpdateDevice = async (deviceId, payload) => {
+	const handleUpdateDevice = async (deviceId, payload, successMsg) => {
 		try {
 			const updated = await updateAccessDevice(deviceId, payload);
-			setDevices((prev) => prev.map((d) => d.deviceId === updated.deviceId ? updated : d));
-			setBoundDrafts((prev) => ({
-				...prev,
-				[updated.deviceId]: updated.boundUsername
-			}));
-			flash("success", `Perangkat "${updated.label}" diperbarui.`);
+			await loadOverview();
+			flash("success", successMsg || `Perangkat "${updated.label}" diperbarui.`);
 		} catch (err) {
 			flash("error", err.message || "Gagal memperbarui perangkat.");
 		}
@@ -18396,14 +18496,20 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 		}
 		try {
 			await deleteAccessDevice(deviceId);
-			setDevices((prev) => prev.filter((d) => d.deviceId !== deviceId));
 			setConfirmDeleteDevice(null);
+			await loadOverview();
 			flash("success", "Data perangkat dihapus.");
 		} catch (err) {
 			flash("error", err.message || "Gagal menghapus perangkat.");
 		}
 	};
 	const pendingCount = import_react.useMemo(() => devices.filter((d) => d.status === "pending").length, [devices]);
+	const activeLockMeta = import_react.useMemo(() => LOCK_MODE_OPTIONS.find((opt) => opt.mode === deviceLockMode) ?? LOCK_MODE_OPTIONS[0], [deviceLockMode]);
+	const boundDeviceByUser = import_react.useMemo(() => {
+		const map = /* @__PURE__ */ new Map();
+		for (const d of devices) if (d.status === "approved" && d.boundUsername) map.set(d.boundUsername, d);
+		return map;
+	}, [devices]);
 	return /* @__PURE__ */ import_jsx_runtime.jsx("div", {
 		className: "fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-3 sm:p-4 backdrop-blur-sm",
 		children: /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
@@ -18414,7 +18520,7 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 			children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 				className: `flex items-center justify-between gap-2 border-b px-4 py-3 ${theme.cardBorder}`,
 				children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-					className: "flex items-center gap-2 min-w-0",
+					className: "flex min-w-0 items-center gap-2",
 					children: [/* @__PURE__ */ import_jsx_runtime.jsx(Shield, { className: "h-4 w-4 shrink-0 text-[#D6F943]" }), /* @__PURE__ */ import_jsx_runtime.jsx("h2", {
 						id: "admin-panel-title",
 						className: `truncate text-sm font-extrabold uppercase tracking-wider ${theme.textPrimary}`,
@@ -18442,7 +18548,7 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 					})]
 				})]
 			}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-				className: "flex-1 overflow-y-auto p-4 space-y-4",
+				className: "flex-1 space-y-4 overflow-y-auto p-4",
 				children: loadingStatus ? /* @__PURE__ */ import_jsx_runtime.jsx("p", {
 					className: `py-8 text-center text-xs ${theme.textMuted}`,
 					children: "Memeriksa status server admin..."
@@ -18463,7 +18569,7 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 								}),
 								/* @__PURE__ */ import_jsx_runtime.jsx("p", {
 									className: `text-xs ${theme.textMuted}`,
-									children: "Buat password admin pertama kali untuk mengelola user dan perangkat tanpa update APK."
+									children: "Buat password admin pertama kali untuk mengelola user dan kunci HP."
 								})
 							]
 						}),
@@ -18507,11 +18613,11 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 								}),
 								/* @__PURE__ */ import_jsx_runtime.jsx("h3", {
 									className: `text-sm font-extrabold uppercase tracking-wider ${theme.textPrimary}`,
-									children: "Login Admin"
+									children: "Verifikasi Password Admin"
 								}),
 								/* @__PURE__ */ import_jsx_runtime.jsx("p", {
 									className: `text-xs ${theme.textMuted}`,
-									children: "Masukkan password admin untuk mengatur user, password, dan izin perangkat."
+									children: "Masukkan password admin gantar untuk membuka pengaturan user dan perangkat."
 								})
 							]
 						}),
@@ -18541,22 +18647,32 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 						children: panelMessage.text
 					}),
 					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-						className: `flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-3 ${theme.cardBorder}`,
-						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-							className: "space-y-0.5",
-							children: [/* @__PURE__ */ import_jsx_runtime.jsx("p", {
-								className: `text-xs font-extrabold uppercase tracking-wider ${theme.textPrimary}`,
-								children: "Lock Device Global"
-							}), /* @__PURE__ */ import_jsx_runtime.jsxs("p", {
-								className: `text-[11px] ${theme.textMuted}`,
-								children: [deviceLockEnabled ? "Aktif — perangkat baru harus disetujui admin sebelum bisa masuk." : "Nonaktif — semua perangkat bisa masuk selama username & password benar.", adminSource === "env" ? " · Admin via .env" : ""]
-							})]
-						}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
-							type: "button",
-							onClick: () => void handleToggleDeviceLock(),
-							className: `h-8 shrink-0 rounded-lg px-3 text-[11px] font-extrabold uppercase tracking-wider ${deviceLockEnabled ? theme.emeraldBtn : theme.darkBtn}`,
-							children: deviceLockEnabled ? "AKTIF" : "NONAKTIF"
-						})]
+						className: `space-y-2.5 rounded-xl border p-3.5 ${theme.cardBorder}`,
+						children: [
+							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: "flex items-center justify-between gap-2",
+								children: [/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+									className: `text-xs font-extrabold uppercase tracking-wider ${theme.textPrimary}`,
+									children: "Mode Lock Device"
+								}), adminSource === "env" && /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+									className: `text-[10px] font-bold uppercase ${theme.textMuted}`,
+									children: "Admin .env"
+								})]
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+								className: "grid grid-cols-3 gap-1.5",
+								children: LOCK_MODE_OPTIONS.map((opt) => /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+									type: "button",
+									onClick: () => void handleChangeLockMode(opt.mode),
+									className: `h-9 rounded-lg text-[11px] font-extrabold uppercase tracking-wider transition ${deviceLockMode === opt.mode ? theme.emeraldBtn : theme.darkBtn}`,
+									children: opt.label
+								}, opt.mode))
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+								className: `text-[11px] leading-relaxed ${theme.textMuted}`,
+								children: activeLockMeta.desc
+							})
+						]
 					}),
 					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 						className: "grid grid-cols-2 gap-2",
@@ -18574,7 +18690,7 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 							onClick: () => setActiveSection("devices"),
 							className: `flex h-9 items-center justify-center gap-1.5 rounded-xl text-xs font-extrabold uppercase tracking-wider ${activeSection === "devices" ? theme.limeBtn : theme.darkBtn}`,
 							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Smartphone, { className: "h-3.5 w-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsxs("span", { children: [
-								"DEVICE (",
+								"PERANGKAT (",
 								devices.length,
 								pendingCount > 0 ? ` · ${pendingCount} baru` : "",
 								")"
@@ -18585,7 +18701,7 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 						className: "space-y-4",
 						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("form", {
 							onSubmit: (e) => void handleCreateUser(e),
-							className: `rounded-xl border p-3.5 space-y-2.5 ${theme.cardBorder}`,
+							className: `space-y-2.5 rounded-xl border p-3.5 ${theme.cardBorder}`,
 							children: [
 								/* @__PURE__ */ import_jsx_runtime.jsxs("p", {
 									className: `flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider ${theme.textPrimary}`,
@@ -18610,6 +18726,15 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 										className: `h-9 rounded-lg border px-3 text-xs outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
 									})]
 								}),
+								/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+									type: "text",
+									placeholder: "Device ID awal (opsional — kosongkan agar kunci saat login pertama)",
+									autoCapitalize: "none",
+									autoComplete: "off",
+									value: newInitialDeviceId,
+									onChange: (e) => setNewInitialDeviceId(e.target.value.toLowerCase().replace(/\s+/g, "")),
+									className: `h-9 w-full rounded-lg border px-3 font-mono text-[11px] outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+								}),
 								/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 									className: "flex flex-wrap items-center justify-between gap-2",
 									children: [/* @__PURE__ */ import_jsx_runtime.jsxs("label", {
@@ -18619,7 +18744,7 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 											checked: newBypassDevice,
 											onChange: (e) => setNewBypassDevice(e.target.checked),
 											className: "h-4 w-4 accent-[#D6F943]"
-										}), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Bypass Lock Device" })]
+										}), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Bebas semua HP (tanpa lock)" })]
 									}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
 										type: "submit",
 										disabled: creatingUser,
@@ -18632,154 +18757,233 @@ var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
 							className: `py-6 text-center text-xs ${theme.textMuted}`,
 							children: "Belum ada user. Tambahkan user pertama di atas agar bisa login."
 						}) : /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-							className: "space-y-2",
-							children: users.map((user) => /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: `rounded-xl border p-3 space-y-2 ${theme.cardBorder}`,
+							className: "space-y-2.5",
+							children: users.map((user) => {
+								const isOwner = user.username === OWNER_USERNAME;
+								const bound = user.boundDevice ?? boundDeviceByUser.get(user.username) ?? null;
+								const pendings = user.pendingDevices ?? devices.filter((d) => d.status === "pending" && d.requestedUsername === user.username);
+								const deviceLine = isOwner ? "Bebas semua HP (Akun Admin)" : user.bypassDeviceLock ? "Bebas semua HP" : deviceLockMode === "off" ? "Lock nonaktif (bebas semua HP)" : bound ? `Terkunci di ${bound.label}` : pendings.length > 0 ? `Menunggu izin: ${pendings[0].label}` : deviceLockMode === "auto_first" ? "Belum ada HP (kunci otomatis saat login pertama)" : "Belum ada HP (wajib izin admin)";
+								return /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: `space-y-2.5 rounded-xl border p-3.5 ${theme.cardBorder}`,
+									children: [
+										/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+											className: "flex flex-wrap items-start justify-between gap-2",
+											children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+												className: "min-w-0 space-y-0.5",
+												children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+													className: "flex items-center gap-2",
+													children: [
+														/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+															className: `truncate text-sm font-extrabold ${theme.textPrimary}`,
+															children: user.username
+														}),
+														isOwner && /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+															className: "text-[10px] font-extrabold uppercase tracking-wider text-[#D6F943]",
+															children: "ADMIN"
+														}),
+														!user.enabled && /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+															className: "text-[10px] font-extrabold uppercase tracking-wider text-rose-400",
+															children: "NONAKTIF"
+														})
+													]
+												}), /* @__PURE__ */ import_jsx_runtime.jsxs("p", {
+													className: `text-[11px] ${bound ? "text-emerald-400" : pendings.length > 0 ? "text-amber-400" : theme.textMuted}`,
+													children: [deviceLine, bound ? /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
+														className: `ml-1 font-mono text-[10px] ${theme.textMuted}`,
+														children: [
+															"(",
+															shortDeviceId(bound.deviceId),
+															")"
+														]
+													}) : null]
+												})]
+											}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+												className: "flex flex-wrap items-center gap-1.5",
+												children: [
+													!isOwner && /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+														type: "button",
+														onClick: () => void handleToggleUserEnabled(user),
+														className: `h-7 rounded-lg px-2.5 text-[10px] font-bold uppercase tracking-wider ${user.enabled ? theme.emeraldBtn : theme.darkBtn}`,
+														children: user.enabled ? "Aktif" : "Off"
+													}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+														type: "button",
+														onClick: () => void handleToggleUserBypass(user),
+														className: `h-7 rounded-lg px-2.5 text-[10px] font-bold uppercase tracking-wider ${theme.darkBtn}`,
+														children: user.bypassDeviceLock ? "Lock HP" : "Bebas HP"
+													})] }),
+													/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+														type: "button",
+														onClick: () => {
+															setEditingPassUser(editingPassUser === user.username ? null : user.username);
+															setReplacementPass("");
+														},
+														className: `h-7 rounded-lg px-2.5 text-[10px] font-bold uppercase tracking-wider ${theme.darkBtn}`,
+														children: "Password"
+													}),
+													!isOwner && bound && /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+														type: "button",
+														onClick: () => void handleResetUserDevice(user.username),
+														className: `inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[10px] font-bold uppercase tracking-wider ${theme.darkBtn}`,
+														children: [/* @__PURE__ */ import_jsx_runtime.jsx(RotateCcw, { className: "h-3 w-3" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Reset HP" })]
+													}),
+													!isOwner && /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+														type: "button",
+														onClick: () => void handleDeleteUser(user.username),
+														className: `inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[10px] font-bold uppercase tracking-wider ${confirmDeleteUser === user.username ? theme.coralBtn : theme.darkBtn}`,
+														children: [/* @__PURE__ */ import_jsx_runtime.jsx(Trash2, { className: "h-3 w-3" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: confirmDeleteUser === user.username ? "Yakin?" : "Hapus" })]
+													})
+												]
+											})]
+										}),
+										!isOwner && pendings.map((pd) => /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+											className: "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2",
+											children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+												className: "min-w-0",
+												children: [/* @__PURE__ */ import_jsx_runtime.jsxs("p", {
+													className: "text-[11px] font-bold text-amber-300",
+													children: [bound ? "Minta pindah HP: " : "Menunggu izin HP: ", pd.label]
+												}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+													className: `truncate font-mono text-[10px] ${theme.textMuted}`,
+													children: pd.deviceId
+												})]
+											}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+												className: "flex shrink-0 items-center gap-1.5",
+												children: [/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+													type: "button",
+													onClick: () => void handleUpdateDevice(pd.deviceId, {
+														status: "approved",
+														boundUsername: user.username,
+														replacePrevious: Boolean(bound)
+													}, bound ? `Akun "${user.username}" dipindahkan ke ${pd.label}. HP lama otomatis diblokir.` : `HP ${pd.label} diizinkan & dikunci ke "${user.username}".`),
+													className: `inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[10px] font-extrabold uppercase tracking-wider ${theme.emeraldBtn}`,
+													children: [bound ? /* @__PURE__ */ import_jsx_runtime.jsx(ArrowRightLeft, { className: "h-3 w-3" }) : /* @__PURE__ */ import_jsx_runtime.jsx(Check, { className: "h-3 w-3" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: bound ? "Pindah ke HP Ini" : "Izinkan" })]
+												}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+													type: "button",
+													onClick: () => void handleUpdateDevice(pd.deviceId, { status: "blocked" }, `HP ${pd.label} diblokir.`),
+													className: `h-7 rounded-lg px-2.5 text-[10px] font-extrabold uppercase tracking-wider ${theme.coralBtn}`,
+													children: "Blokir"
+												})]
+											})]
+										}, pd.deviceId)),
+										editingPassUser === user.username && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+											className: "flex flex-wrap gap-2 pt-1",
+											children: [/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+												type: "password",
+												placeholder: isOwner ? "Password baru (min. 6 karakter)" : "Password baru (min. 4 karakter)",
+												autoComplete: "new-password",
+												value: replacementPass,
+												onChange: (e) => setReplacementPass(e.target.value),
+												className: `h-8 min-w-0 flex-1 rounded-lg border px-2.5 text-xs outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+											}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+												type: "button",
+												onClick: () => void handleSaveUserPassword(user.username),
+												className: `h-8 rounded-lg px-3 text-[10px] font-extrabold uppercase tracking-wider ${theme.limeBtn}`,
+												children: "Simpan"
+											})]
+										})
+									]
+								}, user.username);
+							})
+						})]
+					}) : /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+						className: "space-y-2.5",
+						children: devices.length === 0 ? /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+							className: `py-6 text-center text-xs ${theme.textMuted}`,
+							children: "Belum ada perangkat terdaftar. Perangkat otomatis muncul saat user login."
+						}) : devices.map((device) => {
+							const targetUser = boundDrafts[device.deviceId] ?? device.boundUsername ?? (device.requestedUsername !== "unknown" ? device.requestedUsername : "");
+							const otherBound = targetUser ? devices.find((d) => d.deviceId !== device.deviceId && d.status === "approved" && d.boundUsername === targetUser) : void 0;
+							return /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: `space-y-2.5 rounded-xl border p-3.5 ${theme.cardBorder}`,
 								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-									className: "flex flex-wrap items-center justify-between gap-2",
+									className: "flex flex-wrap items-start justify-between gap-2",
 									children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-										className: "min-w-0",
-										children: [/* @__PURE__ */ import_jsx_runtime.jsx("p", {
-											className: `truncate text-sm font-bold ${theme.textPrimary}`,
-											children: user.username
-										}), /* @__PURE__ */ import_jsx_runtime.jsxs("p", {
-											className: `text-[11px] ${theme.textMuted}`,
-											children: [
-												user.enabled ? "Aktif" : "Nonaktif",
-												" · ",
-												user.bypassDeviceLock ? "Bypass Device" : "Wajib Lock Device"
-											]
-										})]
+										className: "min-w-0 space-y-0.5",
+										children: [
+											/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+												className: "flex flex-wrap items-center gap-2",
+												children: [/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+													className: `text-sm font-extrabold ${theme.textPrimary}`,
+													children: device.label
+												}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+													className: `text-[10px] font-extrabold uppercase tracking-wider ${device.status === "approved" ? "text-emerald-400" : device.status === "blocked" ? "text-rose-400" : "text-amber-400"}`,
+													children: device.status === "approved" ? "Terkunci" : device.status === "blocked" ? "Diblokir" : "Menunggu"
+												})]
+											}),
+											/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+												className: `break-all font-mono text-[11px] ${theme.textMuted}`,
+												children: device.deviceId
+											}),
+											/* @__PURE__ */ import_jsx_runtime.jsxs("p", {
+												className: `text-[11px] ${theme.textMuted}`,
+												children: [
+													device.platform === "android-apk" ? "APK Android" : "Web",
+													" · ",
+													"Akun:",
+													" ",
+													/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+														className: device.boundUsername ? "font-bold text-sky-400" : "",
+														children: device.boundUsername || device.requestedUsername || "—"
+													})
+												]
+											})
+										]
 									}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 										className: "flex flex-wrap items-center gap-1.5",
 										children: [
-											/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+											device.status !== "approved" && /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 												type: "button",
-												onClick: () => void handleToggleUserEnabled(user),
-												className: `h-7 rounded-lg px-2.5 text-[10px] font-bold uppercase tracking-wider ${user.enabled ? theme.emeraldBtn : theme.darkBtn}`,
-												children: user.enabled ? "ON" : "OFF"
+												onClick: () => void handleUpdateDevice(device.deviceId, {
+													status: "approved",
+													boundUsername: targetUser || device.requestedUsername,
+													replacePrevious: Boolean(otherBound)
+												}, otherBound ? `Akun "${targetUser}" dipindahkan ke ${device.label}. HP lama otomatis diblokir.` : `HP ${device.label} diizinkan & dikunci.`),
+												className: `inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[10px] font-extrabold uppercase tracking-wider ${theme.emeraldBtn}`,
+												children: [otherBound ? /* @__PURE__ */ import_jsx_runtime.jsx(ArrowRightLeft, { className: "h-3 w-3" }) : /* @__PURE__ */ import_jsx_runtime.jsx(Check, { className: "h-3 w-3" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: otherBound ? "Pindah ke HP Ini" : "Izinkan" })]
 											}),
-											/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+											device.status !== "blocked" && /* @__PURE__ */ import_jsx_runtime.jsx("button", {
 												type: "button",
-												onClick: () => void handleToggleUserBypass(user),
-												className: `h-7 rounded-lg px-2.5 text-[10px] font-bold uppercase tracking-wider ${theme.darkBtn}`,
-												children: user.bypassDeviceLock ? "Cabut Bypass" : "Bypass"
-											}),
-											/* @__PURE__ */ import_jsx_runtime.jsx("button", {
-												type: "button",
-												onClick: () => {
-													setEditingPassUser(editingPassUser === user.username ? null : user.username);
-													setReplacementPass("");
-												},
-												className: `h-7 rounded-lg px-2.5 text-[10px] font-bold uppercase tracking-wider ${theme.darkBtn}`,
-												children: "Password"
+												onClick: () => void handleUpdateDevice(device.deviceId, { status: "blocked" }, `HP ${device.label} diblokir.`),
+												className: `h-7 rounded-lg px-2.5 text-[10px] font-extrabold uppercase tracking-wider ${theme.coralBtn}`,
+												children: "Blokir"
 											}),
 											/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 												type: "button",
-												onClick: () => void handleDeleteUser(user.username),
-												className: `inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[10px] font-bold uppercase tracking-wider ${confirmDeleteUser === user.username ? theme.coralBtn : theme.darkBtn}`,
-												children: [/* @__PURE__ */ import_jsx_runtime.jsx(Trash2, { className: "h-3 w-3" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: confirmDeleteUser === user.username ? "Yakin?" : "Hapus" })]
+												onClick: () => void handleDeleteDevice(device.deviceId),
+												className: `inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[10px] font-bold uppercase tracking-wider ${confirmDeleteDevice === device.deviceId ? theme.coralBtn : theme.darkBtn}`,
+												children: [/* @__PURE__ */ import_jsx_runtime.jsx(Trash2, { className: "h-3 w-3" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: confirmDeleteDevice === device.deviceId ? "Yakin?" : "Hapus" })]
 											})
 										]
 									})]
-								}), editingPassUser === user.username && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-									className: "flex flex-wrap gap-2 pt-1",
-									children: [/* @__PURE__ */ import_jsx_runtime.jsx("input", {
-										type: "password",
-										placeholder: "Password baru (min. 4 karakter)",
-										autoComplete: "new-password",
-										value: replacementPass,
-										onChange: (e) => setReplacementPass(e.target.value),
-										className: `h-8 min-w-0 flex-1 rounded-lg border px-2.5 text-xs outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+								}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "flex flex-wrap items-center gap-2",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsxs("select", {
+										"aria-label": "Pilih pemilik perangkat",
+										value: boundDrafts[device.deviceId] ?? "",
+										onChange: (e) => setBoundDrafts((prev) => ({
+											...prev,
+											[device.deviceId]: e.target.value
+										})),
+										className: `h-8 min-w-0 flex-1 rounded-lg border px-2.5 text-xs outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`,
+										children: [/* @__PURE__ */ import_jsx_runtime.jsx("option", {
+											value: "",
+											children: "— Tanpa ikat akun —"
+										}), users.map((u) => /* @__PURE__ */ import_jsx_runtime.jsx("option", {
+											value: u.username,
+											children: u.username
+										}, u.username))]
 									}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
 										type: "button",
-										onClick: () => void handleSaveUserPassword(user.username),
-										className: `h-8 rounded-lg px-3 text-[10px] font-extrabold uppercase tracking-wider ${theme.limeBtn}`,
+										onClick: () => void handleUpdateDevice(device.deviceId, {
+											boundUsername: boundDrafts[device.deviceId] ?? "",
+											replacePrevious: true
+										}, boundDrafts[device.deviceId] ? `HP "${device.label}" dikunci ke akun "${boundDrafts[device.deviceId]}".` : `Ikatan akun dilepas dari "${device.label}".`),
+										className: `h-8 rounded-lg px-3 text-[10px] font-extrabold uppercase tracking-wider ${theme.darkBtn}`,
 										children: "Simpan"
 									})]
 								})]
-							}, user.username))
-						})]
-					}) : /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-						className: "space-y-2",
-						children: devices.length === 0 ? /* @__PURE__ */ import_jsx_runtime.jsx("p", {
-							className: `py-6 text-center text-xs ${theme.textMuted}`,
-							children: "Belum ada perangkat terdaftar. Perangkat otomatis muncul saat user mencoba login."
-						}) : devices.map((device) => /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-							className: `rounded-xl border p-3 space-y-2.5 ${theme.cardBorder}`,
-							children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "flex flex-wrap items-start justify-between gap-2",
-								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-									className: "min-w-0 space-y-0.5",
-									children: [
-										/* @__PURE__ */ import_jsx_runtime.jsx("p", {
-											className: `text-sm font-bold ${theme.textPrimary}`,
-											children: device.label
-										}),
-										/* @__PURE__ */ import_jsx_runtime.jsx("p", {
-											className: `break-all font-mono text-[11px] ${theme.textMuted}`,
-											children: device.deviceId
-										}),
-										/* @__PURE__ */ import_jsx_runtime.jsxs("p", {
-											className: `text-[11px] ${theme.textMuted}`,
-											children: [
-												device.platform === "android-apk" ? "APK Android" : "Web",
-												" · ",
-												"User diminta: ",
-												device.requestedUsername,
-												" · ",
-												"Status:",
-												" ",
-												/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-													className: device.status === "approved" ? "font-bold text-emerald-400" : device.status === "blocked" ? "font-bold text-rose-400" : "font-bold text-amber-400",
-													children: device.status === "approved" ? "Disetujui" : device.status === "blocked" ? "Diblokir" : "Menunggu"
-												})
-											]
-										})
-									]
-								}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-									className: "flex flex-wrap items-center gap-1.5",
-									children: [
-										device.status !== "approved" && /* @__PURE__ */ import_jsx_runtime.jsx("button", {
-											type: "button",
-											onClick: () => void handleUpdateDevice(device.deviceId, { status: "approved" }),
-											className: `h-7 rounded-lg px-2.5 text-[10px] font-extrabold uppercase tracking-wider ${theme.emeraldBtn}`,
-											children: "Setujui"
-										}),
-										device.status !== "blocked" && /* @__PURE__ */ import_jsx_runtime.jsx("button", {
-											type: "button",
-											onClick: () => void handleUpdateDevice(device.deviceId, { status: "blocked" }),
-											className: `h-7 rounded-lg px-2.5 text-[10px] font-extrabold uppercase tracking-wider ${theme.coralBtn}`,
-											children: "Blokir"
-										}),
-										/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
-											type: "button",
-											onClick: () => void handleDeleteDevice(device.deviceId),
-											className: `inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[10px] font-bold uppercase tracking-wider ${confirmDeleteDevice === device.deviceId ? theme.coralBtn : theme.darkBtn}`,
-											children: [/* @__PURE__ */ import_jsx_runtime.jsx(Trash2, { className: "h-3 w-3" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: confirmDeleteDevice === device.deviceId ? "Yakin?" : "Hapus" })]
-										})
-									]
-								})]
-							}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "flex flex-wrap items-center gap-2",
-								children: [/* @__PURE__ */ import_jsx_runtime.jsx("input", {
-									type: "text",
-									placeholder: "Kunci ke username tertentu (kosong = semua user)",
-									autoCapitalize: "none",
-									value: boundDrafts[device.deviceId] ?? "",
-									onChange: (e) => setBoundDrafts((prev) => ({
-										...prev,
-										[device.deviceId]: e.target.value.toLowerCase().replace(/\s+/g, "")
-									})),
-									className: `h-8 min-w-0 flex-1 rounded-lg border px-2.5 text-xs outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
-								}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
-									type: "button",
-									onClick: () => void handleUpdateDevice(device.deviceId, { boundUsername: boundDrafts[device.deviceId] ?? "" }),
-									className: `h-8 rounded-lg px-3 text-[10px] font-extrabold uppercase tracking-wider ${theme.darkBtn}`,
-									children: "Simpan Ikat"
-								})]
-							})]
-						}, device.deviceId))
+							}, device.deviceId);
+						})
 					})
 				] })
 			})]
@@ -18790,17 +18994,24 @@ var AccessGateScreen = import_react.memo(({ theme, notice, onClearNotice, onAuth
 	const deviceInfo = import_react.useMemo(() => getClientDeviceInfo(), []);
 	const [username, setUsername] = import_react.useState("");
 	const [password, setPassword] = import_react.useState("");
+	const [confirmPassword, setConfirmPassword] = import_react.useState("");
+	const [ownerNeedsSetup, setOwnerNeedsSetup] = import_react.useState(false);
 	const [submitting, setSubmitting] = import_react.useState(false);
 	const [errorMsg, setErrorMsg] = import_react.useState(null);
 	const [blocked, setBlocked] = import_react.useState(notice);
 	const [copied, setCopied] = import_react.useState(false);
-	const [showAdminModal, setShowAdminModal] = import_react.useState(false);
-	const [showServerBox, setShowServerBox] = import_react.useState(false);
-	const [serverInput, setServerInput] = import_react.useState(() => getCustomLicenseServerUrl());
-	const [serverMsg, setServerMsg] = import_react.useState(null);
 	import_react.useEffect(() => {
 		if (notice) setBlocked(notice);
 	}, [notice]);
+	import_react.useEffect(() => {
+		let alive = true;
+		fetchAccessStatus().then((status) => {
+			if (alive) setOwnerNeedsSetup(Boolean(status.ownerNeedsSetup));
+		}).catch(() => {});
+		return () => {
+			alive = false;
+		};
+	}, []);
 	const handleCopyDeviceId = async () => {
 		if (await copyTextSafe(deviceInfo.deviceId)) {
 			setCopied(true);
@@ -18826,7 +19037,7 @@ var AccessGateScreen = import_react.memo(({ theme, notice, onClearNotice, onAuth
 			});
 		} catch (err) {
 			if (err instanceof AccessApiError && err.code) {
-				if (err.code === "DEVICE_PENDING" || err.code === "DEVICE_BLOCKED" || err.code === "DEVICE_BOUND_OTHER") {
+				if (err.code === "DEVICE_PENDING" || err.code === "DEVICE_BLOCKED" || err.code === "DEVICE_BOUND_OTHER" || err.code === "USER_BOUND_OTHER_DEVICE") {
 					setBlocked({
 						code: err.code,
 						message: err.message,
@@ -18834,9 +19045,36 @@ var AccessGateScreen = import_react.memo(({ theme, notice, onClearNotice, onAuth
 					});
 					return;
 				}
-				if (err.code === "NETWORK_ERROR") setShowServerBox(true);
 			}
 			setErrorMsg(err.message || "Login gagal.");
+		} finally {
+			setSubmitting(false);
+		}
+	};
+	const handleOwnerSetup = async (e) => {
+		e.preventDefault();
+		if (password.length < 6) {
+			setErrorMsg("Password akun gantar minimal 6 karakter.");
+			return;
+		}
+		if (password !== confirmPassword) {
+			setErrorMsg("Konfirmasi password tidak sama.");
+			return;
+		}
+		setSubmitting(true);
+		setErrorMsg(null);
+		try {
+			const res = await setupFirstAdminPassword(password);
+			setOwnerNeedsSetup(false);
+			setPassword("");
+			setConfirmPassword("");
+			onClearNotice();
+			onAuthenticated({
+				username: res.username,
+				deviceId: res.deviceId
+			});
+		} catch (err) {
+			setErrorMsg(err.message || "Gagal menyiapkan akun gantar.");
 		} finally {
 			setSubmitting(false);
 		}
@@ -18845,20 +19083,9 @@ var AccessGateScreen = import_react.memo(({ theme, notice, onClearNotice, onAuth
 		e.preventDefault();
 		runLogin(username, password);
 	};
-	const handleSaveServerUrl = () => {
-		try {
-			const saved = setCustomLicenseServerUrl(serverInput);
-			setServerInput(saved);
-			setServerMsg(saved ? `Server lisensi disimpan: ${saved}` : "Kembali ke server default.");
-			setErrorMsg(null);
-		} catch (err) {
-			setServerMsg(err.message);
-		}
-	};
-	const activeServerUrl = resolveLicenseServerUrl();
-	return /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+	return /* @__PURE__ */ import_jsx_runtime.jsx("div", {
 		className: `min-h-screen flex items-center justify-center p-4 ${theme.pageBg}`,
-		children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+		children: /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 			className: `w-full max-w-[380px] overflow-hidden rounded-3xl border shadow-2xl ${theme.cardBg} ${theme.cardBorder}`,
 			children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
 				className: "w-full overflow-hidden border-b border-sky-500/20 bg-[#010A1B]",
@@ -18868,186 +19095,210 @@ var AccessGateScreen = import_react.memo(({ theme, notice, onClearNotice, onAuth
 					referrerPolicy: "no-referrer",
 					className: "block aspect-square max-h-[38dvh] w-full bg-[#010A1B] object-contain"
 				})
-			}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+			}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
 				className: "space-y-4 px-5 pb-5 pt-4 sm:px-6 sm:pb-6",
-				children: [
-					blocked ? /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-						className: "space-y-3.5 text-center",
-						children: [
-							/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-								className: `mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border ${blocked.code === "DEVICE_PENDING" ? "border-amber-500/30 bg-amber-500/10 text-amber-400" : "border-rose-500/30 bg-rose-500/10 text-rose-400"}`,
-								children: blocked.code === "DEVICE_PENDING" ? /* @__PURE__ */ import_jsx_runtime.jsx(ShieldCheck, { className: "h-6 w-6" }) : /* @__PURE__ */ import_jsx_runtime.jsx(ShieldAlert, { className: "h-6 w-6" })
-							}),
-							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "space-y-1",
-								children: [/* @__PURE__ */ import_jsx_runtime.jsx("h1", {
-									className: `text-base font-extrabold uppercase tracking-wider ${theme.textPrimary}`,
-									children: blocked.code === "DEVICE_PENDING" ? "Menunggu Persetujuan" : blocked.code === "DEVICE_BLOCKED" ? "Perangkat Diblokir" : blocked.code === "DEVICE_BOUND_OTHER" ? "Perangkat Terkunci" : "Akses Ditutup"
-								}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
-									className: `text-xs ${theme.textMuted}`,
-									children: blocked.message
-								})]
-							}),
-							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: `rounded-xl border px-3 py-2.5 text-left ${theme.inputBg} ${theme.inputBorder}`,
-								children: [/* @__PURE__ */ import_jsx_runtime.jsx("p", {
-									className: `text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`,
-									children: "Device ID Perangkat Ini"
-								}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-									className: "mt-1 flex items-center justify-between gap-2",
-									children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-										className: "truncate font-mono text-xs font-semibold",
-										children: blocked.deviceId || deviceInfo.deviceId
-									}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
-										type: "button",
-										onClick: () => void handleCopyDeviceId(),
-										className: `inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[10px] font-bold uppercase ${theme.darkBtn}`,
-										children: [copied ? /* @__PURE__ */ import_jsx_runtime.jsx(Check, { className: "h-3 w-3 text-emerald-400" }) : /* @__PURE__ */ import_jsx_runtime.jsx(Copy, { className: "h-3 w-3" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: copied ? "Tersalin" : "Salin" })]
-									})]
-								})]
-							}),
-							errorMsg && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
-								className: "text-xs font-medium text-rose-400",
-								children: errorMsg
-							}),
-							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "grid grid-cols-2 gap-2",
-								children: [/* @__PURE__ */ import_jsx_runtime.jsx("button", {
-									type: "button",
-									onClick: () => {
-										setBlocked(null);
-										onClearNotice();
-										setErrorMsg(null);
-									},
-									className: `h-10 rounded-xl text-xs font-extrabold uppercase tracking-wider ${theme.darkBtn}`,
-									children: "Ganti Akun"
-								}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
-									type: "button",
-									disabled: submitting || !username || !password,
-									onClick: () => void runLogin(username, password),
-									className: `h-10 rounded-xl text-xs font-extrabold uppercase tracking-wider disabled:opacity-50 ${theme.limeBtn}`,
-									children: submitting ? "Cek..." : "Cek Status"
-								})]
-							})
-						]
-					}) : /* @__PURE__ */ import_jsx_runtime.jsxs("form", {
-						onSubmit: handleSubmit,
-						className: "space-y-3",
-						children: [
-							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "text-center",
-								children: [/* @__PURE__ */ import_jsx_runtime.jsx("h1", {
-									className: `text-base font-extrabold uppercase tracking-[0.12em] ${theme.textPrimary}`,
-									children: "LOGIN AKSES"
-								}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
-									className: `text-[11px] ${theme.textMuted}`,
-									children: "Berlaku untuk mode FLOOD dan DUEL"
-								})]
-							}),
-							/* @__PURE__ */ import_jsx_runtime.jsx("input", {
-								type: "text",
-								placeholder: "Username",
-								autoCapitalize: "none",
-								autoComplete: "username",
-								value: username,
-								onChange: (e) => {
-									setUsername(e.target.value.toLowerCase().replace(/\s+/g, ""));
-									if (errorMsg) setErrorMsg(null);
-								},
-								className: `h-10 w-full rounded-xl border px-3 text-sm outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
-							}),
-							/* @__PURE__ */ import_jsx_runtime.jsx("input", {
-								type: "password",
-								placeholder: "Password",
-								autoComplete: "current-password",
-								value: password,
-								onChange: (e) => {
-									setPassword(e.target.value);
-									if (errorMsg) setErrorMsg(null);
-								},
-								className: `h-10 w-full rounded-xl border px-3 text-sm outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
-							}),
-							errorMsg && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
-								className: "text-center text-xs font-medium text-rose-400",
-								children: errorMsg
-							}),
-							/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
-								type: "submit",
-								disabled: submitting,
-								className: `flex h-10 w-full items-center justify-center gap-2 rounded-xl text-xs font-extrabold uppercase tracking-wider disabled:opacity-50 ${theme.limeBtn}`,
-								children: [/* @__PURE__ */ import_jsx_runtime.jsx(Lock, { className: "h-3.5 w-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: submitting ? "MEMERIKSA..." : "MASUK" })]
-							}),
-							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: `flex items-center justify-between gap-2 rounded-xl border px-3 py-2 ${theme.inputBg} ${theme.inputBorder}`,
-								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-									className: "min-w-0",
-									children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-										className: `block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`,
-										children: "Device ID"
-									}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
-										className: "block truncate font-mono text-[11px]",
-										children: deviceInfo.deviceId
-									})]
+				children: blocked ? /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+					className: "space-y-3.5 text-center",
+					children: [
+						/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+							className: `mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border ${blocked.code === "DEVICE_PENDING" ? "border-amber-500/30 bg-amber-500/10 text-amber-400" : "border-rose-500/30 bg-rose-500/10 text-rose-400"}`,
+							children: blocked.code === "DEVICE_PENDING" ? /* @__PURE__ */ import_jsx_runtime.jsx(ShieldCheck, { className: "h-6 w-6" }) : /* @__PURE__ */ import_jsx_runtime.jsx(ShieldAlert, { className: "h-6 w-6" })
+						}),
+						/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "space-y-1",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx("h1", {
+								className: `text-base font-extrabold uppercase tracking-wider ${theme.textPrimary}`,
+								children: blocked.code === "DEVICE_PENDING" ? "Menunggu Izin Admin" : blocked.code === "DEVICE_BLOCKED" ? "Perangkat Diblokir" : blocked.code === "USER_BOUND_OTHER_DEVICE" ? "Akun Terkunci di HP Lain" : blocked.code === "DEVICE_BOUND_OTHER" ? "HP Dipakai Akun Lain" : "Akses Ditutup"
+							}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+								className: `text-xs ${theme.textMuted}`,
+								children: blocked.message
+							})]
+						}),
+						/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: `rounded-xl border px-3 py-2.5 text-left ${theme.inputBg} ${theme.inputBorder}`,
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+								className: `text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`,
+								children: "Device ID Perangkat Ini"
+							}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: "mt-1 flex items-center justify-between gap-2",
+								children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+									className: "truncate font-mono text-xs font-semibold",
+									children: blocked.deviceId || deviceInfo.deviceId
 								}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 									type: "button",
 									onClick: () => void handleCopyDeviceId(),
 									className: `inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[10px] font-bold uppercase ${theme.darkBtn}`,
 									children: [copied ? /* @__PURE__ */ import_jsx_runtime.jsx(Check, { className: "h-3 w-3 text-emerald-400" }) : /* @__PURE__ */ import_jsx_runtime.jsx(Copy, { className: "h-3 w-3" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: copied ? "Tersalin" : "Salin" })]
 								})]
-							})
-						]
-					}),
-					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-						className: `flex items-center justify-between gap-2 border-t pt-3 ${theme.cardBorder}`,
-						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+							})]
+						}),
+						errorMsg && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+							className: "text-xs font-medium text-rose-400",
+							children: errorMsg
+						}),
+						username && password ? /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "grid grid-cols-2 gap-2",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+								type: "button",
+								onClick: () => {
+									setBlocked(null);
+									onClearNotice();
+									setErrorMsg(null);
+								},
+								className: `h-10 rounded-xl text-xs font-extrabold uppercase tracking-wider ${theme.darkBtn}`,
+								children: "Ganti Akun"
+							}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+								type: "button",
+								disabled: submitting,
+								onClick: () => void runLogin(username, password),
+								className: `h-10 rounded-xl text-xs font-extrabold uppercase tracking-wider disabled:opacity-50 ${theme.limeBtn}`,
+								children: submitting ? "Cek..." : "Cek Status"
+							})]
+						}) : /* @__PURE__ */ import_jsx_runtime.jsx("button", {
 							type: "button",
-							onClick: () => setShowServerBox((v) => !v),
-							className: `inline-flex items-center gap-1 text-[11px] font-semibold hover:underline ${theme.textMuted}`,
-							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Server, { className: "h-3.5 w-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Server Lisensi" })]
-						}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
-							type: "button",
-							onClick: () => setShowAdminModal(true),
-							className: `inline-flex items-center gap-1 text-[11px] font-bold hover:underline ${theme.textPrimary}`,
-							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Shield, { className: "h-3.5 w-3.5 text-[#D6F943]" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Panel Admin" })]
-						})]
-					}),
-					showServerBox && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-						className: `space-y-2 rounded-xl border p-2.5 ${theme.inputBg} ${theme.inputBorder}`,
-						children: [
-							/* @__PURE__ */ import_jsx_runtime.jsxs("p", {
-								className: `truncate text-[10px] ${theme.textMuted}`,
-								children: ["Aktif: ", activeServerUrl]
-							}),
-							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "flex gap-1.5",
-								children: [/* @__PURE__ */ import_jsx_runtime.jsx("input", {
-									type: "url",
-									placeholder: "Kosong = default",
-									value: serverInput,
-									onChange: (e) => setServerInput(e.target.value),
-									className: `h-8 min-w-0 flex-1 rounded-lg border px-2 text-xs outline-none focus:border-[#D6F943] ${theme.cardBg} ${theme.inputBorder}`
-								}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
-									type: "button",
-									onClick: handleSaveServerUrl,
-									className: `h-8 shrink-0 rounded-lg px-2.5 text-[10px] font-extrabold uppercase ${theme.darkBtn}`,
-									children: "Simpan"
+							onClick: () => {
+								setBlocked(null);
+								onClearNotice();
+								setErrorMsg(null);
+							},
+							className: `h-10 w-full rounded-xl text-xs font-extrabold uppercase tracking-wider ${theme.limeBtn}`,
+							children: "Kembali ke Login"
+						})
+					]
+				}) : ownerNeedsSetup ? /* @__PURE__ */ import_jsx_runtime.jsxs("form", {
+					onSubmit: (e) => void handleOwnerSetup(e),
+					className: "space-y-3",
+					children: [
+						/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "text-center",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx("h1", {
+								className: `text-base font-extrabold uppercase tracking-[0.12em] ${theme.textPrimary}`,
+								children: "SETUP AKUN GANTAR"
+							}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+								className: `text-[11px] ${theme.textMuted}`,
+								children: "Buat password admin pertama untuk username gantar"
+							})]
+						}),
+						/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+							type: "text",
+							value: "gantar",
+							readOnly: true,
+							"aria-label": "Username admin",
+							className: `h-10 w-full rounded-xl border px-3 text-sm font-bold opacity-80 outline-none ${theme.inputBg} ${theme.inputBorder}`
+						}),
+						/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+							type: "password",
+							placeholder: "Password baru (min. 6 karakter)",
+							autoComplete: "new-password",
+							value: password,
+							onChange: (e) => {
+								setPassword(e.target.value);
+								if (errorMsg) setErrorMsg(null);
+							},
+							className: `h-10 w-full rounded-xl border px-3 text-sm outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+						}),
+						/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+							type: "password",
+							placeholder: "Konfirmasi password",
+							autoComplete: "new-password",
+							value: confirmPassword,
+							onChange: (e) => {
+								setConfirmPassword(e.target.value);
+								if (errorMsg) setErrorMsg(null);
+							},
+							className: `h-10 w-full rounded-xl border px-3 text-sm outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+						}),
+						errorMsg && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+							className: "text-center text-xs font-medium text-rose-400",
+							children: errorMsg
+						}),
+						/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+							type: "submit",
+							disabled: submitting,
+							className: `flex h-10 w-full items-center justify-center gap-2 rounded-xl text-xs font-extrabold uppercase tracking-wider disabled:opacity-50 ${theme.limeBtn}`,
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx(KeyRound, { className: "h-3.5 w-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: submitting ? "MENYIMPAN..." : "SIMPAN & MASUK" })]
+						})
+					]
+				}) : /* @__PURE__ */ import_jsx_runtime.jsxs("form", {
+					onSubmit: handleSubmit,
+					className: "space-y-3",
+					children: [
+						/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "text-center",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx("h1", {
+								className: `text-base font-extrabold uppercase tracking-[0.12em] ${theme.textPrimary}`,
+								children: "LOGIN AKSES"
+							}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+								className: `text-[11px] ${theme.textMuted}`,
+								children: "Berlaku untuk mode FLOOD dan DUEL"
+							})]
+						}),
+						/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+							type: "text",
+							placeholder: "Username",
+							autoCapitalize: "none",
+							autoComplete: "username",
+							value: username,
+							onChange: (e) => {
+								setUsername(e.target.value.toLowerCase().replace(/\s+/g, ""));
+								if (errorMsg) setErrorMsg(null);
+							},
+							className: `h-10 w-full rounded-xl border px-3 text-sm outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+						}),
+						/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+							type: "password",
+							placeholder: "Password",
+							autoComplete: "current-password",
+							value: password,
+							onChange: (e) => {
+								setPassword(e.target.value);
+								if (errorMsg) setErrorMsg(null);
+							},
+							className: `h-10 w-full rounded-xl border px-3 text-sm outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+						}),
+						errorMsg && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+							className: "text-center text-xs font-medium text-rose-400",
+							children: errorMsg
+						}),
+						/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+							type: "submit",
+							disabled: submitting,
+							className: `flex h-10 w-full items-center justify-center gap-2 rounded-xl text-xs font-extrabold uppercase tracking-wider disabled:opacity-50 ${theme.limeBtn}`,
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Lock, { className: "h-3.5 w-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: submitting ? "MEMERIKSA..." : "MASUK" })]
+						}),
+						/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: `flex items-center justify-between gap-2 rounded-xl border px-3 py-2 ${theme.inputBg} ${theme.inputBorder}`,
+							children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: "min-w-0",
+								children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+									className: `block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`,
+									children: "Device ID"
+								}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+									className: "block truncate font-mono text-[11px]",
+									children: deviceInfo.deviceId
 								})]
-							}),
-							serverMsg && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
-								className: `text-[10px] ${theme.textMuted}`,
-								children: serverMsg
-							})
-						]
-					})
-				]
+							}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+								type: "button",
+								onClick: () => void handleCopyDeviceId(),
+								className: `inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[10px] font-bold uppercase ${theme.darkBtn}`,
+								children: [copied ? /* @__PURE__ */ import_jsx_runtime.jsx(Check, { className: "h-3 w-3 text-emerald-400" }) : /* @__PURE__ */ import_jsx_runtime.jsx(Copy, { className: "h-3 w-3" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: copied ? "Tersalin" : "Salin" })]
+							})]
+						})
+					]
+				})
 			})]
-		}), showAdminModal && /* @__PURE__ */ import_jsx_runtime.jsx(AdminPanelModal, {
-			theme,
-			onClose: () => setShowAdminModal(false)
-		})]
+		})
 	});
 });
 // src/App.tsx
+setAccessAuthHeadersProvider(() => {
+	const token = getInMemoryAccessToken();
+	if (!token) return null;
+	return {
+		token,
+		deviceId: getClientDeviceInfo().deviceId
+	};
+});
 var NAV_ITEMS = [
 	{
 		id: "setting",
@@ -19195,7 +19446,10 @@ var PinLockCard = import_react.memo(({ theme, tabLabel, onUnlocked, onNotify }) 
 	});
 });
 function App() {
-	const { snapshot, bridgeConnected, connectionMode, connectionError, setConnectionMode, retryConnectionNow } = useMigPyEngine();
+	const [accessUser, setAccessUser] = import_react.useState(null);
+	const [accessNotice, setAccessNotice] = import_react.useState(null);
+	const [showAdminModal, setShowAdminModal] = import_react.useState(false);
+	const { snapshot, bridgeConnected, connectionMode, connectionError, setConnectionMode, retryConnectionNow } = useMigPyEngine(Boolean(accessUser));
 	const [activeTab, setActiveTab] = import_react.useState("setting");
 	const [themeId, setThemeId] = import_react.useState(() => {
 		const saved = localStorage.getItem("migpy_ui_theme");
@@ -19217,9 +19471,6 @@ function App() {
 		return !window.location.search.includes("mode_selected=1");
 	});
 	const [localBackendReady, setLocalBackendReady] = import_react.useState(null);
-	const [accessUser, setAccessUser] = import_react.useState(null);
-	const [accessNotice, setAccessNotice] = import_react.useState(null);
-	const [showAdminModal, setShowAdminModal] = import_react.useState(false);
 	const theme = UI_THEMES[themeId];
 	import_react.useEffect(() => {
 		if (!showModeModal) return;
@@ -19242,14 +19493,29 @@ function App() {
 		});
 	}, []);
 	import_react.useEffect(() => {
+		return subscribeAccessRevoked(({ code, message, deviceId }) => {
+			logoutAccessSession();
+			setAccessUser(null);
+			setShowAdminModal(false);
+			if (code === "DEVICE_PENDING" || code === "DEVICE_BLOCKED" || code === "DEVICE_BOUND_OTHER" || code === "USER_BOUND_OTHER_DEVICE" || code === "USER_DISABLED" || code === "USER_REMOVED") setAccessNotice({
+				code,
+				message,
+				deviceId: deviceId || getClientDeviceInfo().deviceId
+			});
+			else setAccessNotice(null);
+		});
+	}, []);
+	import_react.useEffect(() => {
 		if (!accessUser) return;
 		let alive = true;
 		const checkNow = () => {
 			verifyAccessSession().catch((err) => {
 				if (!alive) return;
 				if (err instanceof AccessApiError && (err.status === 401 || err.status === 403)) {
+					logoutAccessSession();
 					setAccessUser(null);
-					if (err.code === "DEVICE_PENDING" || err.code === "DEVICE_BLOCKED" || err.code === "DEVICE_BOUND_OTHER" || err.code === "USER_DISABLED" || err.code === "USER_REMOVED") setAccessNotice({
+					setShowAdminModal(false);
+					if (err.code === "DEVICE_PENDING" || err.code === "DEVICE_BLOCKED" || err.code === "DEVICE_BOUND_OTHER" || err.code === "USER_BOUND_OTHER_DEVICE" || err.code === "USER_DISABLED" || err.code === "USER_REMOVED") setAccessNotice({
 						code: err.code,
 						message: err.message,
 						deviceId: err.deviceId || accessUser.deviceId
@@ -19258,7 +19524,7 @@ function App() {
 				}
 			});
 		};
-		const interval = setInterval(checkNow, 3e4);
+		const interval = setInterval(checkNow, 1e4);
 		window.addEventListener("focus", checkNow);
 		return () => {
 			alive = false;
@@ -19429,7 +19695,7 @@ function App() {
 									slotMode,
 									onChangeSlotMode: handleChangeSlotMode,
 									accessUsername: accessUser.username,
-									onOpenAdminPanel: () => setShowAdminModal(true),
+									onOpenAdminPanel: accessUser.username.toLowerCase() === "gantar" ? () => setShowAdminModal(true) : void 0,
 									onLogoutAccess: handleLogoutAccess,
 									onNotify: notify
 								})
@@ -19597,7 +19863,7 @@ function App() {
 					})]
 				})
 			}),
-			showAdminModal && /* @__PURE__ */ import_jsx_runtime.jsx(AdminPanelModal, {
+			showAdminModal && accessUser.username.toLowerCase() === "gantar" && /* @__PURE__ */ import_jsx_runtime.jsx(AdminPanelModal, {
 				theme,
 				onClose: () => setShowAdminModal(false),
 				onNotify: notify

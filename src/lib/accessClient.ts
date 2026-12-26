@@ -2,6 +2,7 @@ import { DEFAULT_VPS_URL } from './api';
 
 export type AccessDeviceStatus = 'pending' | 'approved' | 'blocked';
 export type AccessDevicePlatform = 'android-apk' | 'web';
+export type AccessDeviceLockMode = 'auto_first' | 'manual_approve' | 'off';
 
 export interface AccessUserPublic {
   username: string;
@@ -9,6 +10,8 @@ export interface AccessUserPublic {
   bypassDeviceLock: boolean;
   createdAt: string;
   updatedAt: string;
+  boundDevice?: AccessDeviceRecord | null;
+  pendingDevices?: AccessDeviceRecord[];
 }
 
 export interface AccessDeviceRecord {
@@ -26,13 +29,16 @@ export interface AccessDeviceRecord {
 export interface AccessStatusResponse {
   ok: boolean;
   adminConfigured: boolean;
+  ownerNeedsSetup?: boolean;
   deviceLockEnabled: boolean;
+  deviceLockMode?: AccessDeviceLockMode;
 }
 
 export interface AccessAdminOverview {
   ok: boolean;
   adminSource: 'env' | 'store';
   deviceLockEnabled: boolean;
+  deviceLockMode: AccessDeviceLockMode;
   users: AccessUserPublic[];
   devices: AccessDeviceRecord[];
 }
@@ -210,7 +216,8 @@ async function requestAccessJson<T>(
   path: string,
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   body?: unknown,
-  token?: string | null
+  token?: string | null,
+  includeAccessHeaders = false
 ): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) {
@@ -218,6 +225,10 @@ async function requestAccessJson<T>(
   }
   if (token) {
     headers.Authorization = `Bearer ${token}`;
+  }
+  if (includeAccessHeaders && inMemoryAccessToken) {
+    headers['X-Access-Token'] = inMemoryAccessToken;
+    headers['X-Device-Id'] = getClientDeviceInfo().deviceId;
   }
 
   let res: Response;
@@ -320,7 +331,16 @@ export async function verifyAccessSession(): Promise<{
 
 export async function logoutAccessSession(): Promise<void> {
   const token = inMemoryAccessToken;
+  const adminToken = inMemoryAdminToken;
   inMemoryAccessToken = null;
+  inMemoryAdminToken = null;
+  if (adminToken) {
+    try {
+      await requestAccessJson('/api/access/admin/logout', 'POST', undefined, adminToken);
+    } catch {
+      // ignore
+    }
+  }
   if (!token) return;
   try {
     await requestAccessJson('/api/access/logout', 'POST', undefined, token);
@@ -329,20 +349,35 @@ export async function logoutAccessSession(): Promise<void> {
   }
 }
 
-export async function setupFirstAdminPassword(password: string): Promise<void> {
-  const data = await requestAccessJson<{ ok: true; adminToken: string }>(
-    '/api/access/admin/setup',
-    'POST',
-    { password }
-  );
+export async function setupFirstAdminPassword(password: string): Promise<{
+  username: string;
+  deviceId: string;
+}> {
+  const info = getClientDeviceInfo();
+  const data = await requestAccessJson<{
+    ok: true;
+    accessToken: string;
+    adminToken: string;
+    username: string;
+    deviceId: string;
+  }>('/api/access/admin/setup', 'POST', {
+    password,
+    deviceId: info.deviceId,
+    deviceLabel: info.deviceLabel,
+    platform: info.platform,
+  });
+  inMemoryAccessToken = data.accessToken;
   inMemoryAdminToken = data.adminToken;
+  return { username: data.username, deviceId: data.deviceId };
 }
 
 export async function loginAdminPanel(password: string): Promise<void> {
   const data = await requestAccessJson<{ ok: true; adminToken: string }>(
     '/api/access/admin/login',
     'POST',
-    { password }
+    { password },
+    undefined,
+    true
   );
   inMemoryAdminToken = data.adminToken;
 }
@@ -363,18 +398,29 @@ export async function fetchAdminOverview(): Promise<AccessAdminOverview> {
     '/api/access/admin/overview',
     'GET',
     undefined,
-    inMemoryAdminToken
+    inMemoryAdminToken,
+    true
   );
 }
 
-export async function updateDeviceLockEnabled(enabled: boolean): Promise<boolean> {
-  const data = await requestAccessJson<{ ok: true; deviceLockEnabled: boolean }>(
+export async function updateDeviceLockMode(
+  mode: AccessDeviceLockMode
+): Promise<{ deviceLockEnabled: boolean; deviceLockMode: AccessDeviceLockMode }> {
+  const data = await requestAccessJson<{
+    ok: true;
+    deviceLockEnabled: boolean;
+    deviceLockMode: AccessDeviceLockMode;
+  }>(
     '/api/access/admin/config',
     'PATCH',
-    { deviceLockEnabled: enabled },
-    inMemoryAdminToken
+    { deviceLockMode: mode },
+    inMemoryAdminToken,
+    true
   );
-  return data.deviceLockEnabled;
+  return {
+    deviceLockEnabled: data.deviceLockEnabled,
+    deviceLockMode: data.deviceLockMode,
+  };
 }
 
 export async function createAccessUser(payload: {
@@ -382,12 +428,14 @@ export async function createAccessUser(payload: {
   password: string;
   enabled: boolean;
   bypassDeviceLock: boolean;
+  deviceId?: string;
 }): Promise<AccessUserPublic> {
   const data = await requestAccessJson<{ ok: true; user: AccessUserPublic }>(
     '/api/access/admin/users',
     'POST',
     payload,
-    inMemoryAdminToken
+    inMemoryAdminToken,
+    true
   );
   return data.user;
 }
@@ -400,9 +448,21 @@ export async function updateAccessUser(
     `/api/access/admin/users/${encodeURIComponent(username)}`,
     'PATCH',
     payload,
-    inMemoryAdminToken
+    inMemoryAdminToken,
+    true
   );
   return data.user;
+}
+
+export async function resetUserDevice(username: string): Promise<number> {
+  const data = await requestAccessJson<{ ok: true; username: string; removedCount: number }>(
+    `/api/access/admin/users/${encodeURIComponent(username)}/reset-device`,
+    'POST',
+    undefined,
+    inMemoryAdminToken,
+    true
+  );
+  return data.removedCount;
 }
 
 export async function deleteAccessUser(username: string): Promise<void> {
@@ -410,19 +470,26 @@ export async function deleteAccessUser(username: string): Promise<void> {
     `/api/access/admin/users/${encodeURIComponent(username)}`,
     'DELETE',
     undefined,
-    inMemoryAdminToken
+    inMemoryAdminToken,
+    true
   );
 }
 
 export async function updateAccessDevice(
   deviceId: string,
-  payload: { status?: AccessDeviceStatus; boundUsername?: string; label?: string }
+  payload: {
+    status?: AccessDeviceStatus;
+    boundUsername?: string;
+    label?: string;
+    replacePrevious?: boolean;
+  }
 ): Promise<AccessDeviceRecord> {
   const data = await requestAccessJson<{ ok: true; device: AccessDeviceRecord }>(
     `/api/access/admin/devices/${encodeURIComponent(deviceId)}`,
     'PATCH',
     payload,
-    inMemoryAdminToken
+    inMemoryAdminToken,
+    true
   );
   return data.device;
 }
@@ -432,6 +499,7 @@ export async function deleteAccessDevice(deviceId: string): Promise<void> {
     `/api/access/admin/devices/${encodeURIComponent(deviceId)}`,
     'DELETE',
     undefined,
-    inMemoryAdminToken
+    inMemoryAdminToken,
+    true
   );
 }

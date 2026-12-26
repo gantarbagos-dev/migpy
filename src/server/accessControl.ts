@@ -5,6 +5,7 @@ import type express from 'express';
 
 export type AccessDeviceStatus = 'pending' | 'approved' | 'blocked';
 export type AccessDevicePlatform = 'android-apk' | 'web';
+export type AccessDeviceLockMode = 'auto_first' | 'manual_approve' | 'off';
 
 interface AccessUserRecord {
   username: string;
@@ -30,6 +31,7 @@ interface AccessDeviceRecord {
 interface AccessStoreData {
   version: 1;
   deviceLockEnabled: boolean;
+  deviceLockMode: AccessDeviceLockMode;
   adminPasswordHash: string | null;
   users: Record<string, AccessUserRecord>;
   devices: Record<string, AccessDeviceRecord>;
@@ -43,10 +45,12 @@ interface AccessSessionEntry {
 }
 
 interface AdminSessionEntry {
+  username: string;
   createdAt: number;
   lastSeenAt: number;
 }
 
+const OWNER_USERNAME = 'gantar';
 const USERNAME_RE = /^[a-z0-9._-]{2,32}$/;
 const DEVICE_ID_RE = /^[a-z0-9_-]{8,64}$/;
 const TOKEN_RE = /^[a-f0-9]{64}$/;
@@ -78,6 +82,7 @@ function createEmptyStore(): AccessStoreData {
   return {
     version: 1,
     deviceLockEnabled: true,
+    deviceLockMode: 'auto_first',
     adminPasswordHash: null,
     users: {},
     devices: {},
@@ -152,8 +157,12 @@ function sanitizeLoadedStore(raw: unknown): AccessStoreData {
   const next = createEmptyStore();
   if (!isStoreLoadedValid(raw)) return next;
 
-  if (typeof raw.deviceLockEnabled === 'boolean') {
+  if (raw.deviceLockMode === 'auto_first' || raw.deviceLockMode === 'manual_approve' || raw.deviceLockMode === 'off') {
+    next.deviceLockMode = raw.deviceLockMode;
+    next.deviceLockEnabled = raw.deviceLockMode !== 'off';
+  } else if (typeof raw.deviceLockEnabled === 'boolean') {
     next.deviceLockEnabled = raw.deviceLockEnabled;
+    next.deviceLockMode = raw.deviceLockEnabled ? 'manual_approve' : 'off';
   }
   if (typeof raw.adminPasswordHash === 'string' && raw.adminPasswordHash.includes(':')) {
     next.adminPasswordHash = raw.adminPasswordHash;
@@ -215,7 +224,35 @@ function serializeUserPublic(user: AccessUserRecord) {
   };
 }
 
+export type AccessValidationResult =
+  | { ok: true; token: string; username: string; deviceId: string }
+  | { ok: false; status: number; code: string; error: string; deviceId?: string };
+
 let activeReaperTimer: ReturnType<typeof setInterval> | null = null;
+let activeValidateAccessRequest: ((req: express.Request) => AccessValidationResult) | null = null;
+let activeIsAccessTokenStillValid:
+  | ((token: string | null | undefined, deviceId?: string | null) => boolean)
+  | null = null;
+
+export function validateAccessRequest(req: express.Request): AccessValidationResult {
+  if (!activeValidateAccessRequest) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'ACCESS_NOT_READY',
+      error: 'Layanan validasi akses belum siap.',
+    };
+  }
+  return activeValidateAccessRequest(req);
+}
+
+export function isAccessTokenStillValid(
+  token: string | null | undefined,
+  deviceId?: string | null
+): boolean {
+  if (!activeIsAccessTokenStillValid) return false;
+  return activeIsAccessTokenStillValid(token, deviceId);
+}
 
 export function destroyAccessTimers(): void {
   if (activeReaperTimer) {
@@ -296,10 +333,19 @@ export function mountAccessControlRoutes(app: express.Express): void {
   };
 
   const requireAdmin: express.RequestHandler = (req, res, next) => {
+    const accessCheck = activeValidateAccessRequest ? activeValidateAccessRequest(req) : null;
+    if (!accessCheck || !accessCheck.ok || accessCheck.username !== OWNER_USERNAME) {
+      res.status(403).json({
+        ok: false,
+        code: 'ADMIN_ONLY_GANTAR',
+        error: `Panel admin hanya khusus untuk username "${OWNER_USERNAME}".`,
+      });
+      return;
+    }
     const token = extractBearer(req);
     const entry = token ? adminTokens.get(token) : undefined;
     const now = Date.now();
-    if (!entry || now - entry.lastSeenAt > ADMIN_TOKEN_TTL_MS) {
+    if (!entry || entry.username !== OWNER_USERNAME || now - entry.lastSeenAt > ADMIN_TOKEN_TTL_MS) {
       if (token) adminTokens.delete(token);
       res.status(401).json({
         ok: false,
@@ -312,6 +358,18 @@ export function mountAccessControlRoutes(app: express.Express): void {
     next();
   };
 
+  const findOtherApprovedBoundDevice = (
+    username: string,
+    excludeDeviceId: string
+  ): AccessDeviceRecord | undefined => {
+    return Object.values(store.devices).find(
+      (d) =>
+        d.deviceId !== excludeDeviceId &&
+        d.status === 'approved' &&
+        d.boundUsername === username
+    );
+  };
+
   const evaluateUserDeviceAccess = (
     username: string,
     deviceId: string
@@ -319,6 +377,28 @@ export function mountAccessControlRoutes(app: express.Express): void {
     | { allowed: true; user: AccessUserRecord }
     | { allowed: false; status: number; code: string; error: string } => {
     const user = store.users[username];
+    if (username === OWNER_USERNAME && getEnvAdminPassword().length > 0) {
+      if (user && !user.enabled) {
+        return {
+          allowed: false,
+          status: 403,
+          code: 'USER_DISABLED',
+          error: 'Akun dinonaktifkan oleh admin.',
+        };
+      }
+      return {
+        allowed: true,
+        user:
+          user ?? {
+            username: OWNER_USERNAME,
+            passwordHash: '',
+            enabled: true,
+            bypassDeviceLock: true,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+      };
+    }
     if (!user) {
       return {
         allowed: false,
@@ -335,17 +415,9 @@ export function mountAccessControlRoutes(app: express.Express): void {
         error: 'Akun dinonaktifkan oleh admin.',
       };
     }
-    if (store.deviceLockEnabled && !user.bypassDeviceLock) {
+    if (username !== OWNER_USERNAME && store.deviceLockMode !== 'off' && !user.bypassDeviceLock) {
       const device = store.devices[deviceId];
-      if (!device || device.status === 'pending') {
-        return {
-          allowed: false,
-          status: 403,
-          code: 'DEVICE_PENDING',
-          error: 'Perangkat menunggu persetujuan admin.',
-        };
-      }
-      if (device.status === 'blocked') {
+      if (device && device.status === 'blocked') {
         return {
           allowed: false,
           status: 403,
@@ -353,16 +425,103 @@ export function mountAccessControlRoutes(app: express.Express): void {
           error: 'Perangkat ini diblokir oleh admin.',
         };
       }
-      if (device.boundUsername && device.boundUsername !== username) {
+      if (device && device.boundUsername && device.boundUsername !== username) {
         return {
           allowed: false,
           status: 403,
           code: 'DEVICE_BOUND_OTHER',
-          error: `Perangkat ini terkunci khusus untuk user "${device.boundUsername}".`,
+          error: `Perangkat ini terkunci khusus untuk akun "${device.boundUsername}".`,
+        };
+      }
+      const otherBound = findOtherApprovedBoundDevice(username, deviceId);
+      if (otherBound) {
+        return {
+          allowed: false,
+          status: 403,
+          code: 'USER_BOUND_OTHER_DEVICE',
+          error: `Akun "${username}" sudah terkunci di perangkat lain (${otherBound.label}). Minta admin klik Reset HP atau Pindah ke HP Ini.`,
+        };
+      }
+      if (!device || device.status === 'pending') {
+        return {
+          allowed: false,
+          status: 403,
+          code: 'DEVICE_PENDING',
+          error: 'Perangkat baru menunggu izin admin. Kirim Device ID di bawah ke admin.',
         };
       }
     }
     return { allowed: true, user };
+  };
+
+  const revokeInvalidActiveTokens = (): void => {
+    for (const [tok, entry] of accessTokens.entries()) {
+      const decision = evaluateUserDeviceAccess(entry.username, entry.deviceId);
+      if (!decision.allowed) {
+        accessTokens.delete(tok);
+      }
+    }
+  };
+
+  activeValidateAccessRequest = (req: express.Request) => {
+    const headerToken = req.headers['x-access-token'];
+    const token =
+      typeof headerToken === 'string' && TOKEN_RE.test(headerToken.trim())
+        ? headerToken.trim()
+        : null;
+    if (!token) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'ACCESS_TOKEN_REQUIRED',
+        error: 'Silakan login akun & verifikasi perangkat terlebih dahulu.',
+      };
+    }
+    const entry = accessTokens.get(token);
+    const now = Date.now();
+    if (!entry || now - entry.lastSeenAt > ACCESS_TOKEN_TTL_MS) {
+      accessTokens.delete(token);
+      return {
+        ok: false,
+        status: 401,
+        code: 'TOKEN_EXPIRED',
+        error: 'Sesi login berakhir. Silakan masuk ulang.',
+      };
+    }
+    const headerDevice = req.headers['x-device-id'];
+    const deviceId = normalizeDeviceId(headerDevice);
+    if (!deviceId || deviceId !== entry.deviceId) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'DEVICE_MISMATCH',
+        error: 'Device ID tidak cocok dengan sesi login.',
+      };
+    }
+    const decision = evaluateUserDeviceAccess(entry.username, entry.deviceId);
+    if (!decision.allowed) {
+      accessTokens.delete(token);
+      return {
+        ok: false,
+        status: decision.status,
+        code: decision.code,
+        error: decision.error,
+        deviceId: entry.deviceId,
+      };
+    }
+    entry.lastSeenAt = now;
+    return { ok: true, token, username: entry.username, deviceId: entry.deviceId };
+  };
+
+  activeIsAccessTokenStillValid = (token: string | null | undefined, deviceId?: string | null) => {
+    if (!token) return false;
+    const entry = accessTokens.get(token);
+    if (!entry || Date.now() - entry.lastSeenAt > ACCESS_TOKEN_TTL_MS) {
+      if (token) accessTokens.delete(token);
+      return false;
+    }
+    if (deviceId && normalizeDeviceId(deviceId) !== entry.deviceId) return false;
+    return evaluateUserDeviceAccess(entry.username, entry.deviceId).allowed;
   };
 
   destroyAccessTimers();
@@ -385,10 +544,13 @@ export function mountAccessControlRoutes(app: express.Express): void {
   }
 
   app.get('/api/access/status', (_req, res) => {
+    const ownerNeedsSetup = !isAdminConfigured() && !store.users[OWNER_USERNAME];
     res.json({
       ok: true,
       adminConfigured: isAdminConfigured(),
-      deviceLockEnabled: store.deviceLockEnabled,
+      ownerNeedsSetup,
+      deviceLockEnabled: store.deviceLockMode !== 'off',
+      deviceLockMode: store.deviceLockMode,
     });
   });
 
@@ -421,11 +583,17 @@ export function mountAccessControlRoutes(app: express.Express): void {
     }
 
     const user = store.users[username];
-    if (!user || !verifyPassword(password, user.passwordHash)) {
+    const isOwnerEnvLogin =
+      username === OWNER_USERNAME &&
+      getEnvAdminPassword().length > 0 &&
+      safeEqualText(password, getEnvAdminPassword());
+    const validUserPass = user ? verifyPassword(password, user.passwordHash) : false;
+
+    if (!isOwnerEnvLogin && (!user || !validUserPass)) {
       res.status(401).json({ ok: false, code: 'INVALID_CREDENTIALS', error: 'Username atau password salah.' });
       return;
     }
-    if (!user.enabled) {
+    if (user && !user.enabled) {
       res.status(403).json({ ok: false, code: 'USER_DISABLED', error: 'Akun dinonaktifkan oleh admin.' });
       return;
     }
@@ -437,13 +605,14 @@ export function mountAccessControlRoutes(app: express.Express): void {
         res.status(503).json({ ok: false, error: 'Batas daftar perangkat penuh.' });
         return;
       }
+      // Register new devices as pending by default.
       store.devices[deviceId] = {
         deviceId,
         label,
         platform,
         requestedUsername: username,
         boundUsername: '',
-        status: store.deviceLockEnabled && !user.bypassDeviceLock ? 'pending' : 'approved',
+        status: 'pending',
         createdAt: nowIso,
         updatedAt: nowIso,
         lastSeenAt: nowIso,
@@ -456,6 +625,25 @@ export function mountAccessControlRoutes(app: express.Express): void {
       if (existingDevice.status === 'pending') {
         existingDevice.requestedUsername = username;
       }
+      persistStore();
+    }
+
+    // In auto_first mode, automatically lock the user's very first device 1-to-1
+    // so legitimate users don't get stuck pending, while any 2nd device or blocked
+    // device is still strictly rejected.
+    const activeDevice = store.devices[deviceId];
+    const effectiveBypass = username === OWNER_USERNAME || Boolean(user?.bypassDeviceLock);
+    if (
+      store.deviceLockMode === 'auto_first' &&
+      !effectiveBypass &&
+      activeDevice &&
+      activeDevice.status === 'pending' &&
+      (!activeDevice.boundUsername || activeDevice.boundUsername === username) &&
+      !findOtherApprovedBoundDevice(username, deviceId)
+    ) {
+      activeDevice.status = 'approved';
+      activeDevice.boundUsername = username;
+      activeDevice.updatedAt = nowIso;
       persistStore();
     }
 
@@ -484,7 +672,8 @@ export function mountAccessControlRoutes(app: express.Express): void {
       accessToken: token,
       username,
       deviceId,
-      deviceLockEnabled: store.deviceLockEnabled,
+      deviceLockEnabled: store.deviceLockMode !== 'off',
+      deviceLockMode: store.deviceLockMode,
     });
   });
 
@@ -536,7 +725,8 @@ export function mountAccessControlRoutes(app: express.Express): void {
       ok: true,
       username: entry.username,
       deviceId: entry.deviceId,
-      deviceLockEnabled: store.deviceLockEnabled,
+      deviceLockEnabled: store.deviceLockMode !== 'off',
+      deviceLockMode: store.deviceLockMode,
     });
   });
 
@@ -558,15 +748,21 @@ export function mountAccessControlRoutes(app: express.Express): void {
       });
       return;
     }
-    if (store.adminPasswordHash) {
+    if (store.adminPasswordHash || store.users[OWNER_USERNAME]) {
       res.status(403).json({
         ok: false,
-        error: 'Password admin sudah dibuat sebelumnya.',
+        error: `Akun admin "${OWNER_USERNAME}" sudah dibuat sebelumnya.`,
       });
       return;
     }
     const body = (req.body ?? {}) as Record<string, unknown>;
     const password = typeof body.password === 'string' ? body.password : '';
+    const deviceId = normalizeDeviceId(body.deviceId);
+    const platform = normalizePlatform(body.platform);
+    const label = sanitizeLabel(
+      body.deviceLabel,
+      platform === 'android-apk' ? 'Android APK' : 'Web Browser'
+    );
     if (password.length < MIN_ADMIN_PASSWORD_LEN || password.length > MAX_PASSWORD_LEN) {
       res.status(400).json({
         ok: false,
@@ -575,18 +771,64 @@ export function mountAccessControlRoutes(app: express.Express): void {
       return;
     }
 
-    store.adminPasswordHash = hashPassword(password);
+    const hashed = hashPassword(password);
+    const nowIso = new Date().toISOString();
+    store.adminPasswordHash = hashed;
+    store.users[OWNER_USERNAME] = {
+      username: OWNER_USERNAME,
+      passwordHash: hashed,
+      enabled: true,
+      bypassDeviceLock: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const effectiveDeviceId = DEVICE_ID_RE.test(deviceId) ? deviceId : 'owner-initial-device';
+    if (DEVICE_ID_RE.test(deviceId) && !store.devices[deviceId]) {
+      store.devices[deviceId] = {
+        deviceId,
+        label,
+        platform,
+        requestedUsername: OWNER_USERNAME,
+        boundUsername: OWNER_USERNAME,
+        status: 'approved',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        lastSeenAt: nowIso,
+      };
+    }
     persistStore();
 
-    const adminToken = crypto.randomBytes(32).toString('hex');
     const now = Date.now();
-    adminTokens.set(adminToken, { createdAt: now, lastSeenAt: now });
-    res.status(201).json({ ok: true, adminToken });
+    const accessToken = crypto.randomBytes(32).toString('hex');
+    accessTokens.set(accessToken, {
+      username: OWNER_USERNAME,
+      deviceId: effectiveDeviceId,
+      createdAt: now,
+      lastSeenAt: now,
+    });
+    const adminToken = crypto.randomBytes(32).toString('hex');
+    adminTokens.set(adminToken, { username: OWNER_USERNAME, createdAt: now, lastSeenAt: now });
+    res.status(201).json({
+      ok: true,
+      accessToken,
+      adminToken,
+      username: OWNER_USERNAME,
+      deviceId: effectiveDeviceId,
+    });
   });
 
   app.post('/api/access/admin/login', (req, res) => {
     if (!checkRateLimit(req, 'admin-login')) {
       res.status(429).json({ ok: false, error: 'Terlalu banyak percobaan. Tunggu sebentar.' });
+      return;
+    }
+    const accessCheck = activeValidateAccessRequest ? activeValidateAccessRequest(req) : null;
+    if (!accessCheck || !accessCheck.ok || accessCheck.username !== OWNER_USERNAME) {
+      res.status(403).json({
+        ok: false,
+        code: 'ADMIN_ONLY_GANTAR',
+        error: `Panel admin hanya khusus untuk username "${OWNER_USERNAME}".`,
+      });
       return;
     }
     if (!isAdminConfigured()) {
@@ -605,7 +847,7 @@ export function mountAccessControlRoutes(app: express.Express): void {
     }
     const adminToken = crypto.randomBytes(32).toString('hex');
     const now = Date.now();
-    adminTokens.set(adminToken, { createdAt: now, lastSeenAt: now });
+    adminTokens.set(adminToken, { username: OWNER_USERNAME, createdAt: now, lastSeenAt: now });
     res.json({ ok: true, adminToken });
   });
 
@@ -616,9 +858,6 @@ export function mountAccessControlRoutes(app: express.Express): void {
   });
 
   app.get('/api/access/admin/overview', requireAdmin, (_req, res) => {
-    const users = Object.values(store.users)
-      .map(serializeUserPublic)
-      .sort((a, b) => a.username.localeCompare(b.username));
     const statusWeight: Record<AccessDeviceStatus, number> = {
       pending: 0,
       approved: 1,
@@ -629,10 +868,29 @@ export function mountAccessControlRoutes(app: express.Express): void {
       if (diff !== 0) return diff;
       return b.lastSeenAt.localeCompare(a.lastSeenAt);
     });
+    const users = Object.values(store.users)
+      .map((u) => {
+        const boundDevice =
+          devices.find((d) => d.status === 'approved' && d.boundUsername === u.username) ?? null;
+        const pendingDevices = devices.filter(
+          (d) => d.status === 'pending' && d.requestedUsername === u.username
+        );
+        return {
+          ...serializeUserPublic(u),
+          boundDevice,
+          pendingDevices,
+        };
+      })
+      .sort((a, b) => {
+        if (a.username === OWNER_USERNAME) return -1;
+        if (b.username === OWNER_USERNAME) return 1;
+        return a.username.localeCompare(b.username);
+      });
     res.json({
       ok: true,
       adminSource: getEnvAdminPassword().length > 0 ? 'env' : 'store',
-      deviceLockEnabled: store.deviceLockEnabled,
+      deviceLockEnabled: store.deviceLockMode !== 'off',
+      deviceLockMode: store.deviceLockMode,
       users,
       devices,
     });
@@ -640,13 +898,23 @@ export function mountAccessControlRoutes(app: express.Express): void {
 
   app.patch('/api/access/admin/config', requireAdmin, (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
-    if (typeof body.deviceLockEnabled !== 'boolean') {
-      res.status(400).json({ ok: false, error: 'Nilai deviceLockEnabled tidak valid.' });
+    if (body.deviceLockMode === 'auto_first' || body.deviceLockMode === 'manual_approve' || body.deviceLockMode === 'off') {
+      store.deviceLockMode = body.deviceLockMode;
+      store.deviceLockEnabled = body.deviceLockMode !== 'off';
+    } else if (typeof body.deviceLockEnabled === 'boolean') {
+      store.deviceLockEnabled = body.deviceLockEnabled;
+      store.deviceLockMode = body.deviceLockEnabled ? 'manual_approve' : 'off';
+    } else {
+      res.status(400).json({ ok: false, error: 'Mode Lock Device tidak valid.' });
       return;
     }
-    store.deviceLockEnabled = body.deviceLockEnabled;
     persistStore();
-    res.json({ ok: true, deviceLockEnabled: store.deviceLockEnabled });
+    revokeInvalidActiveTokens();
+    res.json({
+      ok: true,
+      deviceLockEnabled: store.deviceLockEnabled,
+      deviceLockMode: store.deviceLockMode,
+    });
   });
 
   app.post('/api/access/admin/users', requireAdmin, (req, res) => {
@@ -655,6 +923,8 @@ export function mountAccessControlRoutes(app: express.Express): void {
     const password = typeof body.password === 'string' ? body.password : '';
     const enabled = body.enabled !== false;
     const bypassDeviceLock = Boolean(body.bypassDeviceLock);
+    const rawDeviceId = typeof body.deviceId === 'string' ? normalizeDeviceId(body.deviceId) : '';
+    const rawDeviceLabel = typeof body.deviceLabel === 'string' ? sanitizeLabel(body.deviceLabel, 'HP Terdaftar') : 'HP Terdaftar';
 
     if (!USERNAME_RE.test(username)) {
       res.status(400).json({
@@ -678,6 +948,28 @@ export function mountAccessControlRoutes(app: express.Express): void {
       res.status(400).json({ ok: false, error: 'Jumlah user mencapai batas maksimal.' });
       return;
     }
+    if (rawDeviceId && !DEVICE_ID_RE.test(rawDeviceId)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Format Device ID tidak valid (8-64 karakter huruf kecil, angka, -, atau _).',
+      });
+      return;
+    }
+    if (rawDeviceId) {
+      const existing = store.devices[rawDeviceId];
+      if (existing && existing.boundUsername && existing.boundUsername !== username) {
+        res.status(409).json({
+          ok: false,
+          error: `Device ID tersebut sudah terkunci untuk akun "${existing.boundUsername}".`,
+        });
+        return;
+      }
+      if (!existing && Object.keys(store.devices).length >= MAX_DEVICES) {
+        res.status(503).json({ ok: false, error: 'Batas daftar perangkat penuh.' });
+        return;
+      }
+    }
+
     const nowIso = new Date().toISOString();
     const record: AccessUserRecord = {
       username,
@@ -688,8 +980,42 @@ export function mountAccessControlRoutes(app: express.Express): void {
       updatedAt: nowIso,
     };
     store.users[username] = record;
+
+    let boundDevice: AccessDeviceRecord | null = null;
+    if (rawDeviceId) {
+      const existing = store.devices[rawDeviceId];
+      if (existing) {
+        existing.status = 'approved';
+        existing.boundUsername = username;
+        existing.requestedUsername = username;
+        if (body.deviceLabel) existing.label = rawDeviceLabel;
+        existing.updatedAt = nowIso;
+        boundDevice = existing;
+      } else {
+        boundDevice = {
+          deviceId: rawDeviceId,
+          label: rawDeviceLabel,
+          platform: rawDeviceId.startsWith('apk-') ? 'android-apk' : 'web',
+          requestedUsername: username,
+          boundUsername: username,
+          status: 'approved',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          lastSeenAt: nowIso,
+        };
+        store.devices[rawDeviceId] = boundDevice;
+      }
+    }
+
     persistStore();
-    res.status(201).json({ ok: true, user: serializeUserPublic(record) });
+    res.status(201).json({
+      ok: true,
+      user: {
+        ...serializeUserPublic(record),
+        boundDevice,
+        pendingDevices: [],
+      },
+    });
   });
 
   app.patch('/api/access/admin/users/:username', requireAdmin, (req, res) => {
@@ -703,39 +1029,87 @@ export function mountAccessControlRoutes(app: express.Express): void {
     let shouldRevoke = false;
 
     if (typeof body.password === 'string' && body.password.length > 0) {
-      if (body.password.length < MIN_USER_PASSWORD_LEN || body.password.length > MAX_PASSWORD_LEN) {
+      const minLen = username === OWNER_USERNAME ? MIN_ADMIN_PASSWORD_LEN : MIN_USER_PASSWORD_LEN;
+      if (body.password.length < minLen || body.password.length > MAX_PASSWORD_LEN) {
         res.status(400).json({
           ok: false,
-          error: `Password baru minimal ${MIN_USER_PASSWORD_LEN} karakter.`,
+          error: `Password baru minimal ${minLen} karakter.`,
         });
         return;
       }
-      user.passwordHash = hashPassword(body.password);
+      const nextHash = hashPassword(body.password);
+      user.passwordHash = nextHash;
+      if (username === OWNER_USERNAME && getEnvAdminPassword().length === 0) {
+        store.adminPasswordHash = nextHash;
+      }
       shouldRevoke = true;
     }
     if (typeof body.enabled === 'boolean') {
+      if (username === OWNER_USERNAME && !body.enabled) {
+        res.status(400).json({
+          ok: false,
+          error: `Akun utama "${OWNER_USERNAME}" tidak dapat dinonaktifkan.`,
+        });
+        return;
+      }
       user.enabled = body.enabled;
       if (!body.enabled) shouldRevoke = true;
     }
     if (typeof body.bypassDeviceLock === 'boolean') {
-      user.bypassDeviceLock = body.bypassDeviceLock;
+      user.bypassDeviceLock = username === OWNER_USERNAME ? true : body.bypassDeviceLock;
+      if (!user.bypassDeviceLock) shouldRevoke = true;
     }
     user.updatedAt = new Date().toISOString();
     persistStore();
 
-    if (shouldRevoke) {
+    if (shouldRevoke && username !== OWNER_USERNAME) {
       revokeTokensForUser(username);
     }
+    revokeInvalidActiveTokens();
     res.json({ ok: true, user: serializeUserPublic(user) });
   });
 
-  app.delete('/api/access/admin/users/:username', requireAdmin, (req, res) => {
+  app.post('/api/access/admin/users/:username/reset-device', requireAdmin, (req, res) => {
     const username = normalizeUsername(req.params.username);
     if (!USERNAME_RE.test(username) || !store.users[username]) {
       res.status(404).json({ ok: false, error: 'User tidak ditemukan.' });
       return;
     }
+    let removedCount = 0;
+    for (const [did, dev] of Object.entries(store.devices)) {
+      if (dev.boundUsername === username) {
+        delete store.devices[did];
+        revokeTokensForDevice(did);
+        removedCount += 1;
+      }
+    }
+    persistStore();
+    if (username !== OWNER_USERNAME) {
+      revokeTokensForUser(username);
+    }
+    res.json({ ok: true, username, removedCount });
+  });
+
+  app.delete('/api/access/admin/users/:username', requireAdmin, (req, res) => {
+    const username = normalizeUsername(req.params.username);
+    if (username === OWNER_USERNAME) {
+      res.status(400).json({
+        ok: false,
+        error: `Akun utama "${OWNER_USERNAME}" tidak dapat dihapus.`,
+      });
+      return;
+    }
+    if (!USERNAME_RE.test(username) || !store.users[username]) {
+      res.status(404).json({ ok: false, error: 'User tidak ditemukan.' });
+      return;
+    }
     delete store.users[username];
+    for (const [did, dev] of Object.entries(store.devices)) {
+      if (dev.boundUsername === username) {
+        delete store.devices[did];
+        revokeTokensForDevice(did);
+      }
+    }
     persistStore();
     revokeTokensForUser(username);
     res.json({ ok: true, deleted: username });
@@ -749,12 +1123,17 @@ export function mountAccessControlRoutes(app: express.Express): void {
       return;
     }
     const body = (req.body ?? {}) as Record<string, unknown>;
+    const replacePrevious = body.replacePrevious === true;
+    const prevStatus = device.status;
+    let nextStatus = device.status;
+    let nextBound = device.boundUsername;
+
     if (typeof body.status === 'string') {
       if (body.status !== 'pending' && body.status !== 'approved' && body.status !== 'blocked') {
         res.status(400).json({ ok: false, error: 'Status perangkat tidak valid.' });
         return;
       }
-      device.status = body.status;
+      nextStatus = body.status;
     }
     if (typeof body.boundUsername === 'string') {
       const cleaned = normalizeUsername(body.boundUsername);
@@ -762,12 +1141,47 @@ export function mountAccessControlRoutes(app: express.Express): void {
         res.status(400).json({ ok: false, error: 'Format username ikatan tidak valid.' });
         return;
       }
-      device.boundUsername = cleaned;
+      nextBound = cleaned;
+    } else if (
+      prevStatus !== 'approved' &&
+      nextStatus === 'approved' &&
+      !nextBound &&
+      USERNAME_RE.test(device.requestedUsername)
+    ) {
+      // Auto-lock newly approved device to the requesting username by default.
+      nextBound = device.requestedUsername;
     }
+
+    const nowIso = new Date().toISOString();
+    if (nextStatus === 'approved' && nextBound) {
+      const conflict = findOtherApprovedBoundDevice(nextBound, deviceId);
+      if (conflict) {
+        if (replacePrevious) {
+          for (const other of Object.values(store.devices)) {
+            if (other.deviceId !== deviceId && other.status === 'approved' && other.boundUsername === nextBound) {
+              other.status = 'blocked';
+              other.boundUsername = '';
+              other.updatedAt = nowIso;
+              revokeTokensForDevice(other.deviceId);
+            }
+          }
+        } else {
+          res.status(409).json({
+            ok: false,
+            code: 'USER_BOUND_OTHER_DEVICE',
+            error: `Akun "${nextBound}" sudah terkunci di perangkat lain (${conflict.label}). Gunakan tombol "Pindah ke HP Ini".`,
+          });
+          return;
+        }
+      }
+    }
+
+    device.status = nextStatus;
+    device.boundUsername = nextBound;
     if (typeof body.label === 'string') {
       device.label = sanitizeLabel(body.label, device.label);
     }
-    device.updatedAt = new Date().toISOString();
+    device.updatedAt = nowIso;
     persistStore();
 
     if (device.status !== 'approved') {
@@ -775,6 +1189,7 @@ export function mountAccessControlRoutes(app: express.Express): void {
     } else if (device.boundUsername) {
       revokeTokensForDevice(deviceId, device.boundUsername);
     }
+    revokeInvalidActiveTokens();
     res.json({ ok: true, device });
   });
 

@@ -202,11 +202,63 @@ type SnapshotListener = (snapshot: MigPyEngineSnapshot) => void;
 type SessionTokenListener = (token: string) => void;
 type FeatureUnlockListener = (unlocked: boolean) => void;
 type ConnectionModeListener = (state: ConnectionModeState) => void;
+type AccessRevokedListener = (payload: { code?: string; message: string; deviceId?: string }) => void;
+type AccessAuthHeadersProvider = () => { token: string | null; deviceId: string } | null;
 
 const snapshotListeners = new Set<SnapshotListener>();
 const sessionTokenListeners = new Set<SessionTokenListener>();
 const featureUnlockListeners = new Set<FeatureUnlockListener>();
 const connectionModeListeners = new Set<ConnectionModeListener>();
+const accessRevokedListeners = new Set<AccessRevokedListener>();
+let accessAuthHeadersProvider: AccessAuthHeadersProvider | null = null;
+
+const ACCESS_REVOKED_CODES = new Set([
+  'ACCESS_TOKEN_REQUIRED',
+  'ACCESS_REVOKED',
+  'TOKEN_EXPIRED',
+  'DEVICE_MISMATCH',
+  'DEVICE_PENDING',
+  'DEVICE_BLOCKED',
+  'DEVICE_BOUND_OTHER',
+  'USER_BOUND_OTHER_DEVICE',
+  'USER_DISABLED',
+  'USER_REMOVED',
+]);
+
+export function setAccessAuthHeadersProvider(provider: AccessAuthHeadersProvider): void {
+  accessAuthHeadersProvider = provider;
+}
+
+export function subscribeAccessRevoked(listener: AccessRevokedListener): () => void {
+  accessRevokedListeners.add(listener);
+  return () => {
+    accessRevokedListeners.delete(listener);
+  };
+}
+
+function getAccessAuthHeaders(): Record<string, string> {
+  if (!accessAuthHeadersProvider) return {};
+  try {
+    const info = accessAuthHeadersProvider();
+    if (!info?.token || !info?.deviceId) return {};
+    return {
+      'X-Access-Token': info.token,
+      'X-Device-Id': info.deviceId,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function notifyAccessRevoked(code: string | undefined, message: string, deviceId?: string): void {
+  for (const listener of accessRevokedListeners) {
+    try {
+      listener({ code, message, deviceId });
+    } catch {
+      // ignore
+    }
+  }
+}
 
 let activeConnectionMode: ConnectionMode = readStoredMode();
 let activeBaseUrl: string = resolveEndpointUrl(activeConnectionMode);
@@ -421,6 +473,7 @@ export async function ensureSessionToken(forceRefresh = false): Promise<string> 
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'X-Client-Id': CLIENT_ISOLATION_ID,
+        ...getAccessAuthHeaders(),
       };
       if (previousToken) {
         headers.Authorization = `Bearer ${previousToken}`;
@@ -437,6 +490,8 @@ export async function ensureSessionToken(forceRefresh = false): Promise<string> 
     }
     const data = (await res.json()) as {
       ok?: boolean;
+      code?: string;
+      deviceId?: string;
       error?: string;
       sessionToken?: string;
       featureUnlocked?: boolean;
@@ -444,6 +499,9 @@ export async function ensureSessionToken(forceRefresh = false): Promise<string> 
     };
     if (reqEpoch !== connectionEpoch) {
       throw new Error('Mode koneksi berubah.');
+    }
+    if ((res.status === 401 || res.status === 403) && data?.code && ACCESS_REVOKED_CODES.has(data.code)) {
+      notifyAccessRevoked(data.code, data.error || 'Akses perangkat ditolak.', data.deviceId);
     }
     if (!res.ok || data.ok === false || !data.sessionToken) {
       throw new Error(data.error || `Gagal membuat sesi isolasi (${res.status})`);
@@ -483,6 +541,7 @@ export async function apiRequest<T = unknown>(
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
     'X-Client-Id': CLIENT_ISOLATION_ID,
+    ...getAccessAuthHeaders(),
   };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -516,6 +575,18 @@ export async function apiRequest<T = unknown>(
     notifyFeatureUnlock(false);
     await ensureSessionToken(true);
     return apiRequest<T>(url, method, body, false);
+  }
+
+  if (
+    (res.status === 401 || res.status === 403) &&
+    data?.code &&
+    ACCESS_REVOKED_CODES.has(data.code)
+  ) {
+    notifyAccessRevoked(
+      data.code,
+      data.error || 'Akses perangkat telah dicabut.',
+      (data as { deviceId?: string }).deviceId
+    );
   }
 
   if (res.status === 403 && data?.code === 'PIN_REQUIRED') {
@@ -939,7 +1010,7 @@ function isUrgentSnapshot(prev: MigPyEngineSnapshot, next: MigPyEngineSnapshot):
 
 const SNAPSHOT_THROTTLE_MS = 90;
 
-export function useMigPyEngine() {
+export function useMigPyEngine(enabled = true) {
   const [snapshot, setSnapshot] = useState<MigPyEngineSnapshot>(EMPTY_SNAPSHOT);
   const [bridgeConnected, setBridgeConnected] = useState(false);
   const [connectionState, setConnectionState] = useState<ConnectionModeState>(() => ({
@@ -959,6 +1030,11 @@ export function useMigPyEngine() {
   }, []);
 
   useEffect(() => {
+    if (!enabled) {
+      setBridgeConnected(false);
+      setConnectionError(null);
+      return;
+    }
     const targetUrl = connectionState.url;
     const effectEpoch = connectionState.epoch;
     let active = true;
@@ -1252,6 +1328,7 @@ export function useMigPyEngine() {
             headers: {
               Authorization: `Bearer ${tokenToClose}`,
               'X-Client-Id': CLIENT_ISOLATION_ID,
+              ...getAccessAuthHeaders(),
             },
           }).catch(() => {});
         } catch {
@@ -1313,7 +1390,7 @@ export function useMigPyEngine() {
         // ignore
       }
     };
-  }, [connectionState.epoch, connectionState.url]);
+  }, [connectionState.epoch, connectionState.url, enabled]);
 
   return {
     snapshot,

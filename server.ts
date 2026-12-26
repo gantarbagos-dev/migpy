@@ -6,7 +6,12 @@ import path from 'node:path';
 import fs from 'node:fs';
 import WebSocket, { WebSocketServer } from 'ws';
 import { MigPyEngine } from './src/engine/migPyEngine.ts';
-import { destroyAccessTimers, mountAccessControlRoutes } from './src/server/accessControl.ts';
+import {
+  destroyAccessTimers,
+  isAccessTokenStillValid,
+  mountAccessControlRoutes,
+  validateAccessRequest,
+} from './src/server/accessControl.ts';
 import type { FloodMode, MigPyEndpointConfig, VoteKickConfig } from './src/types.ts';
 
 interface ClientSession {
@@ -23,6 +28,8 @@ interface ClientSession {
   disconnectedAt: number | null;
   destroyed: boolean;
   unlockedGuardFlood: boolean;
+  accessToken: string;
+  accessDeviceId: string;
 }
 
 interface AuthenticatedRequest extends express.Request {
@@ -95,7 +102,10 @@ async function startServer(): Promise<void> {
     if (typeof reqOrigin === 'string' && reqOrigin.length > 0) {
       res.setHeader('Access-Control-Allow-Origin', reqOrigin);
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Client-Id');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Client-Id, X-Access-Token, X-Device-Id'
+      );
       res.setHeader('Access-Control-Max-Age', '600');
       if (req.headers['access-control-request-private-network'] === 'true') {
         res.setHeader('Access-Control-Allow-Private-Network', 'true');
@@ -165,7 +175,11 @@ async function startServer(): Promise<void> {
     return sessions.size < MAX_SESSIONS;
   };
 
-  const createSession = async (clientId: string): Promise<ClientSession> => {
+  const createSession = async (
+    clientId: string,
+    accessToken: string,
+    accessDeviceId: string
+  ): Promise<ClientSession> => {
     const hasCapacity = await evictOldestDisconnectedIfNeeded();
     if (!hasCapacity) {
       throw new Error('Server sibuk: batas sesi isolasi aktif tercapai.');
@@ -187,6 +201,8 @@ async function startServer(): Promise<void> {
       disconnectedAt: now,
       destroyed: false,
       unlockedGuardFlood: false,
+      accessToken,
+      accessDeviceId,
     };
     const sendWsSnapshot = (snapshot: unknown) => {
       const client = session.activeWs;
@@ -239,6 +255,16 @@ async function startServer(): Promise<void> {
 
   app.post('/api/session', async (req, res) => {
     try {
+      const accessCheck = validateAccessRequest(req);
+      if (!accessCheck.ok) {
+        res.status(accessCheck.status).json({
+          ok: false,
+          code: accessCheck.code,
+          error: accessCheck.error,
+          deviceId: accessCheck.deviceId,
+        });
+        return;
+      }
       const clientId = extractClientId(req);
       if (!clientId) {
         res.status(400).json({ ok: false, error: 'Identitas isolasi klien tidak valid.' });
@@ -246,7 +272,12 @@ async function startServer(): Promise<void> {
       }
       const existingToken = extractBearerToken(req);
       const existing = existingToken ? sessions.get(existingToken) : undefined;
-      if (existing && !existing.destroyed && safeTokenEqual(existing.clientId, clientId)) {
+      if (
+        existing &&
+        !existing.destroyed &&
+        safeTokenEqual(existing.clientId, clientId) &&
+        safeTokenEqual(existing.accessToken, accessCheck.token)
+      ) {
         if (existing.cleanCloseTimer) {
           clearTimeout(existing.cleanCloseTimer);
           existing.cleanCloseTimer = null;
@@ -260,7 +291,7 @@ async function startServer(): Promise<void> {
         });
         return;
       }
-      const session = await createSession(clientId);
+      const session = await createSession(clientId, accessCheck.token, accessCheck.deviceId);
       res.json({
         ok: true,
         sessionToken: session.id,
@@ -285,6 +316,17 @@ async function startServer(): Promise<void> {
         ok: false,
         code: 'SESSION_EXPIRED',
         error: 'Sesi isolasi tidak valid atau telah berakhir.',
+      });
+      return;
+    }
+    const accessCheck = validateAccessRequest(req);
+    if (!accessCheck.ok || !safeTokenEqual(session.accessToken, accessCheck.token)) {
+      void destroySession(session.id);
+      res.status(accessCheck.ok ? 401 : accessCheck.status).json({
+        ok: false,
+        code: accessCheck.ok ? 'ACCESS_REVOKED' : accessCheck.code,
+        error: accessCheck.ok ? 'Akses perangkat telah dicabut.' : accessCheck.error,
+        deviceId: accessCheck.ok ? session.accessDeviceId : accessCheck.deviceId,
       });
       return;
     }
@@ -1109,6 +1151,10 @@ async function startServer(): Promise<void> {
     const now = Date.now();
     for (const session of sessions.values()) {
       if (session.destroyed) continue;
+      if (!isAccessTokenStillValid(session.accessToken, session.accessDeviceId)) {
+        void destroySession(session.id);
+        continue;
+      }
       if (
         session.activeWs &&
         session.activeWs.readyState !== WebSocket.OPEN &&

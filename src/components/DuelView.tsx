@@ -9,6 +9,7 @@ import {
   Crosshair,
   FolderOpen,
   List,
+  Repeat,
   RotateCcw,
   RotateCw,
   Save,
@@ -22,6 +23,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  AutoLoopState,
   KickMethod,
   KickSyncMetrics,
   MigPyAccountState,
@@ -51,6 +53,7 @@ interface DuelViewProps {
   rooms: Record<string, RoomDetails>;
   voteKickConfig: VoteKickConfig;
   voteKickRun: VoteKickRunState;
+  autoLoop?: AutoLoopState;
   voteTimer: VoteTimerState;
   kickSync?: KickSyncMetrics;
   serverTimeMs: number;
@@ -457,6 +460,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
   rooms,
   voteKickConfig,
   voteKickRun,
+  autoLoop,
   voteTimer,
   kickSync,
   serverTimeMs,
@@ -473,6 +477,9 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     loopCount: String(voteKickConfig.loopCount),
   });
   const [quickMsg, setQuickMsg] = useState<string>('');
+  const [autoLoopInterval, setAutoLoopInterval] = useState<string>('1000');
+  const [autoLoopCycles, setAutoLoopCycles] = useState<string>('0');
+  const [autoLoopErr, setAutoLoopErr] = useState<string | null>(null);
   const [presetName, setPresetName] = useState<string>('');
   const [presetFormat, setPresetFormat] = useState<'JSON' | 'TXT'>('JSON');
   const [savedPresets, setSavedPresets] = useState<SavedDuelPreset[]>(loadDuelPresets);
@@ -1179,6 +1186,57 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       onNotify('success', 'Eksekusi KICK ALL selesai.');
     } catch (err) {
       onNotify('error', (err as Error).message);
+    }
+  };
+
+  const handleToggleAutoLoop = async () => {
+    setAutoLoopErr(null);
+    if (autoLoop?.running) {
+      setBusy('autoloop');
+      try {
+        await apiRequest('/api/votekick/autoloop/stop', 'POST');
+      } catch (err) {
+        setAutoLoopErr((err as Error).message);
+      } finally {
+        setBusy(null);
+      }
+      return;
+    }
+    const latestCfg = flushDirtyNumericPatch(undefined, { skipPost: true });
+    const roomId = roomInput.trim() || latestCfg.roomId.trim();
+    if (!roomId) {
+      setAutoLoopErr('Masukkan nama ROOM terlebih dahulu.');
+      return;
+    }
+    const intervalParsed = Number(autoLoopInterval.trim());
+    const intervalMs =
+      autoLoopInterval.trim() !== '' && Number.isFinite(intervalParsed)
+        ? Math.max(0, Math.min(600_000, Math.floor(intervalParsed)))
+        : 1000;
+    const cyclesParsed = Number(autoLoopCycles.trim());
+    const maxCycles =
+      autoLoopCycles.trim() !== '' && Number.isFinite(cyclesParsed)
+        ? Math.max(0, Math.min(10_000, Math.floor(cyclesParsed)))
+        : 0;
+    const filteredTargets = latestCfg.targets.filter((t) => {
+      const clean = t.trim();
+      return clean.length > 0 && !kickedSet.has(clean.toLowerCase());
+    });
+    setBusy('autoloop');
+    try {
+      await apiRequest('/api/votekick/autoloop/start', 'POST', {
+        intervalMs,
+        maxCycles,
+        config: {
+          ...latestCfg,
+          targets: filteredTargets,
+          roomId,
+        },
+      });
+    } catch (err) {
+      setAutoLoopErr((err as Error).message);
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -1935,6 +1993,79 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                 )}
               </div>
             )}
+          </div>
+
+          {/* Simple AUTOLOOP Panel */}
+          <div className={`space-y-2 border-t pt-3 ${theme.cardBorder}`}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Repeat
+                  className={`h-3.5 w-3.5 shrink-0 ${autoLoop?.running ? 'text-emerald-400 animate-spin' : 'text-sky-400'}`}
+                />
+                <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+                  AUTOLOOP
+                </span>
+              </div>
+              <span
+                className={`truncate font-mono text-[10px] tabular-nums ${
+                  autoLoopErr
+                    ? 'text-rose-400'
+                    : autoLoop?.running
+                      ? 'text-emerald-400'
+                      : theme.textMuted
+                }`}
+              >
+                {autoLoopErr || autoLoop?.statusText || 'Siap'}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 items-end gap-2">
+              <label className="block space-y-1">
+                <span className={`block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
+                  JEDA (MS)
+                </span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  disabled={Boolean(autoLoop?.running)}
+                  value={autoLoopInterval}
+                  onChange={(e) => setAutoLoopInterval(e.target.value.replace(/[^\d]/g, ''))}
+                  className={`h-10 w-full rounded-lg border px-2.5 text-center font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] disabled:opacity-55 ${theme.inputBg} ${theme.inputBorder}`}
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className={`block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
+                  SIKLUS (0=∞)
+                </span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  disabled={Boolean(autoLoop?.running)}
+                  value={autoLoopCycles}
+                  onChange={(e) => setAutoLoopCycles(e.target.value.replace(/[^\d]/g, ''))}
+                  className={`h-10 w-full rounded-lg border px-2.5 text-center font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] disabled:opacity-55 ${theme.inputBg} ${theme.inputBorder}`}
+                />
+              </label>
+              <button
+                type="button"
+                disabled={busy === 'autoloop'}
+                onClick={() => void handleToggleAutoLoop()}
+                className={`flex h-10 w-full items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-extrabold uppercase tracking-wider transition-colors disabled:opacity-50 ${
+                  autoLoop?.running ? theme.coralBtn : theme.emeraldBtn
+                }`}
+              >
+                {autoLoop?.running ? (
+                  <>
+                    <Square className="h-3.5 w-3.5 shrink-0" />
+                    <span>STOP</span>
+                  </>
+                ) : (
+                  <>
+                    <Repeat className="h-3.5 w-3.5 shrink-0" />
+                    <span>MULAI</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           {/* Primary Bottom Action: KICK ALL */}

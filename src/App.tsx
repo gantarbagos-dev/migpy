@@ -393,6 +393,7 @@ export default function App() {
                 rooms={snapshot.rooms}
                 voteKickConfig={snapshot.voteKickConfig}
                 voteKickRun={snapshot.voteKickRun}
+                autoLoop={snapshot.autoLoop}
                 voteTimer={snapshot.voteTimer}
                 kickSync={snapshot.kickSync}
                 serverTimeMs={snapshot.serverTimeMs}

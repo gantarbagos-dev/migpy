@@ -140,6 +140,15 @@ export interface VoteKickRunState {
   lastResult: string | null;
 }
 
+export interface AutoLoopState {
+  running: boolean;
+  intervalMs: number;
+  maxCycles: number;
+  cycle: number;
+  totalSent: number;
+  statusText: string;
+}
+
 export interface BankAccountState {
   loggedIn: boolean;
   username: string;
@@ -254,6 +263,7 @@ export interface MigPyEngineSnapshot {
   roomEvents: RoomTextEvent[];
   voteKickConfig: VoteKickConfig;
   voteKickRun: VoteKickRunState;
+  autoLoop?: AutoLoopState;
   voteTimer: VoteTimerState;
   kickSync?: KickSyncMetrics;
   kickedTargets: string[];

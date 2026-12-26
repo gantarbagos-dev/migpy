@@ -630,6 +630,27 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, snapshot: engine.getSnapshot() });
   });
 
+  app.post('/api/votekick/autoloop/start', (req: AuthenticatedRequest, res) => {
+    try {
+      const engine = getReqEngine(req);
+      const body = (req.body ?? {}) as {
+        intervalMs?: number;
+        maxCycles?: number;
+        config?: Partial<VoteKickConfig>;
+      };
+      const autoLoop = engine.startAutoLoop(body);
+      res.json({ ok: true, autoLoop, snapshot: engine.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/votekick/autoloop/stop', (req: AuthenticatedRequest, res) => {
+    const engine = getReqEngine(req);
+    const autoLoop = engine.stopAutoLoop();
+    res.json({ ok: true, autoLoop, snapshot: engine.getSnapshot() });
+  });
+
   app.post('/api/votekick/suicide', async (req: AuthenticatedRequest, res) => {
     try {
       const engine = getReqEngine(req);

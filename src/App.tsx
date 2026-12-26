@@ -238,8 +238,11 @@ export default function App() {
     };
   }, []);
 
+  const allowExtraSlots = featureUnlocked || connectionMode === 'localhost';
   const featureUnlockedRef = useRef<boolean>(false);
   featureUnlockedRef.current = featureUnlocked;
+  const allowExtraSlotsRef = useRef<boolean>(allowExtraSlots);
+  allowExtraSlotsRef.current = allowExtraSlots;
 
   const persistSlotsIfEnabled = useCallback((nextSlots: AccountSlotDraft[]) => {
     if (localStorage.getItem('migpy_device_lock') === '1') {
@@ -258,7 +261,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!featureUnlocked) {
+    if (!allowExtraSlots) {
       setSlots((prev) => {
         if (prev.length <= MAX_LOGIN_SLOTS) return prev;
         const clamped = clampSlotsToMaxTen(prev);
@@ -266,10 +269,10 @@ export default function App() {
         return clamped;
       });
     }
-  }, [featureUnlocked, persistSlotsIfEnabled]);
+  }, [allowExtraSlots, persistSlotsIfEnabled]);
 
   const handleChangeSlots = useCallback((next: AccountSlotDraft[]) => {
-    const normalized = featureUnlockedRef.current
+    const normalized = allowExtraSlotsRef.current
       ? normalizeSlotsDynamic(next)
       : clampSlotsToMaxTen(next);
     setSlots(normalized);
@@ -293,13 +296,16 @@ export default function App() {
     }
     featureUnlockedRef.current = false;
     setFeatureUnlocked(false);
-    setSlots((prev) => {
-      if (prev.length <= MAX_LOGIN_SLOTS) return prev;
-      const clamped = clampSlotsToMaxTen(prev);
-      persistSlotsIfEnabled(clamped);
-      return clamped;
-    });
-  }, [persistSlotsIfEnabled]);
+    if (connectionMode !== 'localhost') {
+      allowExtraSlotsRef.current = false;
+      setSlots((prev) => {
+        if (prev.length <= MAX_LOGIN_SLOTS) return prev;
+        const clamped = clampSlotsToMaxTen(prev);
+        persistSlotsIfEnabled(clamped);
+        return clamped;
+      });
+    }
+  }, [connectionMode, persistSlotsIfEnabled]);
 
   return (
     <div className={`min-h-screen flex flex-col ${theme.pageBg}`}>
@@ -379,7 +385,7 @@ export default function App() {
                 onOpenModePicker={() => setShowModeModal(true)}
                 slots={slots}
                 onChangeSlots={handleChangeSlots}
-                allowExtraSlots={featureUnlocked}
+                allowExtraSlots={allowExtraSlots}
                 onNotify={notify}
               />
             </TabFreezeGate>

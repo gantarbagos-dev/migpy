@@ -422,6 +422,9 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
     setBusyAction('logout_all');
     try {
       await apiRequest('/api/accounts/disconnect-all', 'POST');
+      if (connectionMode === 'localhost' && slots.length > MAX_LOGIN_SLOTS) {
+        onChangeSlots(normalizePresetSlots(slots, false));
+      }
       onNotify('success', 'Seluruh sesi akun telah logout.');
     } catch (err) {
       onNotify('error', (err as Error).message);

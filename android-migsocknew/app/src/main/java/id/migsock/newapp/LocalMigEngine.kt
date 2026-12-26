@@ -148,7 +148,10 @@ class LocalMigEngine {
         @Volatile var pendingJoinRoom: String? = null
         @Volatile var pendingJoinCallback: ((Boolean) -> Unit)? = null
         @Volatile var pendingJoinTimer: ScheduledFuture<*>? = null
+        @Volatile var leaveDelayTimer: ScheduledFuture<*>? = null
+        val joinGeneration = AtomicLong(0L)
         val loginGeneration = AtomicLong(0L)
+        val joinLock = Any()
         val sendLock = Any()
     }
 
@@ -221,6 +224,8 @@ class LocalMigEngine {
     @Volatile private var floodStatusText: String = "Flood siap dijalankan."
     @Volatile private var floodStartedAt: String? = null
     private val cancelFlood = AtomicBoolean(false)
+    private val floodAbortCallbacks = CopyOnWriteArrayList<() -> Unit>()
+    @Volatile private var floodWorkerThread: Thread? = null
 
     // Guard state
     @Volatile private var guardAccount: InternalAccount? = null
@@ -926,11 +931,10 @@ class LocalMigEngine {
             for (r in fallbackRooms.values) pushRoom(r)
             roomsByAccId[acc.id] = perAccRooms.values.toList()
 
-            acc.pendingJoinTimer?.cancel(false)
-            acc.pendingJoinTimer = null
-            acc.pendingJoinCallback?.invoke(false)
-            acc.pendingJoinCallback = null
-            acc.pendingJoinRoom = null
+            acc.joinGeneration.incrementAndGet()
+            acc.leaveDelayTimer?.cancel(false)
+            acc.leaveDelayTimer = null
+            cancelAccountPendingJoin(acc, false)
             acc.joinedRooms.clear()
             acc.desiredRooms.clear()
             acc.activeRoom = null
@@ -948,9 +952,7 @@ class LocalMigEngine {
         autoSuicidedByRoom.clear()
         suicideVotedByKey.clear()
         rooms.clear()
-        cancelFlood.set(true)
-        floodRunId.incrementAndGet()
-        floodRunning = false
+        abortPendingFloodRuns()
 
         var sentLeave = false
         val readyTargets = targets.filter { it.phase == "ready" && it.udpSocket != null && it.udpSessionId != 0L && it.sessionKey != null }
@@ -1017,10 +1019,8 @@ class LocalMigEngine {
         acc.reconnectTimer?.cancel(false); acc.reconnectTimer = null
         acc.heartbeatTimer?.cancel(false); acc.heartbeatTimer = null
         acc.watchdogTimer?.cancel(false); acc.watchdogTimer = null
-        acc.pendingJoinTimer?.cancel(false); acc.pendingJoinTimer = null
-        acc.pendingJoinCallback?.invoke(false)
-        acc.pendingJoinCallback = null
-        acc.pendingJoinRoom = null
+        acc.leaveDelayTimer?.cancel(false); acc.leaveDelayTimer = null
+        cancelAccountPendingJoin(acc, false)
         val sock = acc.udpSocket
         acc.udpSocket = null
         acc.udpSessionId = 0L
@@ -1541,40 +1541,101 @@ class LocalMigEngine {
         return canonicalRoomNames[clean.lowercase(Locale.US)] ?: clean
     }
 
-    private fun resolvePendingJoin(acc: InternalAccount, roomId: String, ok: Boolean) {
-        val cb = acc.pendingJoinCallback ?: return
-        val pending = acc.pendingJoinRoom ?: ""
-        if (pending.isEmpty() || roomsLooselyMatch(pending, roomId)) {
+    private fun cancelAccountPendingJoin(acc: InternalAccount, ok: Boolean = false) {
+        val cb: ((Boolean) -> Unit)?
+        synchronized(acc.joinLock) {
             acc.pendingJoinTimer?.cancel(false)
             acc.pendingJoinTimer = null
+            cb = acc.pendingJoinCallback
             acc.pendingJoinCallback = null
             acc.pendingJoinRoom = null
-            cb(ok)
         }
+        cb?.invoke(ok)
     }
 
-    private fun joinRoomInternal(acc: InternalAccount, rawRoomId: String, waitMs: Long = 0L): Boolean {
+    private fun resolvePendingJoin(acc: InternalAccount, roomId: String, ok: Boolean) {
+        val cb: (Boolean) -> Unit
+        synchronized(acc.joinLock) {
+            val currentCb = acc.pendingJoinCallback ?: return
+            val pending = acc.pendingJoinRoom ?: ""
+            if (pending.isEmpty() || roomsLooselyMatch(pending, roomId)) {
+                acc.pendingJoinTimer?.cancel(false)
+                acc.pendingJoinTimer = null
+                acc.pendingJoinCallback = null
+                acc.pendingJoinRoom = null
+                cb = currentCb
+            } else {
+                return
+            }
+        }
+        cb.invoke(ok)
+    }
+
+    private fun joinRoomInternal(
+        acc: InternalAccount,
+        rawRoomId: String,
+        waitMs: Long = 0L,
+        abortOnFloodCancel: Boolean = false,
+        floodRunCheckId: Long? = null
+    ): Boolean {
         val roomId = resolveCanonicalRoom(rawRoomId)
         if (roomId.isEmpty() || acc.phase != "ready") return false
+        if (abortOnFloodCancel && (destroyed.get() || cancelFlood.get() || (floodRunCheckId != null && floodRunId.get() != floodRunCheckId))) {
+            return false
+        }
+        acc.joinGeneration.incrementAndGet()
+        acc.leaveDelayTimer?.cancel(false)
+        acc.leaveDelayTimer = null
         acc.desiredRooms.add(roomId)
         acc.leftCooldownUntilByRoom.remove(roomId.lowercase(Locale.US))
         val body = MigPyProtocol.encodeRoomRefBody(roomId)
         if (waitMs <= 0L) {
-            return sendAuthenticatedFrame(acc, MigPyProtocol.OP_JOIN, 21, body, true, roomId, "OP_JOIN")
+            return sendAuthenticatedFrame(acc, MigPyProtocol.OP_JOIN, 21, body, true, roomId, "OP_JOIN", floodRunning)
         }
         val done = java.util.concurrent.CountDownLatch(1)
         val okRef = AtomicBoolean(false)
-        acc.pendingJoinRoom = roomId
-        acc.pendingJoinCallback = { ok ->
-            okRef.set(ok)
+        val abortHook: () -> Unit = {
+            cancelAccountPendingJoin(acc, false)
             done.countDown()
         }
-        acc.pendingJoinTimer?.cancel(false)
-        acc.pendingJoinTimer = scheduler.schedule(Runnable {
-            resolvePendingJoin(acc, roomId, false)
-        }, waitMs, TimeUnit.MILLISECONDS)
-        sendAuthenticatedFrame(acc, MigPyProtocol.OP_JOIN, 21, body, true, roomId, "OP_JOIN", floodRunning)
-        try { done.await(waitMs + 200L, TimeUnit.MILLISECONDS) } catch (_: Throwable) {}
+        synchronized(acc.joinLock) {
+            acc.pendingJoinTimer?.cancel(false)
+            acc.pendingJoinRoom = roomId
+            acc.pendingJoinCallback = { ok ->
+                okRef.set(ok)
+                done.countDown()
+            }
+            acc.pendingJoinTimer = scheduler.schedule(Runnable {
+                resolvePendingJoin(acc, roomId, false)
+            }, waitMs, TimeUnit.MILLISECONDS)
+        }
+        if (abortOnFloodCancel) {
+            floodAbortCallbacks.add(abortHook)
+        }
+        try {
+            if (abortOnFloodCancel && (destroyed.get() || cancelFlood.get() || (floodRunCheckId != null && floodRunId.get() != floodRunCheckId))) {
+                cancelAccountPendingJoin(acc, false)
+                return false
+            }
+            sendAuthenticatedFrame(acc, MigPyProtocol.OP_JOIN, 21, body, true, roomId, "OP_JOIN", floodRunning)
+            try {
+                done.await(waitMs + 200L, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                cancelAccountPendingJoin(acc, false)
+            }
+        } finally {
+            if (abortOnFloodCancel) {
+                floodAbortCallbacks.remove(abortHook)
+            }
+            synchronized(acc.joinLock) {
+                if (acc.pendingJoinRoom == roomId && done.count == 0L) {
+                    acc.pendingJoinTimer?.cancel(false)
+                    acc.pendingJoinTimer = null
+                    acc.pendingJoinCallback = null
+                    acc.pendingJoinRoom = null
+                }
+            }
+        }
         return okRef.get()
     }
 
@@ -1602,14 +1663,21 @@ class LocalMigEngine {
 
     fun leaveRoom(roomId: String, accountId: String, skipEmit: Boolean = false) {
         val acc = accounts[accountId] ?: return
-        val clean = resolveCanonicalRoom(roomId)
-        acc.desiredRooms.removeIf { roomsLooselyMatch(it, clean) }
-        acc.joinedRooms.removeIf { roomsLooselyMatch(it, clean) }
+        val rawTrim = roomId.trim()
+        val clean = resolveCanonicalRoom(rawTrim)
+        if (clean.isEmpty()) return
+        acc.desiredRooms.removeIf { roomsLooselyMatch(it, clean) || (rawTrim.isNotEmpty() && roomsLooselyMatch(it, rawTrim)) }
+        acc.joinedRooms.removeIf { roomsLooselyMatch(it, clean) || (rawTrim.isNotEmpty() && roomsLooselyMatch(it, rawTrim)) }
         val currentActive = acc.activeRoom
-        if (currentActive != null && roomsLooselyMatch(currentActive, clean)) {
+        if (currentActive != null && (roomsLooselyMatch(currentActive, clean) || (rawTrim.isNotEmpty() && roomsLooselyMatch(currentActive, rawTrim)))) {
             acc.activeRoom = acc.joinedRooms.firstOrNull()
+            acc.cachedRoutingToken = null
         }
-        acc.leftCooldownUntilByRoom[clean.lowercase(Locale.US)] = System.currentTimeMillis() + 5000L
+        val cooldownUntil = System.currentTimeMillis() + 5000L
+        acc.leftCooldownUntilByRoom[clean.lowercase(Locale.US)] = cooldownUntil
+        if (rawTrim.isNotEmpty()) {
+            acc.leftCooldownUntilByRoom[rawTrim.lowercase(Locale.US)] = cooldownUntil
+        }
         sendAuthenticatedFrame(acc, MigPyProtocol.OP_LEAVE, 21, MigPyProtocol.encodeRoomRefBody(clean), true, clean, "OP_LEAVE", skipEmit)
         if (!skipEmit) emitNow()
     }
@@ -2070,20 +2138,27 @@ class LocalMigEngine {
         emitNow()
 
         workerExecutor.execute {
+            if (isFloodCancelled(myRunId)) return@execute
+            val currentThread = Thread.currentThread()
+            floodWorkerThread = currentThread
             try {
                 if (mode == "flood") {
                     for ((idx, acc) in initialReady.withIndex()) {
-                        if (cancelFlood.get() || floodRunId.get() != myRunId) return@execute
-                        joinRoomInternal(acc, roomId)
-                        if (initialReady.size > 10 && idx >= 9) sleepQuiet(40L)
+                        if (isFloodCancelled(myRunId)) return@execute
+                        joinRoomInternal(acc, roomId, 0L, true, myRunId)
+                        if (initialReady.size > 10 && idx >= 9) {
+                            sleepInterruptibleFlood(40L, myRunId)
+                        }
                     }
                 }
                 var sockIdx = 0
                 var loopCount = 1
-                while (!destroyed.get() && !cancelFlood.get() && floodRunId.get() == myRunId) {
+                while (!isFloodCancelled(myRunId)) {
                     val ready = getSortedReadyAccounts()
                     if (ready.isEmpty()) {
-                        floodStatusText = "${mode.uppercase(Locale.US)} berhenti: tidak ada socket UDP yang siap."
+                        if (!isFloodCancelled(myRunId)) {
+                            floodStatusText = "${mode.uppercase(Locale.US)} berhenti: tidak ada socket UDP yang siap."
+                        }
                         break
                     }
                     if (sockIdx >= ready.size) sockIdx = 0
@@ -2094,12 +2169,16 @@ class LocalMigEngine {
                         "flood" -> {
                             val rIdx = Random.nextInt(cleanMsgs.size)
                             floodCurrentLineIndex = rIdx
+                            if (isFloodCancelled(myRunId)) break
                             try {
                                 val res = sendRoomMessage(acc.id, roomId, cleanMsgs[rIdx], true)
-                                floodSentCount += res.optInt("sentCount", 0)
+                                if (!isFloodCancelled(myRunId)) {
+                                    floodSentCount += res.optInt("sentCount", 0)
+                                }
                             } catch (_: Throwable) {
-                                floodFailedCount++
+                                if (!isFloodCancelled(myRunId)) floodFailedCount++
                             }
+                            if (isFloodCancelled(myRunId)) break
                             sockIdx++
                             if (sockIdx >= ready.size) {
                                 sockIdx = 0
@@ -2110,16 +2189,25 @@ class LocalMigEngine {
                             sleepInterruptibleFlood(if (dFlood > 0) dFlood else 2L, myRunId)
                         }
                         "fastroll" -> {
-                            try {
-                                joinRoomInternal(acc, roomId, 1500L)
-                                leaveRoom(roomId, acc.id, true)
-                                floodSentCount++
-                            } catch (_: Throwable) {
-                                floodFailedCount++
+                            val socketOrderNum = sockIdx + 1
+                            if (!isFloodCancelled(myRunId)) {
+                                floodStatusText = "FASTROLL aktif • Loop #$loopCount • Soket $socketOrderNum (${acc.username}) enter room..."
+                                scheduleEmit(100L)
                             }
-                            floodStatusText = "FASTROLL aktif • Loop #$loopCount • ${acc.username} enter & leave • Delay ${dFast}ms"
+                            try {
+                                joinRoomInternal(acc, roomId, 1500L, true, myRunId)
+                                if (!isFloodCancelled(myRunId)) {
+                                    leaveRoom(roomId, acc.id, true)
+                                    floodSentCount++
+                                }
+                            } catch (_: Throwable) {
+                                if (!isFloodCancelled(myRunId)) floodFailedCount++
+                            }
+                            if (isFloodCancelled(myRunId)) break
+                            floodStatusText = "FASTROLL aktif • Loop #$loopCount • Soket $socketOrderNum (${acc.username}) enter & leave • Delay ${dFast}ms"
                             scheduleEmit(100L)
                             sleepInterruptibleFlood(if (dFast > 0) dFast else 2L, myRunId)
+                            if (isFloodCancelled(myRunId)) break
                             sockIdx++
                             if (sockIdx >= ready.size) {
                                 sockIdx = 0
@@ -2127,30 +2215,54 @@ class LocalMigEngine {
                             }
                         }
                         else -> {
+                            val socketOrderNum = sockIdx + 1
                             var entered = false
+                            if (!isFloodCancelled(myRunId)) {
+                                floodStatusText = "ROLLFLOOD aktif • Loop #$loopCount • Soket $socketOrderNum (${acc.username}) enter room..."
+                                scheduleEmit(100L)
+                            }
                             try {
-                                entered = joinRoomInternal(acc, roomId, 2000L) || !cancelFlood.get()
+                                val joinOk = joinRoomInternal(acc, roomId, 2000L, true, myRunId)
+                                entered = joinOk || !isFloodCancelled(myRunId)
                             } catch (_: Throwable) {
-                                floodFailedCount++
+                                if (!isFloodCancelled(myRunId)) floodFailedCount++
                             }
-                            if (entered && !cancelFlood.get() && floodRunId.get() == myRunId) {
-                                if (dRoll > 0L) sleepInterruptibleFlood(dRoll, myRunId)
-                                if (!cancelFlood.get() && floodRunId.get() == myRunId) {
-                                    val rIdx = Random.nextInt(cleanMsgs.size)
-                                    floodCurrentLineIndex = rIdx
-                                    try {
-                                        val res = sendRoomMessage(acc.id, roomId, cleanMsgs[rIdx], true)
-                                        floodSentCount += res.optInt("sentCount", 0)
-                                    } catch (_: Throwable) {
-                                        floodFailedCount++
-                                    }
-                                    sleepInterruptibleFlood(15L, myRunId)
-                                    leaveRoom(roomId, acc.id, true)
+                            if (isFloodCancelled(myRunId)) {
+                                if (entered) {
+                                    try { leaveRoom(roomId, acc.id, true) } catch (_: Throwable) {}
                                 }
+                                break
                             }
-                            floodStatusText = "ROLLFLOOD aktif • Loop #$loopCount • ${acc.username} send acak & leave • $floodSentCount terkirim"
+                            if (entered && dRoll > 0L) {
+                                floodStatusText = "ROLLFLOOD aktif • Loop #$loopCount • Soket $socketOrderNum (${acc.username}) jeda ${dRoll}ms..."
+                                scheduleEmit(100L)
+                                sleepInterruptibleFlood(dRoll, myRunId)
+                            }
+                            if (isFloodCancelled(myRunId)) {
+                                if (entered) {
+                                    try { leaveRoom(roomId, acc.id, true) } catch (_: Throwable) {}
+                                }
+                                break
+                            }
+                            if (entered) {
+                                val rIdx = Random.nextInt(cleanMsgs.size)
+                                floodCurrentLineIndex = rIdx
+                                try {
+                                    val res = sendRoomMessage(acc.id, roomId, cleanMsgs[rIdx], true)
+                                    if (!isFloodCancelled(myRunId)) {
+                                        floodSentCount += res.optInt("sentCount", 0)
+                                    }
+                                } catch (_: Throwable) {
+                                    if (!isFloodCancelled(myRunId)) floodFailedCount++
+                                }
+                                sleepInterruptibleFlood(15L, myRunId)
+                                try { leaveRoom(roomId, acc.id, true) } catch (_: Throwable) {}
+                            }
+                            if (isFloodCancelled(myRunId)) break
+                            floodStatusText = "ROLLFLOOD aktif • Loop #$loopCount • Soket $socketOrderNum (${acc.username}) send acak & leave • $floodSentCount terkirim"
                             scheduleEmit(100L)
                             sleepInterruptibleFlood(10L, myRunId)
+                            if (isFloodCancelled(myRunId)) break
                             sockIdx++
                             if (sockIdx >= ready.size) {
                                 sockIdx = 0
@@ -2160,9 +2272,15 @@ class LocalMigEngine {
                     }
                 }
             } finally {
+                if (floodWorkerThread === currentThread) {
+                    floodWorkerThread = null
+                }
+                Thread.interrupted()
                 if (floodRunId.get() == myRunId) {
                     floodRunning = false
-                    if (cancelFlood.get()) floodStatusText = "Flood dihentikan."
+                    if (cancelFlood.get()) {
+                        floodStatusText = "${mode.uppercase(Locale.US)} dihentikan ($floodSentCount terkirim)."
+                    }
                     emitNow()
                 }
             }
@@ -2170,20 +2288,110 @@ class LocalMigEngine {
         return buildFloodJson()
     }
 
+    private fun isFloodCancelled(runId: Long): Boolean {
+        return destroyed.get() || cancelFlood.get() || floodRunId.get() != runId
+    }
+
     private fun sleepInterruptibleFlood(ms: Long, runId: Long) {
         val end = System.currentTimeMillis() + ms
-        while (!destroyed.get() && !cancelFlood.get() && floodRunId.get() == runId) {
+        while (!isFloodCancelled(runId)) {
             val left = end - System.currentTimeMillis()
             if (left <= 0L) break
-            sleepQuiet(min(left, 25L))
+            try {
+                Thread.sleep(min(left, 25L))
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+    }
+
+    private fun abortPendingFloodRuns() {
+        floodRunId.incrementAndGet()
+        cancelFlood.set(true)
+        floodRunning = false
+        val callbacks = floodAbortCallbacks.toList()
+        floodAbortCallbacks.clear()
+        for (cb in callbacks) {
+            try { cb() } catch (_: Throwable) {}
+        }
+        for (acc in accounts.values) {
+            if (acc.pendingJoinCallback != null || acc.pendingJoinTimer != null) {
+                cancelAccountPendingJoin(acc, false)
+            }
+        }
+        try { floodWorkerThread?.interrupt() } catch (_: Throwable) {}
+    }
+
+    private fun leaveFloodRoomAllSockets(roomId: String) {
+        val cleanRoom = roomId.trim()
+        if (cleanRoom.isEmpty()) return
+        val canonicalRoom = resolveCanonicalRoom(cleanRoom)
+        val cooldownUntil = System.currentTimeMillis() + 5000L
+        val relevant = accounts.values.filter { acc ->
+            acc.phase == "ready" ||
+                acc.joinedRooms.any { roomsLooselyMatch(it, cleanRoom) || roomsLooselyMatch(it, canonicalRoom) } ||
+                acc.desiredRooms.any { roomsLooselyMatch(it, cleanRoom) || roomsLooselyMatch(it, canonicalRoom) } ||
+                acc.pendingJoinRoom?.let { roomsLooselyMatch(it, cleanRoom) || roomsLooselyMatch(it, canonicalRoom) } == true
+        }.sortedWith(
+            compareBy({ it.slotIndex ?: Int.MAX_VALUE }, { it.username.lowercase(Locale.US) })
+        )
+
+        val staggerMs = if (relevant.size > 1) 75L else 0L
+        for ((idx, acc) in relevant.withIndex()) {
+            acc.leaveDelayTimer?.cancel(false)
+            acc.leaveDelayTimer = null
+            val myGen = acc.joinGeneration.incrementAndGet()
+            val delayMs = idx * staggerMs
+            if (delayMs > 0L && acc.phase == "ready" && acc.udpSocket != null && acc.udpSessionId != 0L && acc.sessionKey != null) {
+                cancelAccountPendingJoin(acc, false)
+                acc.joinedRooms.removeIf { roomsLooselyMatch(it, cleanRoom) || roomsLooselyMatch(it, canonicalRoom) }
+                acc.desiredRooms.removeIf { roomsLooselyMatch(it, cleanRoom) || roomsLooselyMatch(it, canonicalRoom) }
+                val currentActive = acc.activeRoom
+                if (currentActive != null && (roomsLooselyMatch(currentActive, cleanRoom) || roomsLooselyMatch(currentActive, canonicalRoom))) {
+                    acc.activeRoom = acc.joinedRooms.firstOrNull()
+                    acc.cachedRoutingToken = null
+                }
+                acc.leftCooldownUntilByRoom[cleanRoom.lowercase(Locale.US)] = cooldownUntil
+                if (canonicalRoom.isNotEmpty()) {
+                    acc.leftCooldownUntilByRoom[canonicalRoom.lowercase(Locale.US)] = cooldownUntil
+                }
+                try {
+                    acc.leaveDelayTimer = scheduler.schedule(Runnable {
+                        acc.leaveDelayTimer = null
+                        if (destroyed.get() || acc.joinGeneration.get() != myGen) return@Runnable
+                        try { leaveRoom(cleanRoom, acc.id, true) } catch (_: Throwable) {}
+                    }, delayMs, TimeUnit.MILLISECONDS)
+                } catch (_: Throwable) {
+                    try { leaveRoom(cleanRoom, acc.id, true) } catch (_: Throwable) {}
+                }
+            } else {
+                cancelAccountPendingJoin(acc, false)
+                try { leaveRoom(cleanRoom, acc.id, true) } catch (_: Throwable) {}
+            }
         }
     }
 
     fun stopFlood(): JSONObject {
-        cancelFlood.set(true)
-        floodRunId.incrementAndGet()
-        floodRunning = false
-        floodStatusText = "Flood dihentikan."
+        val wasRunning = floodRunning
+        val label = floodMode?.uppercase(Locale.US) ?: "FLOOD"
+        val targetRoomId = floodRoomId.trim().ifEmpty { vkRoomId.trim() }
+        abortPendingFloodRuns()
+        if (targetRoomId.isNotEmpty()) {
+            leaveFloodRoomAllSockets(targetRoomId)
+        }
+        if (wasRunning) {
+            floodStatusText = if (targetRoomId.isNotEmpty()) {
+                "$label dihentikan • semua socket leave $targetRoomId ($floodSentCount terkirim)."
+            } else {
+                "$label dihentikan ($floodSentCount terkirim)."
+            }
+        } else if (floodSentCount > 0 || targetRoomId.isNotEmpty()) {
+            floodStatusText = if (targetRoomId.isNotEmpty()) {
+                "Flood berhenti • semua socket leave $targetRoomId."
+            } else {
+                "Flood berhenti ($floodSentCount terkirim)."
+            }
+        }
         emitNow()
         return buildFloodJson()
     }
@@ -2750,7 +2958,7 @@ class LocalMigEngine {
     fun destroy() {
         if (!destroyed.compareAndSet(false, true)) return
         cancelVoteKick.set(true)
-        cancelFlood.set(true)
+        abortPendingFloodRuns()
         cancelGuardBan.set(true)
         vtKickAllTimer?.cancel(false)
         for (acc in accounts.values) {

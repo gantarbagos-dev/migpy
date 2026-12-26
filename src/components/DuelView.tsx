@@ -10,7 +10,6 @@ import {
   FolderOpen,
   List,
   RotateCcw,
-  RotateCw,
   Save,
   Send,
   Shuffle,
@@ -157,16 +156,8 @@ function normalizeDuelConfigPatch(raw: Record<string, unknown>): Partial<VoteKic
   if (raw.targetOrder === 'ascending' || raw.targetOrder === 'descending' || raw.targetOrder === 'random') {
     out.targetOrder = raw.targetOrder;
   }
-  if (raw.kickMethod === 'rotary' || raw.kickMethod === 'smart') {
-    out.kickMethod = 'rotary';
-  } else if (raw.kickMethod === 'wave') {
+  if (raw.kickMethod !== undefined) {
     out.kickMethod = 'wave';
-  } else if (
-    raw.kickMethod === 'paralel' ||
-    raw.kickMethod === 'parallel' ||
-    raw.kickMethod === 'loop-tail'
-  ) {
-    out.kickMethod = 'paralel';
   }
   if (Array.isArray(raw.targets)) {
     out.targets = normalizeTargetList(raw.targets);
@@ -347,7 +338,7 @@ const ServerCountdownRow: React.FC<ServerCountdownRowProps> = memo(
       };
 
       updateDom();
-      timer = setInterval(updateDom, 33);
+      timer = setInterval(updateDom, 50);
       if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', onWake);
       }
@@ -667,8 +658,11 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     }
     return accounts.filter((a) => {
       if (a.phase !== 'ready') return false;
-      const roomRefs = [...(a.activeRoom ? [a.activeRoom] : []), ...a.joinedRooms];
-      return roomRefs.some((r) => targetKeys.has(normalizeLoose(r)));
+      if (a.activeRoom && targetKeys.has(normalizeLoose(a.activeRoom))) return true;
+      for (let i = 0; i < a.joinedRooms.length; i++) {
+        if (targetKeys.has(normalizeLoose(a.joinedRooms[i]))) return true;
+      }
+      return false;
     }).length;
   }, [accounts, roomInput, localCfg.roomId, rooms, activeRoomKey]);
   const targetSet = useMemo(
@@ -1748,31 +1742,16 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
             <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
               METODE KICK
             </span>
-            <div className={`grid grid-cols-3 gap-1 rounded-lg border p-1 ${theme.inputBg} ${theme.inputBorder}`}>
-              {(
-                [
-                  { id: 'paralel', label: 'Paralel', Icon: Zap },
-                  { id: 'wave', label: 'Wave', Icon: Waves },
-                  { id: 'rotary', label: 'Rotary', Icon: RotateCw },
-                ] as Array<{ id: KickMethod; label: string; Icon: React.ComponentType<{ className?: string }> }>
-              ).map(({ id, label, Icon }) => {
-                const active = localCfg.kickMethod === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => pushConfigPatch({ kickMethod: id })}
-                    className={`flex h-9 items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition-colors ${
-                      active
-                        ? 'border border-sky-500/50 bg-sky-500/15 text-sky-400'
-                        : `${theme.textMuted} hover:bg-slate-500/10`
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    <span>{label}</span>
-                  </button>
-                );
-              })}
+            <div className={`flex items-center gap-2.5 rounded-lg border px-3 py-2 ${theme.inputBg} ${theme.inputBorder}`}>
+              <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-sky-500/50 bg-sky-500/15 text-sky-400">
+                <Waves className="h-3.5 w-3.5" />
+              </span>
+              <div className="min-w-0">
+                <span className="block text-xs font-bold text-sky-400">Wave</span>
+                <span className={`block text-[10px] leading-snug ${theme.textMuted}`}>
+                  Tembak hingga 10 target sekaligus dalam satu gelombang tanpa antre per target.
+                </span>
+              </div>
             </div>
           </div>
 

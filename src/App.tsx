@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Flame,
@@ -20,11 +20,20 @@ import {
   type ConnectionMode,
 } from './lib/api';
 import { SettingView, type AccountSlotDraft } from './components/SettingView';
-import { DuelView } from './components/DuelView';
-import { FloodView } from './components/FloodView';
-import { FlatView } from './components/FlatView';
-import { GuardView } from './components/GuardView';
 import { OfflineIndicator } from './components/OfflineIndicator';
+
+const DuelView = lazy(() =>
+  import('./components/DuelView').then((m) => ({ default: m.DuelView }))
+);
+const FloodView = lazy(() =>
+  import('./components/FloodView').then((m) => ({ default: m.FloodView }))
+);
+const FlatView = lazy(() =>
+  import('./components/FlatView').then((m) => ({ default: m.FlatView }))
+);
+const GuardView = lazy(() =>
+  import('./components/GuardView').then((m) => ({ default: m.GuardView }))
+);
 import {
   AccessGateScreen,
   AdminPanelModal,
@@ -201,6 +210,13 @@ export default function App() {
     retryConnectionNow,
   } = useMigPyEngine(Boolean(accessUser));
   const [activeTab, setActiveTab] = useState<MainTab>('setting');
+  const [visitedTabs, setVisitedTabs] = useState<Partial<Record<MainTab, boolean>>>({
+    setting: true,
+  });
+  const handleSelectTab = useCallback((id: MainTab) => {
+    setActiveTab(id);
+    setVisitedTabs((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+  }, []);
   const [themeId, setThemeId] = useState<UiThemeId>(() => {
     const saved = localStorage.getItem('migpy_ui_theme') as UiThemeId | null;
     return saved && UI_THEMES[saved] ? saved : 'midnight';
@@ -540,7 +556,7 @@ export default function App() {
                 <button
                   key={id}
                   type="button"
-                  onClick={() => setActiveTab(id)}
+                  onClick={() => handleSelectTab(id)}
                   className={`flex h-9 items-center justify-center gap-1 sm:gap-1.5 rounded-lg px-1.5 sm:px-2.5 text-[11px] sm:text-sm font-bold uppercase tracking-wide whitespace-nowrap transition-colors ${
                     active ? theme.limeBtn : theme.tabInactive
                   }`}
@@ -613,43 +629,59 @@ export default function App() {
             </TabFreezeGate>
           </div>
 
-          {!isLocalMode && (
+          {!isLocalMode && visitedTabs.duel && (
             <div className={activeTab === 'duel' ? '' : 'hidden'} aria-hidden={activeTab !== 'duel'}>
               <TabFreezeGate active={activeTab === 'duel'}>
-                <DuelView
-                  theme={theme}
-                  accounts={snapshot.accounts}
-                  rooms={snapshot.rooms}
-                  voteKickConfig={snapshot.voteKickConfig}
-                  voteKickRun={snapshot.voteKickRun}
-                  voteTimer={snapshot.voteTimer}
-                  kickSync={snapshot.kickSync}
-                  serverTimeMs={snapshot.serverTimeMs}
-                  kickedTargets={snapshot.kickedTargets}
-                  roomInput={roomInput}
-                  onChangeRoomInput={setRoomInput}
-                  onNotify={notify}
-                />
+                <Suspense
+                  fallback={
+                    <div className={`rounded-xl border p-6 text-center text-xs font-bold uppercase tracking-wider ${theme.cardBg} ${theme.cardBorder} ${theme.textMuted}`}>
+                      Memuat DUEL...
+                    </div>
+                  }
+                >
+                  <DuelView
+                    theme={theme}
+                    accounts={snapshot.accounts}
+                    rooms={snapshot.rooms}
+                    voteKickConfig={snapshot.voteKickConfig}
+                    voteKickRun={snapshot.voteKickRun}
+                    voteTimer={snapshot.voteTimer}
+                    kickSync={snapshot.kickSync}
+                    serverTimeMs={snapshot.serverTimeMs}
+                    kickedTargets={snapshot.kickedTargets}
+                    roomInput={roomInput}
+                    onChangeRoomInput={setRoomInput}
+                    onNotify={notify}
+                  />
+                </Suspense>
               </TabFreezeGate>
             </div>
           )}
 
-          {isLocalMode && (
+          {isLocalMode && visitedTabs.flood && (
             <div className={activeTab === 'flood' ? '' : 'hidden'} aria-hidden={activeTab !== 'flood'}>
               <TabFreezeGate active={activeTab === 'flood'}>
-                <FloodView
-                  theme={theme}
-                  accounts={snapshot.accounts}
-                  floodRun={snapshot.floodRun}
-                  floodRoomInput={floodRoomInput}
-                  onChangeFloodRoomInput={setFloodRoomInput}
-                  onNotify={notify}
-                />
+                <Suspense
+                  fallback={
+                    <div className={`rounded-xl border p-6 text-center text-xs font-bold uppercase tracking-wider ${theme.cardBg} ${theme.cardBorder} ${theme.textMuted}`}>
+                      Memuat FLOOD...
+                    </div>
+                  }
+                >
+                  <FloodView
+                    theme={theme}
+                    accounts={snapshot.accounts}
+                    floodRun={snapshot.floodRun}
+                    floodRoomInput={floodRoomInput}
+                    onChangeFloodRoomInput={setFloodRoomInput}
+                    onNotify={notify}
+                  />
+                </Suspense>
               </TabFreezeGate>
             </div>
           )}
 
-          {!isLocalMode && (
+          {!isLocalMode && visitedTabs.guard && (
             <div className={activeTab === 'guard' ? '' : 'hidden'} aria-hidden={activeTab !== 'guard'}>
               <TabFreezeGate active={activeTab === 'guard'}>
                 {featureUnlocked ? (
@@ -664,11 +696,19 @@ export default function App() {
                         <span>KUNCI TAB</span>
                       </button>
                     </div>
-                    <GuardView
-                      theme={theme}
-                      guard={snapshot.guard}
-                      onNotify={notify}
-                    />
+                    <Suspense
+                      fallback={
+                        <div className={`rounded-xl border p-6 text-center text-xs font-bold uppercase tracking-wider ${theme.cardBg} ${theme.cardBorder} ${theme.textMuted}`}>
+                          Memuat GUARD...
+                        </div>
+                      }
+                    >
+                      <GuardView
+                        theme={theme}
+                        guard={snapshot.guard}
+                        onNotify={notify}
+                      />
+                    </Suspense>
                   </div>
                 ) : (
                   <PinLockCard
@@ -682,17 +722,25 @@ export default function App() {
             </div>
           )}
 
-          {!isLocalMode && (
+          {!isLocalMode && visitedTabs.flat && (
             <div className={activeTab === 'flat' ? '' : 'hidden'} aria-hidden={activeTab !== 'flat'}>
               <TabFreezeGate active={activeTab === 'flat'}>
-                <FlatView
-                  theme={theme}
-                  bank={snapshot.bank}
-                  flatRun={snapshot.flatRun}
-                  accounts={snapshot.accounts}
-                  slots={slots}
-                  onNotify={notify}
-                />
+                <Suspense
+                  fallback={
+                    <div className={`rounded-xl border p-6 text-center text-xs font-bold uppercase tracking-wider ${theme.cardBg} ${theme.cardBorder} ${theme.textMuted}`}>
+                      Memuat FLAT...
+                    </div>
+                  }
+                >
+                  <FlatView
+                    theme={theme}
+                    bank={snapshot.bank}
+                    flatRun={snapshot.flatRun}
+                    accounts={snapshot.accounts}
+                    slots={slots}
+                    onNotify={notify}
+                  />
+                </Suspense>
               </TabFreezeGate>
             </div>
           )}
@@ -700,7 +748,7 @@ export default function App() {
       </div>
 
       {showModeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 sm:p-4">
           <div
             role="dialog"
             aria-modal="true"
@@ -711,7 +759,7 @@ export default function App() {
           >
             <div className="w-full overflow-hidden border-b border-sky-500/20 bg-[#010A1B]">
               <img
-                src="/assets/migsockpy-logo.png"
+                src="/assets/migsockpy-logo.webp"
                 alt="MIGSOCKPY"
                 referrerPolicy="no-referrer"
                 className="block aspect-square max-h-[52dvh] w-full bg-[#010A1B] object-contain"

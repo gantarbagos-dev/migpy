@@ -17,7 +17,7 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
-          'assets/migsockpy-logo.png',
+          'assets/migsockpy-logo.webp',
           'assets/aistudio/logo_e4115f8f.webp',
         ],
         manifest: {
@@ -56,6 +56,7 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2}'],
+          globIgnores: ['**/assets/aistudio/Screenshot_*', '**/assets/aistudio/Paste_*'],
           navigateFallbackDenylist: [/^\/api\//, /^\/mig33-relay/, /\.zip$/i, /\.apk$/i],
           runtimeCaching: [
             {
@@ -115,6 +116,25 @@ export default defineConfig(() => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
+      },
+    },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (
+              id.includes('node_modules/react/') ||
+              id.includes('node_modules/react-dom/') ||
+              id.includes('node_modules/scheduler/')
+            ) {
+              return 'react-vendor';
+            }
+            if (id.includes('node_modules/lucide-react/')) {
+              return 'icons';
+            }
+            return undefined;
+          },
+        },
       },
     },
     server: {

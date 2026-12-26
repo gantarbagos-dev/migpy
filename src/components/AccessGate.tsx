@@ -453,7 +453,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = memo(
     }, [devices]);
 
     return (
-      <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-3 sm:p-4 backdrop-blur-sm">
+      <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 p-3 sm:p-4">
         <div
           role="dialog"
           aria-modal="true"
@@ -1204,7 +1204,7 @@ export const AccessGateScreen: React.FC<AccessGateScreenProps> = memo(
         >
           <div className="w-full overflow-hidden border-b border-sky-500/20 bg-[#010A1B]">
             <img
-              src="/assets/migsockpy-logo.png"
+              src="/assets/migsockpy-logo.webp"
               alt="MIGSOCKPY"
               referrerPolicy="no-referrer"
               className="block aspect-square max-h-[38dvh] w-full bg-[#010A1B] object-contain"

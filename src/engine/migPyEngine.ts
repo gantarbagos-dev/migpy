@@ -460,7 +460,7 @@ export class MigPyEngine {
     delayMs: 0,
     loopCount: 120,
     targetOrder: 'ascending',
-    kickMethod: 'paralel',
+    kickMethod: 'wave',
     targets: [],
     whitelist: [],
     suicideEnabled: false,
@@ -481,6 +481,8 @@ export class MigPyEngine {
   private cancelVoteKick = false;
   private voteKickRunId = 0;
   private voteKickRunServerError: string | null = null;
+  private adaptiveWavePenaltyMs = 0;
+  private adaptiveThrottleHitsInLoop = 0;
   private kickedTargets = new Map<string, string>();
   private kickAttemptedByRoom = new Map<string, Set<string>>();
   private targetAbsentSocketsByRoom = new Map<string, Set<string>>();
@@ -626,7 +628,7 @@ export class MigPyEngine {
     };
   }
 
-  private scheduleEmit(delayMs = 200): void {
+  private scheduleEmit(delayMs = 260): void {
     if (this.destroyed || this.listeners.size === 0 || this.broadcastTimer || this.fastBroadcastTimer) return;
     this.broadcastTimer = setTimeout(() => {
       this.broadcastTimer = null;
@@ -642,7 +644,7 @@ export class MigPyEngine {
     }, delayMs);
   }
 
-  private scheduleFastEmit(delayMs = 75): void {
+  private scheduleFastEmit(delayMs = 80): void {
     if (this.destroyed || this.listeners.size === 0) return;
     if (this.broadcastTimer) {
       clearTimeout(this.broadcastTimer);
@@ -660,7 +662,7 @@ export class MigPyEngine {
           // ignore
         }
       }
-    }, Math.max(16, delayMs));
+    }, Math.max(50, delayMs));
   }
 
   private emitNow(): void {
@@ -6650,17 +6652,8 @@ export class MigPyEngine {
     if (patch.targetOrder === 'ascending' || patch.targetOrder === 'descending' || patch.targetOrder === 'random') {
       this.voteKickConfig.targetOrder = patch.targetOrder;
     }
-    const rawKickMethod = patch.kickMethod as unknown as string | undefined;
-    if (rawKickMethod === 'rotary' || rawKickMethod === 'smart') {
-      this.voteKickConfig.kickMethod = 'rotary';
-    } else if (rawKickMethod === 'wave') {
+    if (patch.kickMethod !== undefined) {
       this.voteKickConfig.kickMethod = 'wave';
-    } else if (
-      rawKickMethod === 'paralel' ||
-      rawKickMethod === 'parallel' ||
-      rawKickMethod === 'loop-tail'
-    ) {
-      this.voteKickConfig.kickMethod = 'paralel';
     }
     if (Array.isArray(patch.targets)) {
       const seenTargets = new Set<string>();
@@ -7056,6 +7049,15 @@ export class MigPyEngine {
     const formatted = `${acc.username}: ${msg}`;
     this.voteKickRunServerError = formatted;
     this.voteKickRun.lastResult = formatted;
+    if (
+      this.voteKickRun.running &&
+      !/(NOT_IN_ROOM|NOT_IN_CHANNEL|ALREADY_VOTED|ALREADY_KICKED|IMMUNE)/i.test(msg) &&
+      /(rate[\s_-]*limit|too[\s_-]*fast|slow[\s_-]*down|flood|throttl|busy|try[\s_-]*again|cooldown|limit[\s_-]*exceed|vote_in_progress)/i.test(
+        msg
+      )
+    ) {
+      this.adaptiveThrottleHitsInLoop += 1;
+    }
   }
 
   private extractPacketTimestampMs(
@@ -8602,6 +8604,8 @@ export class MigPyEngine {
     const myVerifyEpoch = this.duelVerifyEpoch;
     this.cancelVoteKick = false;
     this.voteKickRunServerError = null;
+    this.adaptiveWavePenaltyMs = 0;
+    this.adaptiveThrottleHitsInLoop = 0;
     const isDuelCancelled = () =>
       this.cancelVoteKick || this.destroyed || this.voteKickRunId !== myRunId;
 
@@ -8633,7 +8637,6 @@ export class MigPyEngine {
       let abortedNoSockets = false;
       let latestTargets = rawTargets;
       const suicidedInRun = new Set<string>();
-      let rotarySocketCursor = 0;
       for (let loop = 1; isAutoLoop() || loop <= loops; loop++) {
         if (isDuelCancelled()) break;
         const liveSelfSet = new Set(Array.from(this.accounts.values()).map((a) => a.username.toLowerCase()));
@@ -8784,7 +8787,7 @@ export class MigPyEngine {
         const minSocketLeadMs = allLoopLeadValues.length > 0 ? Math.min(...allLoopLeadValues) : 0;
         const leadSpreadMs = Math.max(0, maxSocketLeadMs - minSocketLeadMs);
         const hasLatencySpread = leadSpreadMs >= 2;
-        if (hasLatencySpread && this.voteKickConfig.kickMethod !== 'rotary') {
+        if (hasLatencySpread) {
           // Slowest sockets (highest one-way RTT + jitter) always leave first so packets converge on server
           loopInRoom.sort((a, b) => (leadByAccId.get(b.id) ?? 0) - (leadByAccId.get(a.id) ?? 0));
           loopFallback.sort((a, b) => (leadByAccId.get(b.id) ?? 0) - (leadByAccId.get(a.id) ?? 0));
@@ -8890,126 +8893,157 @@ export class MigPyEngine {
           totalInRoom > 0 ? ((offset % totalInRoom) + totalInRoom) % totalInRoom : 0,
           totalFallback > 0 ? ((offset % totalFallback) + totalFallback) % totalFallback : 0,
         ];
-        const hasPendingTargetFrom = (startIdx: number): boolean => {
-          for (let i = startIdx; i < orderedTargets.length; i++) {
-            if (!this.isTargetKicked(orderedTargets[i])) return true;
-          }
-          return false;
-        };
-        const loopTargetStartNs = process.hrtime.bigint();
         let sentTargetSlots = 0;
-        const waitBetweenTargets = async (stopCheck: () => boolean): Promise<void> => {
-          if (delayTargetMs <= 0 || stopCheck()) return;
-          if (delayTargetMs >= 1) {
-            await waitPreciseMs(delayTargetMs, stopCheck);
-            return;
-          }
-          const targetNs =
-            loopTargetStartNs + BigInt(Math.round(sentTargetSlots * delayTargetMs * 1_000_000));
-          if (targetNs - process.hrtime.bigint() >= 1_000_000n) {
-            await waitPreciseMs(sentTargetSlots * delayTargetMs, stopCheck, loopTargetStartNs);
-          }
-        };
 
-        if (this.voteKickConfig.kickMethod === 'paralel') {
-          for (let targetIdx = 0; targetIdx < orderedTargets.length; targetIdx++) {
+        {
+          const WAVE_TARGET_BATCH = 10;
+          const pendingSuicideWave = suicidePriorityTargets.filter((t) => !this.isTargetKicked(t));
+          const pendingEnemyWave = enemyOrderedTargets.filter((t) => !this.isTargetKicked(t));
+          let sentAnyGlobalWave = false;
+
+          // Keep own-squad Suicide protection ahead of concurrent enemy waves
+          for (let sIdx = 0; sIdx < pendingSuicideWave.length; sIdx++) {
             if (isDuelCancelled()) break;
-            const target = orderedTargets[targetIdx];
+            const target = pendingSuicideWave[sIdx];
             if (this.isTargetKicked(target)) continue;
-            const stopForTarget = () => isDuelCancelled() || this.isTargetKicked(target);
-            const [inShift, fbShift] = computeShifts(loop + targetIdx - 1);
-            const alignThisTarget =
-              (loop === 1 && targetIdx === 0) ||
-              (delayTargetMs > 0 && delayTargetMs >= Math.min(80, leadSpreadMs));
-
-            // Fire OP_KICK slowest-first and converge arrivals on the server
-            const sentAnyForTarget = await fireAlignedTargetBurst(
+            const [inShift, fbShift] = computeShifts(loop + sIdx - 1);
+            const sentSuicide = await fireAlignedTargetBurst(
               target,
               inShift,
               fbShift,
-              alignThisTarget,
-              stopForTarget
+              delaySocketMs <= 0,
+              () => isDuelCancelled() || this.isTargetKicked(target),
+              () => {
+                sentAnyGlobalWave = true;
+              }
             );
-
-            if (sentAnyForTarget) sentTargetSlots += 1;
-            this.scheduleFastEmit(120);
-
-            if (!sentAnyForTarget && this.getActiveKickAccountsForRoom(roomId).length === 0) {
-              abortedNoSockets = true;
-              break;
-            }
-
+            if (sentSuicide) sentTargetSlots += 1;
             if (isLoopDoneByKick(activeTargetsSource, totalInRoom)) {
               allCompletedByKick = true;
               break;
             }
-
-            const hasRemainingAfterTarget = hasPendingTargetFrom(targetIdx + 1);
-            const isLastActionOverall = !isAutoLoop() && loop === loops && !hasRemainingAfterTarget;
-            if (sentAnyForTarget && !isLastActionOverall && !isDuelCancelled()) {
-              await waitBetweenTargets(
-                () =>
-                  isDuelCancelled() ||
-                  isLoopDoneByKick(activeTargetsSource, totalInRoom) ||
-                  (!isAutoLoop() && loop === loops && !hasPendingTargetFrom(targetIdx + 1))
-              );
-            }
           }
-          if (allCompletedByKick || abortedNoSockets) break;
-        } else if (this.voteKickConfig.kickMethod === 'wave') {
-          const WAVE_TARGET_BATCH = 10;
-          for (let waveStart = 0; waveStart < orderedTargets.length; waveStart += WAVE_TARGET_BATCH) {
-            if (isDuelCancelled()) break;
+
+          for (
+            let waveStart = 0;
+            !allCompletedByKick && !isDuelCancelled() && waveStart < pendingEnemyWave.length;
+            waveStart += WAVE_TARGET_BATCH
+          ) {
             const waveIdx = Math.floor(waveStart / WAVE_TARGET_BATCH);
-            const waveTargets = orderedTargets.slice(waveStart, waveStart + WAVE_TARGET_BATCH);
+            const waveTargets = pendingEnemyWave.slice(waveStart, waveStart + WAVE_TARGET_BATCH);
             const pendingWaveTargets = waveTargets.filter((t) => !this.isTargetKicked(t));
             if (pendingWaveTargets.length === 0) continue;
 
             const [inShift, fbShift] = computeShifts(loop + waveIdx - 1);
             let sentAnyInWave = false;
+            const waveTargetSentFlags = new Set<string>();
+            const stopWave = () =>
+              isDuelCancelled() || isLoopDoneByKick(activeTargetsSource, totalInRoom);
 
-            // Fire OP_KICK slowest-first per target in the 10-target wave, aligning arrival
-            for (let tIdx = 0; tIdx < pendingWaveTargets.length; tIdx++) {
-              if (isDuelCancelled()) break;
-              const target = pendingWaveTargets[tIdx];
-              if (this.isTargetKicked(target)) continue;
-              const alignThisTarget =
-                (loop === 1 && waveStart === 0 && tIdx === 0) ||
-                (delayTargetMs > 0 && delayTargetMs >= Math.min(80, leadSpreadMs));
-              const sentAnyForTarget = await fireAlignedTargetBurst(
-                target,
-                inShift,
-                fbShift,
-                alignThisTarget,
-                () => isDuelCancelled() || this.isTargetKicked(target),
-                () => {
-                  sentAnyInWave = true;
-                }
-              );
-              if (sentAnyForTarget) sentTargetSlots += 1;
+            const wavePenaltyMs = this.adaptiveWavePenaltyMs;
+            const effectiveWaveTargetDelayMs = delayTargetMs + wavePenaltyMs;
 
-              const hasPendingLaterInWave = pendingWaveTargets
-                .slice(tIdx + 1)
-                .some((t) => !this.isTargetKicked(t));
-              const hasPendingAfterWave = hasPendingTargetFrom(waveStart + WAVE_TARGET_BATCH);
-              const isLastActionOverall =
-                !isAutoLoop() && loop === loops && !hasPendingLaterInWave && !hasPendingAfterWave;
-              if (sentAnyForTarget && !isLastActionOverall && !isDuelCancelled()) {
-                await waitBetweenTargets(
-                  () =>
-                    isDuelCancelled() ||
-                    isLoopDoneByKick(activeTargetsSource, totalInRoom) ||
-                    (!isAutoLoop() &&
-                      loop === loops &&
-                      !pendingWaveTargets.slice(tIdx + 1).some((t) => !this.isTargetKicked(t)) &&
-                      !hasPendingTargetFrom(waveStart + WAVE_TARGET_BATCH))
-                );
+            if (delaySocketMs <= 0 && effectiveWaveTargetDelayMs <= 0) {
+              // True simultaneous 10-target blast: align each socket once by RTT/jitter lead,
+              // then fire all pending targets in the wave back-to-back without per-target queueing.
+              const orderedSockets: InternalAccount[] = [];
+              for (let sockIdx = 0; sockIdx < loopTotalAccounts; sockIdx++) {
+                const acc = getRotatedSlotAccount(inShift, fbShift, sockIdx);
+                if (acc.phase !== 'ready' || !acc.udpSocket) continue;
+                orderedSockets.push(acc);
               }
+              if (orderedSockets.length > 0) {
+                const topLead = orderedSockets.reduce(
+                  (m, a) => Math.max(m, leadByAccId.get(a.id) ?? 0),
+                  0
+                );
+                const lowLead = orderedSockets.reduce(
+                  (m, a) => Math.min(m, leadByAccId.get(a.id) ?? 0),
+                  topLead
+                );
+                const cappedSpread = Math.min(80, Math.max(0, topLead - lowLead));
+                const useAlignWaits = cappedSpread >= 2 && orderedSockets.length > 1;
+                const delayedSocketTasks: Array<Promise<void>> = [];
+
+                const fireWaveForSocket = (acc: InternalAccount): void => {
+                  for (let tIdx = 0; tIdx < pendingWaveTargets.length; tIdx++) {
+                    if (stopWave() || acc.phase !== 'ready' || !acc.udpSocket) break;
+                    const target = pendingWaveTargets[tIdx];
+                    if (this.isTargetKicked(target)) continue;
+                    try {
+                      if (dispatchBurstKick(acc, target)) {
+                        sentAnyInWave = true;
+                        sentAnyGlobalWave = true;
+                        waveTargetSentFlags.add(target);
+                      }
+                    } catch {
+                      this.voteKickRun.failed += 1;
+                    }
+                  }
+                };
+
+                for (const acc of orderedSockets) {
+                  if (stopWave()) break;
+                  const accLead = leadByAccId.get(acc.id) ?? 0;
+                  const offsetMs = useAlignWaits ? Math.min(80, Math.max(0, topLead - accLead)) : 0;
+                  if (offsetMs >= 2) {
+                    delayedSocketTasks.push(
+                      (async () => {
+                        await waitPreciseMs(offsetMs, stopWave);
+                        if (stopWave() || acc.phase !== 'ready' || !acc.udpSocket) return;
+                        fireWaveForSocket(acc);
+                      })()
+                    );
+                  } else {
+                    fireWaveForSocket(acc);
+                  }
+                }
+                if (delayedSocketTasks.length > 0) {
+                  await Promise.all(delayedSocketTasks);
+                }
+              }
+            } else {
+              // Concurrent multi-target launch: all targets in the 10-target wave run in parallel
+              // via Promise.all with optional/adaptive per-target start stagger.
+              const waveTasks = pendingWaveTargets.map(async (target, tIdx) => {
+                const stopForTarget = () =>
+                  isDuelCancelled() || this.isTargetKicked(target);
+                if (effectiveWaveTargetDelayMs > 0 && tIdx > 0) {
+                  await waitPreciseMs(tIdx * effectiveWaveTargetDelayMs, stopForTarget);
+                }
+                if (stopForTarget()) return;
+                const alignThisTarget =
+                  delaySocketMs <= 0 &&
+                  (effectiveWaveTargetDelayMs <= 0 ||
+                    effectiveWaveTargetDelayMs >= Math.min(80, leadSpreadMs) ||
+                    tIdx === 0);
+                const sentAnyForTarget = await fireAlignedTargetBurst(
+                  target,
+                  inShift,
+                  fbShift,
+                  alignThisTarget,
+                  stopForTarget,
+                  () => {
+                    sentAnyInWave = true;
+                    sentAnyGlobalWave = true;
+                    waveTargetSentFlags.add(target);
+                  }
+                );
+                if (sentAnyForTarget) {
+                  waveTargetSentFlags.add(target);
+                }
+              });
+              await Promise.all(waveTasks);
             }
 
+            sentTargetSlots += waveTargetSentFlags.size;
             this.scheduleFastEmit(120);
 
-            if (!sentAnyInWave && this.getActiveKickAccountsForRoom(roomId).length === 0) {
+            if (
+              !sentAnyInWave &&
+              !sentAnyGlobalWave &&
+              this.getActiveKickAccountsForRoom(roomId).length === 0
+            ) {
               abortedNoSockets = true;
               break;
             }
@@ -9018,113 +9052,33 @@ export class MigPyEngine {
               allCompletedByKick = true;
               break;
             }
+
+            const hasPendingAfterWave = pendingEnemyWave
+              .slice(waveStart + WAVE_TARGET_BATCH)
+              .some((t) => !this.isTargetKicked(t));
+            if (
+              sentAnyInWave &&
+              hasPendingAfterWave &&
+              effectiveWaveTargetDelayMs > 0 &&
+              !isDuelCancelled()
+            ) {
+              await waitPreciseMs(
+                effectiveWaveTargetDelayMs,
+                () => isDuelCancelled() || isLoopDoneByKick(activeTargetsSource, totalInRoom)
+              );
+            }
           }
           if (allCompletedByKick || abortedNoSockets) break;
-        } else if (this.voteKickConfig.kickMethod === 'rotary') {
-          // Rotary (Round-Robin): keep confirmed in-room sockets ahead of fallback, prioritize any
-          // active Suicide targets immediately, then rotate (socket, target) pairs evenly so no
-          // socket floods the same target back-to-back and every target gets fair turn coverage.
-          const rotarySockets = [...loopInRoom, ...loopFallback];
-          const rotaryCount = rotarySockets.length;
-          let sentAnyInLoop = false;
-
-          // Fire priority own-squad Suicide targets first in round-robin socket order
-          for (let sIdx = 0; sIdx < suicidePriorityTargets.length; sIdx++) {
-            if (isDuelCancelled()) break;
-            const target = suicidePriorityTargets[sIdx];
-            if (this.isTargetKicked(target)) continue;
-            let sentAnyForTarget = false;
-            const stopForTarget = () => isDuelCancelled() || this.isTargetKicked(target);
-            for (let pass = 0; pass < rotaryCount; pass++) {
-              if (stopForTarget()) break;
-              const acc = rotarySockets[(rotarySocketCursor + pass) % rotaryCount];
-              if (acc.phase !== 'ready' || !acc.udpSocket) continue;
-              let dispatchedSuicide = false;
-              try {
-                if (dispatchBurstKick(acc, target)) {
-                  dispatchedSuicide = true;
-                  sentAnyForTarget = true;
-                  sentAnyInLoop = true;
-                }
-              } catch {
-                this.voteKickRun.failed += 1;
-              }
-              if (dispatchedSuicide && delaySocketMs > 0 && pass < rotaryCount - 1 && !stopForTarget()) {
-                await waitPreciseMs(delaySocketMs, stopForTarget);
-              }
-            }
-            if (sentAnyForTarget) sentTargetSlots += 1;
-            if (isLoopDoneByKick(activeTargetsSource, totalInRoom)) {
-              allCompletedByKick = true;
-              break;
-            }
-          }
-
-          // Round-robin pass over enemy targets: pass = socket offset, tIdx = target index
-          // Example (3 sockets, 3 targets): (S1->T1, S2->T2, S3->T3), (S2->T1, S3->T2, S1->T3), ...
-          if (!allCompletedByKick && !isDuelCancelled() && enemyOrderedTargets.length > 0) {
-            const enemyCount = enemyOrderedTargets.length;
-            const baseCursor = rotarySocketCursor;
-            const totalSlots = rotaryCount * enemyCount;
-            const stepDelayMs = Math.max(delaySocketMs, delayTargetMs);
-            let slotIndex = 0;
-
-            for (let pass = 0; pass < rotaryCount; pass++) {
-              if (isDuelCancelled() || allCompletedByKick) break;
-              for (let tIdx = 0; tIdx < enemyCount; tIdx++) {
-                slotIndex += 1;
-                if (isDuelCancelled()) break;
-                const target = enemyOrderedTargets[tIdx];
-                if (this.isTargetKicked(target)) continue;
-                const accIdx = (baseCursor + pass + tIdx) % rotaryCount;
-                const acc = rotarySockets[accIdx];
-                if (acc.phase !== 'ready' || !acc.udpSocket) continue;
-
-                let dispatched = false;
-                try {
-                  if (dispatchBurstKick(acc, target)) {
-                    dispatched = true;
-                    sentAnyInLoop = true;
-                    sentTargetSlots += 1;
-                  }
-                } catch {
-                  this.voteKickRun.failed += 1;
-                }
-
-                if (isLoopDoneByKick(activeTargetsSource, totalInRoom)) {
-                  allCompletedByKick = true;
-                  break;
-                }
-
-                const hasPendingEnemies = enemyOrderedTargets.some((t) => !this.isTargetKicked(t));
-                const isLastActionOverall = !isAutoLoop() && loop === loops && slotIndex >= totalSlots;
-                if (dispatched && hasPendingEnemies && !isLastActionOverall && !isDuelCancelled()) {
-                  if (stepDelayMs > 0) {
-                    await waitPreciseMs(
-                      stepDelayMs,
-                      () =>
-                        isDuelCancelled() ||
-                        isLoopDoneByKick(activeTargetsSource, totalInRoom)
-                    );
-                  } else {
-                    await sleep(1);
-                  }
-                }
-              }
-            }
-          }
-
-          if (rotaryCount > 0) {
-            rotarySocketCursor = (rotarySocketCursor + 1) % rotaryCount;
-          }
-
-          this.scheduleEmit();
-
-          if (!sentAnyInLoop && this.getActiveKickAccountsForRoom(roomId).length === 0) {
-            abortedNoSockets = true;
-            break;
-          }
-          if (allCompletedByKick || abortedNoSockets) break;
+        }
+        // Adjust adaptive wave pacing from throttle/rate-limit signals observed in this loop
+        if (this.adaptiveThrottleHitsInLoop > 0) {
+          this.adaptiveWavePenaltyMs = Math.min(
+            120,
+            this.adaptiveWavePenaltyMs + Math.min(24, this.adaptiveThrottleHitsInLoop * 8)
+          );
+          this.adaptiveThrottleHitsInLoop = 0;
+        } else if (this.adaptiveWavePenaltyMs > 0) {
+          this.adaptiveWavePenaltyMs = Math.max(0, this.adaptiveWavePenaltyMs - 2);
         }
         const finalLoopSentCount = this.voteKickRun.sent - loopSentStart;
         const finalLoopFailedCount = this.voteKickRun.failed - loopFailedStart;
@@ -9177,7 +9131,12 @@ export class MigPyEngine {
             allCompletedByKick = true;
             break;
           }
-          await sleep(1);
+          await (this.adaptiveWavePenaltyMs > 0
+            ? waitPreciseMs(
+                this.adaptiveWavePenaltyMs,
+                () => isDuelCancelled() || isLoopDoneByKick(activeTargetsSource, totalInRoom)
+              )
+            : sleep(1));
         }
       }
 
@@ -9194,16 +9153,19 @@ export class MigPyEngine {
         if (finalSync.skewSamples > 0 && finalSync.skewMs !== 0) {
           syncTagParts.push(`Skew ${finalSync.skewMs > 0 ? '+' : ''}${finalSync.skewMs}ms`);
         }
-        const syncTag = syncTagParts.length > 0 ? ` [${syncTagParts.join(' · ')}]` : '';
+        const adaptiveTag =
+          this.adaptiveWavePenaltyMs > 0 ? ` [Adaptive +${this.adaptiveWavePenaltyMs}ms]` : '';
+        const syncTag =
+          syncTagParts.length > 0 ? ` [${syncTagParts.join(' · ')}]` : '';
         this.voteKickRun.lastResult = this.cancelVoteKick
-          ? `Dihentikan (${this.voteKickRun.sent} kick terkirim, loop ${this.voteKickRun.currentLoop}/${isAutoLoop() ? '∞' : loops}).`
+          ? `Dihentikan (${this.voteKickRun.sent} kick terkirim, loop ${this.voteKickRun.currentLoop}/${isAutoLoop() ? '∞' : loops})${adaptiveTag}.`
           : abortedNoSockets
             ? `Dihentikan: semua socket terputus (${this.voteKickRun.sent} kick terkirim).`
             : this.voteKickRunServerError
-              ? this.voteKickRunServerError
+              ? `${this.voteKickRunServerError}${adaptiveTag}`
               : allCompletedByKick
-                ? `Selesai lebih cepat: semua target sudah ditandai KICKED (${this.voteKickRun.sent} kick terkirim)${syncTag}.`
-                : `Selesai ${loops} putaran (${this.voteKickRun.sent} kick terkirim)${syncTag}.`;
+                ? `Selesai lebih cepat: semua target sudah ditandai KICKED (${this.voteKickRun.sent} kick terkirim)${syncTag}${adaptiveTag}.`
+                : `Selesai ${loops} putaran (${this.voteKickRun.sent} kick terkirim)${syncTag}${adaptiveTag}.`;
       }
       if (latestTargets.some((t) => !selfSet.has(t.toLowerCase()) && !this.isTargetKicked(t))) {
         this.scheduleDuelPostRunVerify(roomId, myVerifyEpoch);

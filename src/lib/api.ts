@@ -637,7 +637,7 @@ const EMPTY_SNAPSHOT: MigPyEngineSnapshot = {
     delayMs: 0,
     loopCount: 120,
     targetOrder: 'ascending',
-    kickMethod: 'paralel',
+    kickMethod: 'wave',
     targets: [],
     whitelist: [],
     suicideEnabled: false,
@@ -957,6 +957,17 @@ function stabilizeSnapshot(
       ? prev.guard
       : { ...next.guard, banRun: guardBanRun };
 
+  const kickSync =
+    prev.kickSync === next.kickSync ||
+    (prev.kickSync &&
+      next.kickSync &&
+      shallowEqualFlat(
+        prev.kickSync as unknown as Record<string, unknown>,
+        next.kickSync as unknown as Record<string, unknown>
+      ))
+      ? prev.kickSync
+      : next.kickSync;
+
   if (
     config === prev.config &&
     accounts === prev.accounts &&
@@ -964,6 +975,7 @@ function stabilizeSnapshot(
     voteKickConfig === prev.voteKickConfig &&
     voteKickRun === prev.voteKickRun &&
     voteTimer === prev.voteTimer &&
+    kickSync === prev.kickSync &&
     kickedTargets === prev.kickedTargets &&
     bank === prev.bank &&
     flatRun === prev.flatRun &&
@@ -982,6 +994,7 @@ function stabilizeSnapshot(
     voteKickConfig,
     voteKickRun,
     voteTimer,
+    kickSync,
     kickedTargets,
     bank,
     flatRun,
@@ -1008,7 +1021,7 @@ function isUrgentSnapshot(prev: MigPyEngineSnapshot, next: MigPyEngineSnapshot):
   );
 }
 
-const SNAPSHOT_THROTTLE_MS = 90;
+const SNAPSHOT_THROTTLE_MS = 140;
 
 export function useMigPyEngine(enabled = true) {
   const [snapshot, setSnapshot] = useState<MigPyEngineSnapshot>(EMPTY_SNAPSHOT);
@@ -1124,6 +1137,7 @@ export function useMigPyEngine(enabled = true) {
     lastInstanceIdRef.current = '';
     lastSeqRef.current = 0;
     lastAppliedSnapshotRef.current = EMPTY_SNAPSHOT;
+    let lastRawSnapshot: MigPyEngineSnapshot | null = null;
     setSnapshot(EMPTY_SNAPSHOT);
     setBridgeConnected(false);
     setConnectionError(null);
@@ -1207,6 +1221,10 @@ export function useMigPyEngine(enabled = true) {
             ts?: number;
             serverTimeMs?: number;
             pingSeq?: number;
+            engineInstanceId?: string;
+            snapshotSeq?: number;
+            prevSeq?: number;
+            patch?: Partial<MigPyEngineSnapshot>;
             data?: MigPyEngineSnapshot;
           };
           if (parsed.type === 'pong') {
@@ -1229,6 +1247,7 @@ export function useMigPyEngine(enabled = true) {
           if (parsed.type === 'auth_error') {
             sessionToken = null;
             activeSocketToken = null;
+            lastRawSnapshot = null;
             try {
               socket.close(4001, 'Auth error');
             } catch {
@@ -1237,9 +1256,39 @@ export function useMigPyEngine(enabled = true) {
             return;
           }
           if (parsed.type === 'snapshot' && parsed.data) {
+            lastRawSnapshot = parsed.data;
             setConnectionError((prev) => (prev ? null : prev));
             setBridgeConnected((prev) => (prev ? prev : true));
             applySnapshot(parsed.data);
+            return;
+          }
+          if (parsed.type === 'snapshot_delta' && parsed.patch && typeof parsed.snapshotSeq === 'number') {
+            if (
+              lastRawSnapshot &&
+              parsed.engineInstanceId === lastRawSnapshot.engineInstanceId &&
+              parsed.prevSeq === lastRawSnapshot.snapshotSeq
+            ) {
+              const merged: MigPyEngineSnapshot = {
+                ...lastRawSnapshot,
+                ...parsed.patch,
+                engineInstanceId: parsed.engineInstanceId,
+                snapshotSeq: parsed.snapshotSeq,
+                serverTimeMs:
+                  typeof parsed.serverTimeMs === 'number'
+                    ? parsed.serverTimeMs
+                    : lastRawSnapshot.serverTimeMs,
+              };
+              lastRawSnapshot = merged;
+              setConnectionError((prev) => (prev ? null : prev));
+              setBridgeConnected((prev) => (prev ? prev : true));
+              applySnapshot(merged);
+            } else if (socket.readyState === WebSocket.OPEN) {
+              try {
+                socket.send(JSON.stringify({ type: 'request_snapshot' }));
+              } catch {
+                // ignore
+              }
+            }
           }
         } catch {
           // ignore
@@ -1253,6 +1302,7 @@ export function useMigPyEngine(enabled = true) {
         }
         ws = null;
         activeSocketToken = null;
+        lastRawSnapshot = null;
         if (pingTimer) {
           clearInterval(pingTimer);
           pingTimer = null;
@@ -1284,6 +1334,7 @@ export function useMigPyEngine(enabled = true) {
       }
       lastInstanceIdRef.current = '';
       lastSeqRef.current = 0;
+      lastRawSnapshot = null;
       const prevWs = ws;
       ws = null;
       activeSocketToken = null;

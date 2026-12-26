@@ -173,7 +173,7 @@ class LocalMigEngine {
     @Volatile private var vkDelayMs: Long = 0L
     @Volatile private var vkLoopCount: Int = 120
     @Volatile private var vkTargetOrder: String = "ascending"
-    @Volatile private var vkKickMethod: String = "paralel"
+    @Volatile private var vkKickMethod: String = "wave"
     @Volatile private var vkTargets: List<String> = emptyList()
     @Volatile private var vkWhitelist: List<String> = emptyList()
     @Volatile private var vkSuicideEnabled: Boolean = false
@@ -188,6 +188,10 @@ class LocalMigEngine {
     @Volatile private var vkTotalLoops: Int = 0
     @Volatile private var vkStartedAt: String? = null
     @Volatile private var vkLastResult: String? = null
+    @Volatile private var adaptiveWavePenaltyMs: Int = 0
+    private val adaptiveThrottleHitsInLoop = java.util.concurrent.atomic.AtomicInteger(0)
+    private val ABSENT_OR_ALREADY_ERROR_RE = Regex("(NOT_IN_ROOM|NOT_IN_CHANNEL|ALREADY_VOTED|ALREADY_KICKED|IMMUNE)", RegexOption.IGNORE_CASE)
+    private val THROTTLE_ERROR_RE = Regex("(rate[\\s_-]*limit|too[\\s_-]*fast|slow[\\s_-]*down|flood|throttl|busy|try[\\s_-]*again|cooldown|limit[\\s_-]*exceed|vote_in_progress)", RegexOption.IGNORE_CASE)
     private val cancelVoteKick = AtomicBoolean(false)
 
     // Vote timer state
@@ -287,7 +291,7 @@ class LocalMigEngine {
         }
     }
 
-    private fun scheduleEmit(delayMs: Long = 80L) {
+    private fun scheduleEmit(delayMs: Long = 140L) {
         if (destroyed.get()) return
         if (!emitPending.compareAndSet(false, true)) return
         try {
@@ -300,10 +304,16 @@ class LocalMigEngine {
         }
     }
 
+    private val isoDateFormat: ThreadLocal<SimpleDateFormat> = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat {
+            return SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+        }
+    }
+
     private fun nowIso(): String {
-        val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
-        sdf.timeZone = TimeZone.getTimeZone("UTC")
-        return sdf.format(Date())
+        return isoDateFormat.get()!!.format(Date())
     }
 
     private fun addLog(
@@ -1281,6 +1291,9 @@ class LocalMigEngine {
                     }
                     acc.lastError = msg
                     acc.lastErrorAtMs = System.currentTimeMillis()
+                    if (vkRunning && !ABSENT_OR_ALREADY_ERROR_RE.containsMatchIn(msg) && THROTTLE_ERROR_RE.containsMatchIn(msg)) {
+                        adaptiveThrottleHitsInLoop.incrementAndGet()
+                    }
                     scheduleEmit(80)
                 }
             }
@@ -2794,8 +2807,7 @@ class LocalMigEngine {
                 if (o == "ascending" || o == "descending" || o == "random") vkTargetOrder = o
             }
             if (patch.has("kickMethod")) {
-                val m = patch.optString("kickMethod", vkKickMethod)
-                if (m == "paralel" || m == "wave" || m == "rotary") vkKickMethod = m
+                vkKickMethod = "wave"
             }
             if (patch.has("targets")) {
                 val rawList = jsonStringArrayToList(patch.optJSONArray("targets"))
@@ -3056,6 +3068,8 @@ class LocalMigEngine {
         var localSent = 0
         var allCompletedByKick = false
         var abortedNoSockets = false
+        adaptiveWavePenaltyMs = 0
+        adaptiveThrottleHitsInLoop.set(0)
         val suicidedInRun = HashSet<String>()
         val roomKey = roomId.lowercase(Locale.US)
 
@@ -3063,7 +3077,6 @@ class LocalMigEngine {
 
         try {
             var loop = 1
-            var rotarySocketCursor = 0
             while (!isCancelled()) {
                 val isAuto = vkAutoKickLoop
                 val maxLoops = max(1, vkLoopCount)
@@ -3100,7 +3113,7 @@ class LocalMigEngine {
                 val sockDelay = vkDelaySocketMs
                 val targetDelay = vkDelayTargetMs
 
-                // Slowest sockets (highest RTT) leave first in paralel/wave so packets converge on server
+                // Slowest sockets (highest RTT) leave first in wave so packets converge on server
                 val leadByAccId = HashMap<String, Int>()
                 var maxLead = 0
                 var minLead = Int.MAX_VALUE
@@ -3118,7 +3131,7 @@ class LocalMigEngine {
                 }
                 if (minLead == Int.MAX_VALUE) minLead = 0
                 val hasLatencySpread = (maxLead - minLead) >= 2
-                if (hasLatencySpread && method != "rotary") {
+                if (hasLatencySpread) {
                     loopInRoom.sortByDescending { leadByAccId[it.id] ?: 0 }
                     loopFallback.sortByDescending { leadByAccId[it.id] ?: 0 }
                 }
@@ -3200,65 +3213,25 @@ class LocalMigEngine {
 
                 vkCurrentLoop = loop
                 vkTotalLoops = if (isAuto) 0 else maxLoops
+                val liveAdaptiveTag = if (adaptiveWavePenaltyMs > 0) " [Adaptive +${adaptiveWavePenaltyMs}ms]" else ""
                 vkLastResult = if (isAuto) {
-                    "Auto Loop putaran #$loop ($method)..."
+                    "Auto Loop putaran #$loop ($method)$liveAdaptiveTag..."
                 } else {
-                    "Putaran $loop/$maxLoops ($method)..."
+                    "Putaran $loop/$maxLoops ($method)$liveAdaptiveTag..."
                 }
                 scheduleEmit(if (loop == 1) 25L else 80L)
 
-                when (method) {
-                    "wave" -> {
-                        val chunks = orderedTargets.chunked(10)
-                        for ((waveIdx, chunk) in chunks.withIndex()) {
-                            if (isCancelled()) break
-                            val pendingWave = chunk.filter { !isTargetKicked(it) }
-                            if (pendingWave.isEmpty()) continue
-                            var sentAnyInWave = false
-                            for ((tIdx, target) in pendingWave.withIndex()) {
-                                if (isCancelled()) break
-                                if (isTargetKicked(target)) continue
-                                val sentAny = fireTargetBurst(target, loop + waveIdx - 1)
-                                if (sentAny) sentAnyInWave = true
-                                if (areAllTargetsDone()) {
-                                    allCompletedByKick = true
-                                    break
-                                }
-                                val hasLaterInWave = pendingWave.drop(tIdx + 1).any { !isTargetKicked(it) }
-                                val hasLaterWave = chunks.drop(waveIdx + 1).any { ch -> ch.any { !isTargetKicked(it) } }
-                                val isLastAction = !isAuto && loop == maxLoops && !hasLaterInWave && !hasLaterWave
-                                if (sentAny && targetDelay > 0.0 && !isLastAction && !isCancelled()) {
-                                    sleepPreciseMs(targetDelay)
-                                }
-                            }
-                            scheduleEmit(80L)
-                            if (!sentAnyInWave && getSortedReadyAccounts().isEmpty()) {
-                                abortedNoSockets = true
-                                break
-                            }
-                            if (allCompletedByKick || abortedNoSockets) break
-                        }
-                    }
-                    "rotary" -> {
-                        val rotarySockets = ArrayList<InternalAccount>(totalSockets).apply {
-                            addAll(loopInRoom)
-                            addAll(loopFallback)
-                        }
-                        val rotaryCount = rotarySockets.size
-                        var sentAnyInLoop = false
+                // Wave only: fire up to 10 targets concurrently
+                        val pendingSuicideWave = suicidePriorityTargets.filter { !isTargetKicked(it) }
+                        val pendingEnemyWave = enemyOrderedTargets.filter { !isTargetKicked(it) }
+                        var sentAnyGlobalWave = false
 
-                        // Priority own-squad Suicide targets first in round-robin order
-                        for (target in suicidePriorityTargets) {
+                        // Keep own-squad Suicide protection ahead of concurrent enemy waves
+                        for ((sIdx, target) in pendingSuicideWave.withIndex()) {
                             if (isCancelled()) break
                             if (isTargetKicked(target)) continue
-                            for (pass in 0 until rotaryCount) {
-                                if (isCancelled() || isTargetKicked(target)) break
-                                val acc = rotarySockets[(rotarySocketCursor + pass) % rotaryCount]
-                                val dispatched = dispatchBurstKick(acc, target)
-                                if (dispatched) sentAnyInLoop = true
-                                if (dispatched && sockDelay > 0.0 && pass < rotaryCount - 1 && !isCancelled()) {
-                                    sleepPreciseMs(sockDelay)
-                                }
+                            if (fireTargetBurst(target, loop + sIdx - 1)) {
+                                sentAnyGlobalWave = true
                             }
                             if (areAllTargetsDone()) {
                                 allCompletedByKick = true
@@ -3266,77 +3239,91 @@ class LocalMigEngine {
                             }
                         }
 
-                        // Full round-robin over all (socket, enemyTarget) pairs
-                        if (!allCompletedByKick && !isCancelled() && enemyOrderedTargets.isNotEmpty()) {
-                            val enemyCount = enemyOrderedTargets.size
-                            val baseCursor = rotarySocketCursor
-                            val totalSlots = rotaryCount * enemyCount
-                            val stepDelayMs = max(sockDelay, targetDelay)
-                            var slotIndex = 0
-                            for (pass in 0 until rotaryCount) {
-                                if (isCancelled() || allCompletedByKick) break
-                                for (tIdx in 0 until enemyCount) {
-                                    slotIndex++
-                                    if (isCancelled()) break
-                                    val target = enemyOrderedTargets[tIdx]
-                                    if (isTargetKicked(target)) continue
-                                    val acc = rotarySockets[(baseCursor + pass + tIdx) % rotaryCount]
-                                    val dispatched = dispatchBurstKick(acc, target)
-                                    if (dispatched) sentAnyInLoop = true
+                        val chunks = pendingEnemyWave.chunked(10)
+                        class WaveSendTask(
+                            val fireAtNs: Long,
+                            val targetIdx: Int,
+                            val socketIdx: Int,
+                            val acc: InternalAccount,
+                            val target: String
+                        )
+
+                        for ((waveIdx, chunk) in chunks.withIndex()) {
+                            if (isCancelled() || allCompletedByKick) break
+                            val pendingWave = chunk.filter { !isTargetKicked(it) }
+                            if (pendingWave.isEmpty()) continue
+                            val orderedSocks = rotatedSockets(loop + waveIdx - 1)
+                            var sentAnyInWave = false
+
+                            if (orderedSocks.isNotEmpty()) {
+                                val waveStartNs = System.nanoTime()
+                                val useAlign = sockDelay <= 0.0 && hasLatencySpread && orderedSocks.size > 1
+                                val effectiveTargetDelay = targetDelay + adaptiveWavePenaltyMs.toDouble()
+                                val targetDelayNs = if (effectiveTargetDelay > 0.0) (effectiveTargetDelay * 1_000_000.0).toLong() else 0L
+                                val sockDelayNs = if (sockDelay > 0.0) (sockDelay * 1_000_000.0).toLong() else 0L
+                                val tasks = ArrayList<WaveSendTask>(pendingWave.size * orderedSocks.size)
+
+                                for ((tIdx, target) in pendingWave.withIndex()) {
+                                    val tStartNs = waveStartNs + tIdx * targetDelayNs
+                                    for ((sIdx, acc) in orderedSocks.withIndex()) {
+                                        val offsetNs = if (sockDelay > 0.0) {
+                                            sIdx * sockDelayNs
+                                        } else if (useAlign) {
+                                            min(80, max(0, maxLead - (leadByAccId[acc.id] ?: 0))).toLong() * 1_000_000L
+                                        } else {
+                                            0L
+                                        }
+                                        tasks.add(WaveSendTask(tStartNs + offsetNs, tIdx, sIdx, acc, target))
+                                    }
+                                }
+                                tasks.sortWith(compareBy<WaveSendTask> { it.fireAtNs }.thenBy { it.targetIdx }.thenBy { it.socketIdx })
+
+                                for (task in tasks) {
+                                    if (isCancelled() || allCompletedByKick) break
+                                    if (isTargetKicked(task.target)) continue
+                                    val remainNs = task.fireAtNs - System.nanoTime()
+                                    if (remainNs >= 1_000_000L) {
+                                        sleepPreciseMs(remainNs / 1_000_000.0)
+                                        if (isCancelled() || isTargetKicked(task.target)) continue
+                                    }
+                                    if (dispatchBurstKick(task.acc, task.target)) {
+                                        sentAnyInWave = true
+                                        sentAnyGlobalWave = true
+                                    }
                                     if (areAllTargetsDone()) {
                                         allCompletedByKick = true
                                         break
                                     }
-                                    val hasPendingEnemies = enemyOrderedTargets.any { !isTargetKicked(it) }
-                                    val isLastAction = !isAuto && loop == maxLoops && slotIndex >= totalSlots
-                                    if (dispatched && hasPendingEnemies && !isLastAction && !isCancelled()) {
-                                        if (stepDelayMs > 0.0) {
-                                            sleepPreciseMs(stepDelayMs)
-                                        } else {
-                                            sleepQuiet(1L)
-                                        }
-                                    }
                                 }
                             }
-                        }
 
-                        if (rotaryCount > 0) {
-                            rotarySocketCursor = (rotarySocketCursor + 1) % rotaryCount
-                        }
-                        scheduleEmit(80L)
-                        if (!sentAnyInLoop && getSortedReadyAccounts().isEmpty()) {
-                            abortedNoSockets = true
-                            break
-                        }
-                    }
-                    else -> {
-                        // paralel: burst all sockets onto one target at a time with optional delaySocketMs / delayTargetMs
-                        for ((tIdx, target) in orderedTargets.withIndex()) {
-                            if (isCancelled()) break
-                            if (isTargetKicked(target)) continue
-                            val sentAny = fireTargetBurst(target, loop + tIdx - 1)
                             scheduleEmit(80L)
-                            if (!sentAny && getSortedReadyAccounts().isEmpty()) {
+                            if (!sentAnyInWave && !sentAnyGlobalWave && getSortedReadyAccounts().isEmpty()) {
                                 abortedNoSockets = true
                                 break
                             }
-                            if (areAllTargetsDone()) {
-                                allCompletedByKick = true
-                                break
-                            }
-                            val hasRemaining = orderedTargets.drop(tIdx + 1).any { !isTargetKicked(it) }
-                            val isLastAction = !isAuto && loop == maxLoops && !hasRemaining
-                            if (sentAny && targetDelay > 0.0 && !isLastAction && !isCancelled()) {
-                                sleepPreciseMs(targetDelay)
+                            if (allCompletedByKick || abortedNoSockets) break
+
+                            val hasLaterWave = chunks.drop(waveIdx + 1).any { ch -> ch.any { !isTargetKicked(it) } }
+                            val interWaveDelay = targetDelay + adaptiveWavePenaltyMs.toDouble()
+                            if (sentAnyInWave && hasLaterWave && interWaveDelay > 0.0 && !isCancelled()) {
+                                sleepPreciseMs(interWaveDelay)
                             }
                         }
-                    }
+
+                val throttleHits = adaptiveThrottleHitsInLoop.getAndSet(0)
+                if (throttleHits > 0) {
+                    adaptiveWavePenaltyMs = min(120, adaptiveWavePenaltyMs + min(24, throttleHits * 8))
+                } else if (adaptiveWavePenaltyMs > 0) {
+                    adaptiveWavePenaltyMs = max(0, adaptiveWavePenaltyMs - 2)
                 }
 
                 if (allCompletedByKick || abortedNoSockets) break
                 if (!isCancelled()) {
                     if (vkDelayMs > 0L) {
-                        sleepQuiet(vkDelayMs)
+                        sleepQuiet(vkDelayMs + adaptiveWavePenaltyMs.toLong())
+                    } else if (adaptiveWavePenaltyMs > 0) {
+                        sleepQuiet(adaptiveWavePenaltyMs.toLong())
                     } else if (isAuto || loop < maxLoops) {
                         sleepQuiet(1L)
                     }
@@ -3345,11 +3332,12 @@ class LocalMigEngine {
             }
 
             if (voteKickRunId.get() == myRunId) {
+                val adaptiveTag = if (adaptiveWavePenaltyMs > 0) " [Adaptive +${adaptiveWavePenaltyMs}ms]" else ""
                 vkLastResult = when {
-                    cancelVoteKick.get() -> "Dihentikan ($vkSent kick terkirim, loop $vkCurrentLoop/${if (vkAutoKickLoop) "∞" else max(1, vkLoopCount)})."
+                    cancelVoteKick.get() -> "Dihentikan ($vkSent kick terkirim, loop $vkCurrentLoop/${if (vkAutoKickLoop) "∞" else max(1, vkLoopCount)})$adaptiveTag."
                     abortedNoSockets -> "Dihentikan: semua socket terputus ($vkSent kick terkirim)."
-                    allCompletedByKick -> "Selesai lebih cepat: semua target selesai / sudah ditandai KICKED ($vkSent kick terkirim)."
-                    else -> "Selesai ${max(1, vkLoopCount)} putaran ($vkSent kick terkirim)."
+                    allCompletedByKick -> "Selesai lebih cepat: semua target selesai / sudah ditandai KICKED ($vkSent kick terkirim)$adaptiveTag."
+                    else -> "Selesai ${max(1, vkLoopCount)} putaran ($vkSent kick terkirim)$adaptiveTag."
                 }
             }
         } finally {

@@ -480,7 +480,7 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
               className="shrink-0 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#D6F943]"
             >
               <img
-                src="/assets/migsockpy-logo.png"
+                src="/assets/migsockpy-logo.webp"
                 alt="MIGSOCKPY"
                 referrerPolicy="no-referrer"
                 className="h-9 w-9 rounded-lg border border-sky-500/30 bg-[#010A1B] object-cover"

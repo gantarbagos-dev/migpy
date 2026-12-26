@@ -443,11 +443,15 @@ export function mountAccessControlRoutes(app: express.Express): void {
     res: express.Response,
     req: express.Request,
     username: string,
-    deviceId: string
-  ): void => {
+    deviceId: string,
+    prevBodyToken?: string | null
+  ): string => {
     const prevRaw = extractRememberCookie(req);
     if (prevRaw) {
       delete store.persistentSessions[hashSessionToken(prevRaw)];
+    }
+    if (prevBodyToken && TOKEN_RE.test(prevBodyToken)) {
+      delete store.persistentSessions[hashSessionToken(prevBodyToken)];
     }
     const keys = Object.keys(store.persistentSessions);
     if (keys.length >= MAX_PERSISTENT_SESSIONS) {
@@ -469,6 +473,7 @@ export function mountAccessControlRoutes(app: express.Express): void {
     };
     persistStore();
     setRememberCookie(res, req, rawCookieToken);
+    return rawCookieToken;
   };
 
   const revokeTokensForUser = (username: string): void => {
@@ -868,11 +873,16 @@ export function mountAccessControlRoutes(app: express.Express): void {
       createdAt: nowMs,
       lastSeenAt: nowMs,
     });
-    issuePersistentSession(res, req, username, deviceId);
+    const prevRememberToken =
+      typeof body.rememberToken === 'string' && TOKEN_RE.test(body.rememberToken.trim())
+        ? body.rememberToken.trim()
+        : null;
+    const rememberToken = issuePersistentSession(res, req, username, deviceId, prevRememberToken);
 
     res.json({
       ok: true,
       accessToken: token,
+      rememberToken,
       username,
       deviceId,
       deviceLockEnabled: store.deviceLockMode !== 'off',
@@ -915,6 +925,7 @@ export function mountAccessControlRoutes(app: express.Express): void {
       if (device) {
         device.lastSeenAt = new Date().toISOString();
       }
+      let activeRememberToken: string | undefined;
       if (isTrustedCookieRequest(req)) {
         const cookieToken = extractRememberCookie(req);
         if (cookieToken) {
@@ -927,6 +938,27 @@ export function mountAccessControlRoutes(app: express.Express): void {
           ) {
             const prevSeen = persisted.lastSeenAt;
             persisted.lastSeenAt = now;
+            activeRememberToken = cookieToken;
+            if (now - prevSeen > REMEMBER_TOUCH_PERSIST_MS) {
+              persistStore();
+              setRememberCookie(res, req, cookieToken);
+            }
+          }
+        }
+      }
+      if (!activeRememberToken && typeof body.rememberToken === 'string') {
+        const candidate = body.rememberToken.trim();
+        if (TOKEN_RE.test(candidate)) {
+          const candHash = hashSessionToken(candidate);
+          const persisted = store.persistentSessions[candHash];
+          if (
+            persisted &&
+            persisted.username === bearerEntry.username &&
+            persisted.deviceId === bearerEntry.deviceId
+          ) {
+            const prevSeen = persisted.lastSeenAt;
+            persisted.lastSeenAt = now;
+            activeRememberToken = candidate;
             if (now - prevSeen > REMEMBER_TOUCH_PERSIST_MS) {
               persistStore();
             }
@@ -938,6 +970,7 @@ export function mountAccessControlRoutes(app: express.Express): void {
         ok: true,
         username: bearerEntry.username,
         deviceId: bearerEntry.deviceId,
+        rememberToken: activeRememberToken,
         deviceLockEnabled: store.deviceLockMode !== 'off',
         deviceLockMode: store.deviceLockMode,
       });
@@ -945,9 +978,32 @@ export function mountAccessControlRoutes(app: express.Express): void {
     }
     if (bearerToken) accessTokens.delete(bearerToken);
 
-    // Fallback: restore session from persisted HttpOnly cookie.
+    // Fallback: restore session from explicit body rememberToken (for APK cross-origin DUEL<->FLOOD)
+    // or from persisted HttpOnly cookie (same-origin browser).
+    const bodyRememberToken =
+      typeof body.rememberToken === 'string' && TOKEN_RE.test(body.rememberToken.trim())
+        ? body.rememberToken.trim()
+        : null;
     const rawCookieToken = extractRememberCookie(req);
-    if (!rawCookieToken) {
+
+    let usingBodyToken = false;
+    let rawRestoreToken: string | null = null;
+    if (bodyRememberToken) {
+      rawRestoreToken = bodyRememberToken;
+      usingBodyToken = true;
+    } else if (rawCookieToken) {
+      if (!isTrustedCookieRequest(req)) {
+        res.status(403).json({
+          ok: false,
+          code: 'UNTRUSTED_ORIGIN',
+          error: 'Permintaan sesi tidak diizinkan dari asal ini.',
+        });
+        return;
+      }
+      rawRestoreToken = rawCookieToken;
+    }
+
+    if (!rawRestoreToken) {
       res.status(401).json({
         ok: false,
         code: 'TOKEN_EXPIRED',
@@ -955,23 +1011,15 @@ export function mountAccessControlRoutes(app: express.Express): void {
       });
       return;
     }
-    if (!isTrustedCookieRequest(req)) {
-      res.status(403).json({
-        ok: false,
-        code: 'UNTRUSTED_ORIGIN',
-        error: 'Permintaan sesi tidak diizinkan dari asal ini.',
-      });
-      return;
-    }
 
-    const cookieHash = hashSessionToken(rawCookieToken);
-    const persisted = store.persistentSessions[cookieHash];
+    const restoreHash = hashSessionToken(rawRestoreToken);
+    const persisted = store.persistentSessions[restoreHash];
     if (!persisted || now - persisted.lastSeenAt > REMEMBER_SESSION_TTL_MS) {
       if (persisted) {
-        delete store.persistentSessions[cookieHash];
+        delete store.persistentSessions[restoreHash];
         persistStore();
       }
-      clearRememberCookie(res, req);
+      if (!usingBodyToken) clearRememberCookie(res, req);
       res.status(401).json({
         ok: false,
         code: 'TOKEN_EXPIRED',
@@ -984,9 +1032,9 @@ export function mountAccessControlRoutes(app: express.Express): void {
       !requestedDeviceId ||
       (persisted.deviceId !== 'owner-initial-device' && requestedDeviceId !== persisted.deviceId)
     ) {
-      delete store.persistentSessions[cookieHash];
+      delete store.persistentSessions[restoreHash];
       persistStore();
-      clearRememberCookie(res, req);
+      if (!usingBodyToken) clearRememberCookie(res, req);
       res.status(403).json({
         ok: false,
         code: 'DEVICE_MISMATCH',
@@ -997,9 +1045,9 @@ export function mountAccessControlRoutes(app: express.Express): void {
 
     const decision = evaluateUserDeviceAccess(persisted.username, persisted.deviceId);
     if (!decision.allowed) {
-      delete store.persistentSessions[cookieHash];
+      delete store.persistentSessions[restoreHash];
       persistStore();
-      clearRememberCookie(res, req);
+      if (!usingBodyToken) clearRememberCookie(res, req);
       res.status(decision.status).json({
         ok: false,
         code: decision.code,
@@ -1017,6 +1065,9 @@ export function mountAccessControlRoutes(app: express.Express): void {
     }
     if (now - prevSeen > REMEMBER_TOUCH_PERSIST_MS) {
       persistStore();
+      if (!usingBodyToken || isTrustedCookieRequest(req)) {
+        setRememberCookie(res, req, rawRestoreToken);
+      }
     }
 
     const freshAccessToken = crypto.randomBytes(32).toString('hex');
@@ -1030,6 +1081,7 @@ export function mountAccessControlRoutes(app: express.Express): void {
     res.json({
       ok: true,
       accessToken: freshAccessToken,
+      rememberToken: rawRestoreToken,
       username: persisted.username,
       deviceId: persisted.deviceId,
       deviceLockEnabled: store.deviceLockMode !== 'off',
@@ -1040,17 +1092,31 @@ export function mountAccessControlRoutes(app: express.Express): void {
   app.post('/api/access/logout', (req, res) => {
     const token = extractBearer(req);
     if (token) accessTokens.delete(token);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const bodyRememberToken =
+      typeof body.rememberToken === 'string' && TOKEN_RE.test(body.rememberToken.trim())
+        ? body.rememberToken.trim()
+        : null;
+    let mutated = false;
+    if (bodyRememberToken) {
+      const bodyHash = hashSessionToken(bodyRememberToken);
+      if (store.persistentSessions[bodyHash]) {
+        delete store.persistentSessions[bodyHash];
+        mutated = true;
+      }
+    }
     if (isTrustedCookieRequest(req)) {
       const rawCookieToken = extractRememberCookie(req);
       if (rawCookieToken) {
         const cookieHash = hashSessionToken(rawCookieToken);
         if (store.persistentSessions[cookieHash]) {
           delete store.persistentSessions[cookieHash];
-          persistStore();
+          mutated = true;
         }
       }
       clearRememberCookie(res, req);
     }
+    if (mutated) persistStore();
     res.json({ ok: true });
   });
 
@@ -1124,12 +1190,13 @@ export function mountAccessControlRoutes(app: express.Express): void {
       createdAt: now,
       lastSeenAt: now,
     });
-    issuePersistentSession(res, req, OWNER_USERNAME, effectiveDeviceId);
+    const rememberToken = issuePersistentSession(res, req, OWNER_USERNAME, effectiveDeviceId);
     const adminToken = crypto.randomBytes(32).toString('hex');
     adminTokens.set(adminToken, { username: OWNER_USERNAME, createdAt: now, lastSeenAt: now });
     res.status(201).json({
       ok: true,
       accessToken,
+      rememberToken,
       adminToken,
       username: OWNER_USERNAME,
       deviceId: effectiveDeviceId,

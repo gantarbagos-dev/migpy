@@ -154,6 +154,74 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun saveAccessSession(
+            rememberToken: String,
+            accessToken: String,
+            username: String,
+            deviceId: String
+        ): Boolean {
+            return try {
+                val prefs = getSharedPreferences("migsocknew_prefs", MODE_PRIVATE)
+                prefs.edit()
+                    .putString("access_remember_token", rememberToken.trim())
+                    .putString("access_token", accessToken.trim())
+                    .putString("access_username", username.trim())
+                    .putString("access_device_id", deviceId.trim().lowercase())
+                    .apply()
+                try {
+                    CookieManager.getInstance().flush()
+                } catch (_: Throwable) {
+                }
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun getSavedAccessSession(): String {
+            return try {
+                val prefs = getSharedPreferences("migsocknew_prefs", MODE_PRIVATE)
+                val rememberToken = prefs.getString("access_remember_token", "").orEmpty().trim()
+                val accessToken = prefs.getString("access_token", "").orEmpty().trim()
+                val username = prefs.getString("access_username", "").orEmpty().trim()
+                val deviceId = prefs.getString("access_device_id", "").orEmpty().trim().lowercase()
+                if (rememberToken.isBlank() && accessToken.isBlank()) {
+                    ""
+                } else {
+                    JSONObject()
+                        .put("rememberToken", rememberToken)
+                        .put("accessToken", accessToken)
+                        .put("username", username)
+                        .put("deviceId", deviceId)
+                        .toString()
+                }
+            } catch (_: Throwable) {
+                ""
+            }
+        }
+
+        @JavascriptInterface
+        fun clearAccessSession(): Boolean {
+            return try {
+                val prefs = getSharedPreferences("migsocknew_prefs", MODE_PRIVATE)
+                prefs.edit()
+                    .remove("access_remember_token")
+                    .remove("access_token")
+                    .remove("access_username")
+                    .remove("access_device_id")
+                    .apply()
+                try {
+                    CookieManager.getInstance().flush()
+                } catch (_: Throwable) {
+                }
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        @JavascriptInterface
         fun openExternalAdminAuth(): Boolean {
             val authUrl = if (isUsingEmbeddedLocal) {
                 "http://localhost:$activeLocalPort/?apk_admin_auth=1"
@@ -683,6 +751,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        try {
+            CookieManager.getInstance().flush()
+        } catch (_: Throwable) {
+        }
         // Keep WebView JS timers & WebSocket connections alive when app moves to background without split screen
         if (!isFinishing && !isDestroyed) {
             webView.onResume()
@@ -692,6 +764,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        try {
+            CookieManager.getInstance().flush()
+        } catch (_: Throwable) {
+        }
         if (!isFinishing && !isDestroyed) {
             startKeepAliveService()
             webView.onResume()

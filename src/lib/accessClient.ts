@@ -62,19 +62,135 @@ interface AndroidDeviceBridge {
   getDeviceLabel?: () => string;
   isLocalApk?: () => boolean;
   isNativeLocalApk?: () => boolean;
+  saveAccessSession?: (rememberToken: string, accessToken: string, username: string, deviceId: string) => boolean;
+  getSavedAccessSession?: () => string;
+  clearAccessSession?: () => boolean;
 }
 
 const DEVICE_ID_STORAGE_KEY = 'migpy_web_device_id_v1';
 const LICENSE_URL_STORAGE_KEY = 'migpy_license_server_url_v1';
 const VPS_URL_STORAGE_KEY = 'migpy_vps_url_v1';
+const REMEMBER_SESSION_STORAGE_KEY = 'migpy_access_remember_v1';
+const HEX64_RE = /^[a-f0-9]{64}$/;
 
-// Strictly in-memory bearer tokens (never written to localStorage or sessionStorage)
+interface SavedAccessSessionData {
+  rememberToken: string;
+  accessToken: string;
+  username: string;
+  deviceId: string;
+}
+
 let inMemoryAccessToken: string | null = null;
+let inMemoryRememberToken: string | null = null;
 let inMemoryAdminToken: string | null = null;
 
 function getAndroidBridge(): AndroidDeviceBridge | undefined {
   if (typeof window === 'undefined') return undefined;
   return (window as unknown as { MigSockAndroidBridge?: AndroidDeviceBridge }).MigSockAndroidBridge;
+}
+
+function readSavedAccessSession(): SavedAccessSessionData | null {
+  const bridge = getAndroidBridge();
+  try {
+    const nativeRaw = bridge?.getSavedAccessSession?.()?.trim() ?? '';
+    if (nativeRaw) {
+      const parsed = JSON.parse(nativeRaw) as Partial<SavedAccessSessionData>;
+      const rememberToken =
+        typeof parsed.rememberToken === 'string' && HEX64_RE.test(parsed.rememberToken.trim())
+          ? parsed.rememberToken.trim()
+          : '';
+      const accessToken =
+        typeof parsed.accessToken === 'string' && HEX64_RE.test(parsed.accessToken.trim())
+          ? parsed.accessToken.trim()
+          : '';
+      const username = typeof parsed.username === 'string' ? parsed.username.trim().toLowerCase() : '';
+      const deviceId = typeof parsed.deviceId === 'string' ? parsed.deviceId.trim().toLowerCase() : '';
+      if (rememberToken || accessToken) {
+        return { rememberToken, accessToken, username, deviceId };
+      }
+    }
+  } catch {
+    // fallback to localStorage
+  }
+
+  try {
+    const raw = localStorage.getItem(REMEMBER_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedAccessSessionData>;
+    const rememberToken =
+      typeof parsed.rememberToken === 'string' && HEX64_RE.test(parsed.rememberToken.trim())
+        ? parsed.rememberToken.trim()
+        : '';
+    const accessToken =
+      typeof parsed.accessToken === 'string' && HEX64_RE.test(parsed.accessToken.trim())
+        ? parsed.accessToken.trim()
+        : '';
+    const username = typeof parsed.username === 'string' ? parsed.username.trim().toLowerCase() : '';
+    const deviceId = typeof parsed.deviceId === 'string' ? parsed.deviceId.trim().toLowerCase() : '';
+    if (!rememberToken && !accessToken) return null;
+    return { rememberToken, accessToken, username, deviceId };
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedAccessSession(data: {
+  rememberToken?: string | null;
+  accessToken?: string | null;
+  username: string;
+  deviceId: string;
+}): void {
+  const prev = readSavedAccessSession();
+  const nextRemember =
+    typeof data.rememberToken === 'string' && HEX64_RE.test(data.rememberToken.trim())
+      ? data.rememberToken.trim()
+      : inMemoryRememberToken && HEX64_RE.test(inMemoryRememberToken)
+        ? inMemoryRememberToken
+        : prev?.rememberToken ?? '';
+  const nextAccess =
+    typeof data.accessToken === 'string' && HEX64_RE.test(data.accessToken.trim())
+      ? data.accessToken.trim()
+      : inMemoryAccessToken && HEX64_RE.test(inMemoryAccessToken)
+        ? inMemoryAccessToken
+        : prev?.accessToken ?? '';
+  const username = data.username.trim().toLowerCase();
+  const deviceId = data.deviceId.trim().toLowerCase();
+  inMemoryRememberToken = nextRemember || null;
+  if (nextAccess) inMemoryAccessToken = nextAccess;
+
+  const bridge = getAndroidBridge();
+  try {
+    bridge?.saveAccessSession?.(nextRemember, nextAccess, username, deviceId);
+  } catch {
+    // ignore native bridge error
+  }
+  try {
+    if (nextRemember || nextAccess) {
+      localStorage.setItem(
+        REMEMBER_SESSION_STORAGE_KEY,
+        JSON.stringify({ rememberToken: nextRemember, accessToken: nextAccess, username, deviceId })
+      );
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearSavedAccessSession(): void {
+  inMemoryAccessToken = null;
+  inMemoryRememberToken = null;
+  inMemoryAdminToken = null;
+  const bridge = getAndroidBridge();
+  try {
+    bridge?.clearAccessSession?.();
+  } catch {
+    // ignore
+  }
+  try {
+    localStorage.removeItem(REMEMBER_SESSION_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 function normalizeOrigin(raw: string | null | undefined): string | null {
@@ -292,9 +408,11 @@ export async function loginWithAccessCredentials(
   password: string
 ): Promise<{ username: string; deviceId: string; deviceLockEnabled: boolean }> {
   const info = getClientDeviceInfo();
+  const prevSaved = readSavedAccessSession();
   const data = await requestAccessJson<{
     ok: true;
     accessToken: string;
+    rememberToken?: string;
     username: string;
     deviceId: string;
     deviceLockEnabled: boolean;
@@ -304,8 +422,15 @@ export async function loginWithAccessCredentials(
     deviceId: info.deviceId,
     deviceLabel: info.deviceLabel,
     platform: info.platform,
+    rememberToken: inMemoryRememberToken || prevSaved?.rememberToken || undefined,
   });
   inMemoryAccessToken = data.accessToken;
+  writeSavedAccessSession({
+    rememberToken: data.rememberToken,
+    accessToken: data.accessToken,
+    username: data.username,
+    deviceId: data.deviceId,
+  });
   return {
     username: data.username,
     deviceId: data.deviceId,
@@ -319,21 +444,79 @@ export async function restoreAccessSession(): Promise<{
   deviceLockEnabled: boolean;
 }> {
   const info = getClientDeviceInfo();
-  const data = await requestAccessJson<{
-    ok: true;
-    accessToken?: string;
-    username: string;
-    deviceId: string;
-    deviceLockEnabled: boolean;
-  }>('/api/access/verify', 'POST', { deviceId: info.deviceId }, inMemoryAccessToken);
-  if (typeof data.accessToken === 'string' && data.accessToken.length > 0) {
-    inMemoryAccessToken = data.accessToken;
+  const saved = readSavedAccessSession();
+  const matchesDevice =
+    Boolean(saved) &&
+    (!saved!.deviceId || saved!.deviceId === 'owner-initial-device' || saved!.deviceId === info.deviceId);
+  const candidateAccessToken =
+    inMemoryAccessToken || (matchesDevice && saved?.accessToken ? saved.accessToken : null);
+  const candidateRememberToken =
+    inMemoryRememberToken || (matchesDevice && saved?.rememberToken ? saved.rememberToken : '');
+
+  if (candidateAccessToken && !inMemoryAccessToken) {
+    inMemoryAccessToken = candidateAccessToken;
   }
-  return {
-    username: data.username,
-    deviceId: data.deviceId,
-    deviceLockEnabled: data.deviceLockEnabled,
-  };
+  if (candidateRememberToken && !inMemoryRememberToken) {
+    inMemoryRememberToken = candidateRememberToken;
+  }
+
+  try {
+    const data = await requestAccessJson<{
+      ok: true;
+      accessToken?: string;
+      rememberToken?: string;
+      username: string;
+      deviceId: string;
+      deviceLockEnabled: boolean;
+    }>(
+      '/api/access/verify',
+      'POST',
+      {
+        deviceId: info.deviceId,
+        rememberToken: candidateRememberToken || undefined,
+      },
+      candidateAccessToken
+    );
+    const finalAccessToken =
+      typeof data.accessToken === 'string' && data.accessToken.length > 0
+        ? data.accessToken
+        : candidateAccessToken;
+    if (finalAccessToken) {
+      inMemoryAccessToken = finalAccessToken;
+    }
+    writeSavedAccessSession({
+      rememberToken: data.rememberToken || candidateRememberToken,
+      accessToken: finalAccessToken,
+      username: data.username,
+      deviceId: data.deviceId,
+    });
+    return {
+      username: data.username,
+      deviceId: data.deviceId,
+      deviceLockEnabled: data.deviceLockEnabled,
+    };
+  } catch (err) {
+    if (err instanceof AccessApiError && (err.status === 401 || err.status === 403)) {
+      clearSavedAccessSession();
+      throw err;
+    }
+    // Temporary offline/network failure (e.g. switching to FLOOD localhost mode while VPS is unreachable):
+    // preserve prior verified session for this exact device until server can be reached again.
+    if (
+      err instanceof AccessApiError &&
+      err.status === 0 &&
+      matchesDevice &&
+      saved?.username &&
+      (saved.rememberToken || saved.accessToken)
+    ) {
+      return {
+        username: saved.username,
+        deviceId: info.deviceId,
+        deviceLockEnabled: true,
+      };
+    }
+    throw err;
+  }
 }
 
 export async function verifyAccessSession(): Promise<{
@@ -347,8 +530,9 @@ export async function verifyAccessSession(): Promise<{
 export async function logoutAccessSession(): Promise<void> {
   const token = inMemoryAccessToken;
   const adminToken = inMemoryAdminToken;
-  inMemoryAccessToken = null;
-  inMemoryAdminToken = null;
+  const saved = readSavedAccessSession();
+  const rememberToken = inMemoryRememberToken || saved?.rememberToken || '';
+  clearSavedAccessSession();
   if (adminToken) {
     try {
       await requestAccessJson('/api/access/admin/logout', 'POST', undefined, adminToken);
@@ -357,7 +541,12 @@ export async function logoutAccessSession(): Promise<void> {
     }
   }
   try {
-    await requestAccessJson('/api/access/logout', 'POST', undefined, token);
+    await requestAccessJson(
+      '/api/access/logout',
+      'POST',
+      rememberToken ? { rememberToken } : undefined,
+      token
+    );
   } catch {
     // ignore logout errors
   }
@@ -371,6 +560,7 @@ export async function setupFirstAdminPassword(password: string): Promise<{
   const data = await requestAccessJson<{
     ok: true;
     accessToken: string;
+    rememberToken?: string;
     adminToken: string;
     username: string;
     deviceId: string;
@@ -382,6 +572,12 @@ export async function setupFirstAdminPassword(password: string): Promise<{
   });
   inMemoryAccessToken = data.accessToken;
   inMemoryAdminToken = data.adminToken;
+  writeSavedAccessSession({
+    rememberToken: data.rememberToken,
+    accessToken: data.accessToken,
+    username: data.username,
+    deviceId: data.deviceId,
+  });
   return { username: data.username, deviceId: data.deviceId };
 }
 

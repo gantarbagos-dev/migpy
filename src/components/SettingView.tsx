@@ -2,11 +2,13 @@ import React, { memo, useMemo, useRef, useState } from 'react';
 import {
   FolderUp,
   KeyRound,
+  Laptop,
   LogIn,
   LogOut,
   Palette,
   Plus,
   Save,
+  Server,
   Sun,
   Trash2,
 } from 'lucide-react';
@@ -15,7 +17,7 @@ import type {
   UiThemeId,
 } from '../types';
 import { UI_THEMES, type UiThemeTokens } from '../lib/themes';
-import { apiRequest } from '../lib/api';
+import { apiRequest, type ConnectionMode } from '../lib/api';
 import { exportPresetFile } from '../lib/presetFiles';
 
 export interface AccountSlotDraft {
@@ -31,6 +33,8 @@ interface SettingViewProps {
   onChangeTheme: (id: UiThemeId) => void;
   accounts: MigPyAccountState[];
   bridgeConnected: boolean;
+  connectionMode: ConnectionMode;
+  onOpenModePicker?: () => void;
   slots: AccountSlotDraft[];
   onChangeSlots: (next: AccountSlotDraft[]) => void;
   allowExtraSlots?: boolean;
@@ -150,6 +154,8 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
   onChangeTheme,
   accounts,
   bridgeConnected,
+  connectionMode,
+  onOpenModePicker,
   slots,
   onChangeSlots,
   allowExtraSlots = false,
@@ -467,18 +473,25 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
         {/* Compact Card: Brand Logo & Theme UI */}
         <section className={`rounded-xl border p-3 ${theme.cardBg} ${theme.cardBorder}`}>
           <div className="flex items-center gap-2.5 min-w-0">
-            <img
-              src="/assets/migsockpy-logo.png"
-              alt="MIGSOCKPY"
-              referrerPolicy="no-referrer"
-              className="h-9 w-9 shrink-0 rounded-lg border border-sky-500/30 bg-[#010A1B] object-cover"
-            />
+            <button
+              type="button"
+              onClick={onOpenModePicker}
+              title="Ganti mode koneksi"
+              className="shrink-0 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#D6F943]"
+            >
+              <img
+                src="/assets/migsockpy-logo.png"
+                alt="MIGSOCKPY"
+                referrerPolicy="no-referrer"
+                className="h-9 w-9 rounded-lg border border-sky-500/30 bg-[#010A1B] object-cover"
+              />
+            </button>
             <Palette className="h-4 w-4 shrink-0 text-rose-400" />
             <select
               aria-label="Pilih tema UI"
               value={themeId}
               onChange={(e) => onChangeTheme(e.target.value as UiThemeId)}
-              className={`h-9 w-full min-w-0 rounded-lg border px-2.5 text-xs sm:text-sm font-medium outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+              className={`h-9 min-w-0 flex-1 rounded-lg border px-2.5 text-xs sm:text-sm font-medium outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
             >
               {Object.values(UI_THEMES).map((t) => (
                 <option key={t.id} value={t.id}>
@@ -486,6 +499,19 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
                 </option>
               ))}
             </select>
+            <button
+              type="button"
+              onClick={onOpenModePicker}
+              title="Beralih mode koneksi"
+              className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors ${theme.cardBorder} ${theme.darkBtn} hover:border-[#D6F943]`}
+            >
+              {connectionMode === 'localhost' ? (
+                <Laptop className="h-3.5 w-3.5 shrink-0 text-[#D6F943]" />
+              ) : (
+                <Server className="h-3.5 w-3.5 shrink-0 text-[#D6F943]" />
+              )}
+              <span>{connectionMode === 'localhost' ? 'LOCALHOST' : 'SERVER'}</span>
+            </button>
           </div>
         </section>
 

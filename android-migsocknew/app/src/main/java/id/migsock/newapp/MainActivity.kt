@@ -88,6 +88,28 @@ class MainActivity : AppCompatActivity() {
         fun isLocalApk(): Boolean = isUsingEmbeddedLocal
 
         @JavascriptInterface
+        fun getConnectionMode(): String {
+            val prefs = getSharedPreferences("migsocknew_prefs", MODE_PRIVATE)
+            val saved = prefs.getString("preferred_connection_mode", "server")
+            return if (saved == "localhost" || saved == "server") saved else "server"
+        }
+
+        @JavascriptInterface
+        fun setConnectionMode(mode: String): Boolean {
+            val normalized = when (mode.trim().lowercase()) {
+                "localhost", "local" -> "localhost"
+                "server", "vps" -> "server"
+                else -> return false
+            }
+            val prefs = getSharedPreferences("migsocknew_prefs", MODE_PRIVATE)
+            prefs.edit().putString("preferred_connection_mode", normalized).apply()
+            return true
+        }
+
+        @JavascriptInterface
+        fun isLocalhostServerAlive(): Boolean = isExternalLocalhost3000Alive()
+
+        @JavascriptInterface
         fun getDeviceId(): String {
             val androidId = try {
                 Settings.Secure.getString(
@@ -328,7 +350,7 @@ class MainActivity : AppCompatActivity() {
                 databaseEnabled = true
                 allowFileAccess = false
                 allowContentAccess = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 cacheMode = WebSettings.LOAD_DEFAULT
                 mediaPlaybackRequiresUserGesture = false
             }
@@ -440,10 +462,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun bootLocalhost() {
         bootExecutor.execute {
-            val vpsAlive = isVpsServerAlive()
-            val externalAlive = if (!vpsAlive) isExternalLocalhost3000Alive() else false
-            val useEmbedded = !vpsAlive && !externalAlive
+            val prefs = getSharedPreferences("migsocknew_prefs", MODE_PRIVATE)
+            val preferredMode = prefs.getString("preferred_connection_mode", "server") ?: "server"
+            val externalAlive = isExternalLocalhost3000Alive()
+            val vpsAlive = if (preferredMode == "localhost") false else isVpsServerAlive()
+            val useEmbedded = when {
+                preferredMode == "localhost" -> !externalAlive
+                else -> !vpsAlive && !externalAlive
+            }
             val targetUrl = when {
+                preferredMode == "localhost" && externalAlive -> {
+                    activeLocalPort = 3000
+                    "http://localhost:3000/"
+                }
+                preferredMode == "localhost" -> {
+                    val port = LocalMigServer.ensureStarted(applicationContext)
+                    activeLocalPort = port
+                    "http://localhost:$port/?apk_local=1"
+                }
                 vpsAlive -> {
                     activeLocalPort = VPS_PORT
                     VPS_SERVER_URL

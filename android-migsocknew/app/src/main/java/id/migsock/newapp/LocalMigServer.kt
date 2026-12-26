@@ -255,6 +255,7 @@ class LocalMigServer private constructor(private val assets: AssetManager) {
             val header = buildString {
                 append("HTTP/1.1 200 OK\r\n")
                 append("Content-Type: application/json; charset=utf-8\r\n")
+                append("Access-Control-Allow-Origin: *\r\n")
                 append("Content-Length: ").append(healthBytes.size).append("\r\n")
                 append("Cache-Control: no-store\r\n")
                 append("Connection: close\r\n\r\n")

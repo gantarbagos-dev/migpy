@@ -66,13 +66,137 @@ export function getSyncedServerNowMs(): number {
   return Date.now();
 }
 
+export type ConnectionMode = 'localhost' | 'server';
+
+export const DEFAULT_LOCALHOST_URL = 'http://127.0.0.1:3000';
+export const DEFAULT_VPS_URL = 'http://43.128.92.248:3005';
+
+const MODE_STORAGE_KEY = 'migpy_connection_mode_v1';
+const LOCAL_URL_STORAGE_KEY = 'migpy_local_url_v1';
+const SERVER_URL_STORAGE_KEY = 'migpy_vps_url_v1';
+
+function isLocalHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === 'localhost' || lower === '127.0.0.1' || lower === '[::1]';
+}
+
+function normalizeEndpointOrigin(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return null;
+  try {
+    const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+interface MigSockModeBridge {
+  getConnectionMode?: () => string;
+  setConnectionMode?: (mode: string) => void;
+  isLocalApk?: () => boolean;
+}
+
+function getAndroidModeBridge(): MigSockModeBridge | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { MigSockAndroidBridge?: MigSockModeBridge }).MigSockAndroidBridge;
+}
+
+function readStoredMode(): ConnectionMode {
+  try {
+    const bridgeMode = getAndroidModeBridge()?.getConnectionMode?.();
+    if (bridgeMode === 'localhost' || bridgeMode === 'server') return bridgeMode;
+  } catch {
+    // ignore
+  }
+  try {
+    const saved = localStorage.getItem(MODE_STORAGE_KEY);
+    if (saved === 'localhost' || saved === 'server') return saved;
+  } catch {
+    // ignore
+  }
+  return 'server';
+}
+
+function readStoredCustomUrl(mode: ConnectionMode): string | null {
+  try {
+    const key = mode === 'localhost' ? LOCAL_URL_STORAGE_KEY : SERVER_URL_STORAGE_KEY;
+    return normalizeEndpointOrigin(localStorage.getItem(key));
+  } catch {
+    return null;
+  }
+}
+
+function resolveEndpointUrl(mode: ConnectionMode, customOverride?: string | null): string {
+  const custom = customOverride !== undefined ? normalizeEndpointOrigin(customOverride) : readStoredCustomUrl(mode);
+  if (custom) return custom;
+
+  const hasWindow = typeof window !== 'undefined' && Boolean(window.location);
+  const pageOrigin = hasWindow ? window.location.origin : '';
+  const pageIsLocal = hasWindow ? isLocalHostname(window.location.hostname) : false;
+
+  if (mode === 'localhost') {
+    return pageIsLocal && pageOrigin ? pageOrigin : DEFAULT_LOCALHOST_URL;
+  }
+  return !pageIsLocal && pageOrigin ? pageOrigin : DEFAULT_VPS_URL;
+}
+
+function buildApiUrl(path: string, baseUrl: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  if (typeof window !== 'undefined' && baseUrl === window.location.origin) {
+    return normalizedPath;
+  }
+  return `${baseUrl}${normalizedPath}`;
+}
+
+function buildWsUrl(baseUrl: string): string {
+  const parsed = new URL(baseUrl);
+  const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${wsProto}//${parsed.host}/api/ws`;
+}
+
+type ConnectionModeState = {
+  mode: ConnectionMode;
+  url: string;
+  epoch: number;
+};
+
 type SnapshotListener = (snapshot: MigPyEngineSnapshot) => void;
 type SessionTokenListener = (token: string) => void;
 type FeatureUnlockListener = (unlocked: boolean) => void;
+type ConnectionModeListener = (state: ConnectionModeState) => void;
 
 const snapshotListeners = new Set<SnapshotListener>();
 const sessionTokenListeners = new Set<SessionTokenListener>();
 const featureUnlockListeners = new Set<FeatureUnlockListener>();
+const connectionModeListeners = new Set<ConnectionModeListener>();
+
+let activeConnectionMode: ConnectionMode = readStoredMode();
+let activeBaseUrl: string = resolveEndpointUrl(activeConnectionMode);
+let connectionEpoch = 1;
+
+export function getConnectionMode(): ConnectionMode {
+  return activeConnectionMode;
+}
+
+export function getConnectionTargetUrl(mode: ConnectionMode = activeConnectionMode): string {
+  return mode === activeConnectionMode ? activeBaseUrl : resolveEndpointUrl(mode);
+}
+
+export function getStoredCustomEndpointUrl(mode: ConnectionMode): string {
+  return readStoredCustomUrl(mode) ?? '';
+}
+
+export function subscribeConnectionMode(listener: ConnectionModeListener): () => void {
+  connectionModeListeners.add(listener);
+  return () => {
+    connectionModeListeners.delete(listener);
+  };
+}
 
 export function subscribeFeatureUnlock(listener: FeatureUnlockListener): () => void {
   featureUnlockListeners.add(listener);
@@ -85,6 +209,21 @@ function notifyFeatureUnlock(unlocked: boolean): void {
   for (const listener of featureUnlockListeners) {
     try {
       listener(unlocked);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+function notifyConnectionMode(): void {
+  const payload: ConnectionModeState = {
+    mode: activeConnectionMode,
+    url: activeBaseUrl,
+    epoch: connectionEpoch,
+  };
+  for (const listener of connectionModeListeners) {
+    try {
+      listener(payload);
     } catch {
       // ignore listener errors
     }
@@ -106,6 +245,75 @@ const CLIENT_ISOLATION_ID = createClientIsolationId();
 
 let sessionToken: string | null = null;
 let sessionInitPromise: Promise<string> | null = null;
+
+function resetClockCalibration(): void {
+  clockSamples = [];
+  bestClockSample = null;
+  fallbackClockSample = null;
+  pendingPingPerf.clear();
+}
+
+export function setConnectionMode(mode: ConnectionMode, customUrl?: string | null): void {
+  const hasCustomArg = customUrl !== undefined;
+  const cleanedCustom = hasCustomArg ? normalizeEndpointOrigin(customUrl) : undefined;
+  if (hasCustomArg) {
+    try {
+      const storageKey = mode === 'localhost' ? LOCAL_URL_STORAGE_KEY : SERVER_URL_STORAGE_KEY;
+      if (cleanedCustom) {
+        localStorage.setItem(storageKey, cleanedCustom);
+      } else {
+        localStorage.removeItem(storageKey);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const nextUrl = resolveEndpointUrl(mode, hasCustomArg ? cleanedCustom : undefined);
+  const changed = mode !== activeConnectionMode || nextUrl !== activeBaseUrl;
+  try {
+    localStorage.setItem(MODE_STORAGE_KEY, mode);
+  } catch {
+    // ignore
+  }
+  try {
+    getAndroidModeBridge()?.setConnectionMode?.(mode);
+  } catch {
+    // ignore
+  }
+  if (!changed) {
+    return;
+  }
+
+  const prevBaseUrl = activeBaseUrl;
+  const prevToken = sessionToken;
+
+  connectionEpoch += 1;
+  activeConnectionMode = mode;
+  activeBaseUrl = nextUrl;
+  sessionToken = null;
+  sessionInitPromise = null;
+  resetClockCalibration();
+  notifyFeatureUnlock(false);
+
+  if (prevToken) {
+    try {
+      void fetch(buildApiUrl('/api/session/close', prevBaseUrl), {
+        method: 'POST',
+        keepalive: true,
+        cache: 'no-store',
+        headers: {
+          Authorization: `Bearer ${prevToken}`,
+          'X-Client-Id': CLIENT_ISOLATION_ID,
+        },
+      }).catch(() => {});
+    } catch {
+      // ignore
+    }
+  }
+
+  notifyConnectionMode();
+}
 
 export function pushSnapshot(snapshot: MigPyEngineSnapshot): void {
   for (const listener of snapshotListeners) {
@@ -138,16 +346,26 @@ export async function ensureSessionToken(forceRefresh = false): Promise<string> 
     return sessionInitPromise;
   }
 
-  sessionInitPromise = (async () => {
-    const res = await fetch('/api/session', {
-      method: 'POST',
-      cache: 'no-store',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Client-Id': CLIENT_ISOLATION_ID,
-      },
-      body: JSON.stringify({ clientId: CLIENT_ISOLATION_ID }),
-    });
+  const reqEpoch = connectionEpoch;
+  const reqBaseUrl = activeBaseUrl;
+  const reqMode = activeConnectionMode;
+
+  const initTask = (async () => {
+    let res: Response;
+    try {
+      res = await fetch(buildApiUrl('/api/session', reqBaseUrl), {
+        method: 'POST',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Client-Id': CLIENT_ISOLATION_ID,
+        },
+        body: JSON.stringify({ clientId: CLIENT_ISOLATION_ID }),
+      });
+    } catch {
+      const label = reqMode === 'localhost' ? 'Localhost' : 'Server';
+      throw new Error(`Koneksi ${label} tidak terhubung.`);
+    }
     const data = (await res.json()) as {
       ok?: boolean;
       error?: string;
@@ -155,6 +373,9 @@ export async function ensureSessionToken(forceRefresh = false): Promise<string> 
       featureUnlocked?: boolean;
       snapshot?: MigPyEngineSnapshot;
     };
+    if (reqEpoch !== connectionEpoch) {
+      throw new Error('Mode koneksi berubah.');
+    }
     if (!res.ok || data.ok === false || !data.sessionToken) {
       throw new Error(data.error || `Gagal membuat sesi isolasi (${res.status})`);
     }
@@ -165,11 +386,16 @@ export async function ensureSessionToken(forceRefresh = false): Promise<string> 
     }
     notifySessionToken(data.sessionToken);
     return data.sessionToken;
-  })().finally(() => {
-    sessionInitPromise = null;
-  });
+  })();
 
-  return sessionInitPromise;
+  sessionInitPromise = initTask;
+  try {
+    return await initTask;
+  } finally {
+    if (sessionInitPromise === initTask) {
+      sessionInitPromise = null;
+    }
+  }
 }
 
 export async function apiRequest<T = unknown>(
@@ -178,7 +404,13 @@ export async function apiRequest<T = unknown>(
   body?: unknown,
   retryOnExpired = true
 ): Promise<T> {
+  const reqEpoch = connectionEpoch;
+  const reqBaseUrl = activeBaseUrl;
+  const reqMode = activeConnectionMode;
   const token = await ensureSessionToken();
+  if (reqEpoch !== connectionEpoch) {
+    throw new Error('Mode koneksi berubah.');
+  }
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
     'X-Client-Id': CLIENT_ISOLATION_ID,
@@ -187,12 +419,18 @@ export async function apiRequest<T = unknown>(
     headers['Content-Type'] = 'application/json';
   }
 
-  const res = await fetch(url, {
-    method,
-    cache: 'no-store',
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  let res: Response;
+  try {
+    res = await fetch(buildApiUrl(url, reqBaseUrl), {
+      method,
+      cache: 'no-store',
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    const label = reqMode === 'localhost' ? 'Localhost' : 'Server';
+    throw new Error(`Koneksi ${label} tidak terhubung.`);
+  }
 
   const data = (await res.json()) as T & {
     ok?: boolean;
@@ -200,6 +438,10 @@ export async function apiRequest<T = unknown>(
     error?: string;
     snapshot?: MigPyEngineSnapshot;
   };
+
+  if (reqEpoch !== connectionEpoch) {
+    throw new Error('Mode koneksi berubah.');
+  }
 
   if (res.status === 401 && data?.code === 'SESSION_EXPIRED' && retryOnExpired) {
     notifyFeatureUnlock(false);
@@ -302,9 +544,9 @@ const EMPTY_SNAPSHOT: MigPyEngineSnapshot = {
     running: false,
     mode: null,
     roomId: '',
-    delayFloodMs: 250,
-    delayFastrollMs: 150,
-    delayRollfloodMs: 250,
+    delayFloodMs: 2,
+    delayFastrollMs: 50,
+    delayRollfloodMs: 75,
     sentCount: 0,
     failedCount: 0,
     currentLoop: 0,
@@ -625,11 +867,25 @@ const SNAPSHOT_THROTTLE_MS = 90;
 export function useMigPyEngine() {
   const [snapshot, setSnapshot] = useState<MigPyEngineSnapshot>(EMPTY_SNAPSHOT);
   const [bridgeConnected, setBridgeConnected] = useState(false);
+  const [connectionState, setConnectionState] = useState<ConnectionModeState>(() => ({
+    mode: activeConnectionMode,
+    url: activeBaseUrl,
+    epoch: connectionEpoch,
+  }));
+  const [connectionError, setConnectionError] = useState<string | null>(null);
   const lastInstanceIdRef = useRef<string>('');
   const lastSeqRef = useRef<number>(0);
   const lastAppliedSnapshotRef = useRef<MigPyEngineSnapshot>(EMPTY_SNAPSHOT);
 
   useEffect(() => {
+    return subscribeConnectionMode((next) => {
+      setConnectionState(next);
+    });
+  }, []);
+
+  useEffect(() => {
+    const targetUrl = connectionState.url;
+    const effectEpoch = connectionState.epoch;
     let active = true;
     let ws: WebSocket | null = null;
     let activeSocketToken: string | null = null;
@@ -714,8 +970,15 @@ export function useMigPyEngine() {
 
     snapshotListeners.add(applySnapshot);
 
+    lastInstanceIdRef.current = '';
+    lastSeqRef.current = 0;
+    lastAppliedSnapshotRef.current = EMPTY_SNAPSHOT;
+    setSnapshot(EMPTY_SNAPSHOT);
+    setBridgeConnected(false);
+    setConnectionError(null);
+
     const connectWs = async () => {
-      if (!active) return;
+      if (!active || effectEpoch !== connectionEpoch) return;
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
@@ -724,20 +987,20 @@ export function useMigPyEngine() {
       let token: string;
       try {
         token = await ensureSessionToken();
-      } catch {
+      } catch (err) {
         isConnectingWs = false;
-        if (active) {
+        if (active && effectEpoch === connectionEpoch) {
           setBridgeConnected((prev) => (prev ? false : prev));
-          reconnectTimer = setTimeout(() => void connectWs(), 1500);
+          setConnectionError((err as Error).message || 'Gagal terhubung.');
+          reconnectTimer = setTimeout(() => void connectWs(), 2000);
         }
         return;
       }
       isConnectingWs = false;
-      if (!active) return;
+      if (!active || effectEpoch !== connectionEpoch) return;
 
       const effectiveToken = sessionToken || token;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const socket = new WebSocket(`${proto}//${window.location.host}/api/ws`);
+      const socket = new WebSocket(buildWsUrl(targetUrl));
       ws = socket;
       activeSocketToken = effectiveToken;
 
@@ -823,6 +1086,7 @@ export function useMigPyEngine() {
             return;
           }
           if (parsed.type === 'snapshot' && parsed.data) {
+            setConnectionError((prev) => (prev ? null : prev));
             setBridgeConnected((prev) => (prev ? prev : true));
             applySnapshot(parsed.data);
           }
@@ -906,7 +1170,7 @@ export function useMigPyEngine() {
       }
       if (tokenToClose) {
         try {
-          void fetch('/api/session/close', {
+          void fetch(buildApiUrl('/api/session/close', targetUrl), {
             method: 'POST',
             keepalive: true,
             cache: 'no-store',
@@ -974,7 +1238,14 @@ export function useMigPyEngine() {
         // ignore
       }
     };
-  }, []);
+  }, [connectionState.epoch, connectionState.url]);
 
-  return { snapshot, bridgeConnected };
+  return {
+    snapshot,
+    bridgeConnected,
+    connectionMode: connectionState.mode,
+    connectionUrl: connectionState.url,
+    connectionError,
+    setConnectionMode,
+  };
 }

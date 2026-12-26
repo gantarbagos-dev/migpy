@@ -18,8 +18,8 @@ interface FloodViewProps {
   theme: UiThemeTokens;
   accounts: MigPyAccountState[];
   floodRun: FloodRunState;
-  roomInput: string;
-  onChangeRoomInput: (next: string) => void;
+  floodRoomInput: string;
+  onChangeFloodRoomInput: (next: string) => void;
   onNotify: (type: 'success' | 'error', message: string) => void;
 }
 
@@ -69,9 +69,9 @@ function normalizeFloodPresetConfig(raw: Record<string, unknown>): FloodPresetCo
 
   return {
     roomId: typeof raw.roomId === 'string' ? raw.roomId.trim() : '',
-    delayFlood: toDelayStr(raw.delayFlood, raw.delayFloodMs, '250'),
-    delayRollflood: toDelayStr(raw.delayRollflood, raw.delayRollfloodMs, '250'),
-    delayFastroll: toDelayStr(raw.delayFastroll, raw.delayFastrollMs, '150'),
+    delayFlood: toDelayStr(raw.delayFlood, raw.delayFloodMs, '2'),
+    delayRollflood: toDelayStr(raw.delayRollflood, raw.delayRollfloodMs, '75'),
+    delayFastroll: toDelayStr(raw.delayFastroll, raw.delayFastrollMs, '50'),
     messages: normalizeFloodMessages(raw.messages),
   };
 }
@@ -166,16 +166,16 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
   theme,
   accounts,
   floodRun,
-  roomInput,
-  onChangeRoomInput,
+  floodRoomInput,
+  onChangeFloodRoomInput,
   onNotify,
 }) => {
   const [messages, setMessages] = useState<string[]>(() =>
     Array.from({ length: INITIAL_TEXTBOX_COUNT }, () => '')
   );
-  const [delayFlood, setDelayFlood] = useState<string>('250');
-  const [delayRollflood, setDelayRollflood] = useState<string>('250');
-  const [delayFastroll, setDelayFastroll] = useState<string>('150');
+  const [delayFlood, setDelayFlood] = useState<string>('2');
+  const [delayRollflood, setDelayRollflood] = useState<string>('75');
+  const [delayFastroll, setDelayFastroll] = useState<string>('50');
   const [presetName, setPresetName] = useState<string>('');
   const [presetFormat, setPresetFormat] = useState<'JSON' | 'TXT'>('JSON');
   const [savedPresets, setSavedPresets] = useState<SavedFloodPreset[]>(loadFloodPresets);
@@ -207,9 +207,9 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
   };
 
   const handleStartFlood = async (mode: FloodMode) => {
-    const cleanRoom = roomInput.trim();
+    const cleanRoom = floodRoomInput.trim();
     if (!cleanRoom) {
-      onNotify('error', 'Nama Room wajib diisi di tab DUEL.');
+      onNotify('error', 'Nama Room Flood wajib diisi.');
       return;
     }
     const cleanMessages = messages.map((m) => m.trim()).filter((m) => m.length > 0);
@@ -224,9 +224,9 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
         roomId: cleanRoom,
         mode,
         messages,
-        delayFloodMs: parseDelayDraft(delayFlood, 250),
-        delayRollfloodMs: parseDelayDraft(delayRollflood, 250),
-        delayFastrollMs: parseDelayDraft(delayFastroll, 150),
+        delayFloodMs: parseDelayDraft(delayFlood, 2),
+        delayRollfloodMs: parseDelayDraft(delayRollflood, 75),
+        delayFastrollMs: parseDelayDraft(delayFastroll, 50),
       });
     } catch (err) {
       onNotify('error', (err as Error).message);
@@ -248,7 +248,7 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
 
   const applyFloodPresetConfig = (cfg: FloodPresetConfig) => {
     if (cfg.roomId) {
-      onChangeRoomInput(cfg.roomId);
+      onChangeFloodRoomInput(cfg.roomId);
     }
     setDelayFlood(cfg.delayFlood);
     setDelayRollflood(cfg.delayRollflood);
@@ -259,10 +259,10 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
   const handleSaveFloodPreset = () => {
     const cleanName = presetName.trim().replace(/\.(json|txt)$/i, '') || 'floodset1';
     const cfgToSave: FloodPresetConfig = {
-      roomId: roomInput.trim(),
-      delayFlood: String(parseDelayDraft(delayFlood, 250)),
-      delayRollflood: String(parseDelayDraft(delayRollflood, 250)),
-      delayFastroll: String(parseDelayDraft(delayFastroll, 150)),
+      roomId: floodRoomInput.trim(),
+      delayFlood: String(parseDelayDraft(delayFlood, 2)),
+      delayRollflood: String(parseDelayDraft(delayRollflood, 75)),
+      delayFastroll: String(parseDelayDraft(delayFastroll, 50)),
       messages: [...messages],
     };
     const entry: SavedFloodPreset = {
@@ -342,7 +342,7 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
           className={`flex flex-wrap items-center justify-between gap-2 border-b pb-2.5 text-xs font-mono ${theme.cardBorder}`}
         >
           <span className={theme.textMuted}>
-            Room <strong className={theme.textPrimary}>{roomInput.trim() || '-'}</strong>
+            Room Flood <strong className={theme.textPrimary}>{floodRoomInput.trim() || '-'}</strong>
           </span>
           <div className="flex flex-wrap items-center gap-2.5">
             <span className={theme.textMuted}>
@@ -361,6 +361,23 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
             </span>
           </div>
         </div>
+
+        {/* ROOM FLOOD (terpisah dari tab DUEL) */}
+        <label htmlFor="flood-room-input" className="block space-y-1">
+          <span className={`block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
+            ROOM FLOOD
+          </span>
+          <input
+            id="flood-room-input"
+            name="floodRoom"
+            type="text"
+            autoComplete="off"
+            value={floodRoomInput}
+            onChange={(e) => onChangeFloodRoomInput(e.target.value)}
+            placeholder="Masukkan nama room khusus flood"
+            className={`h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+          />
+        </label>
 
         {/* DELAY FLOOD / DELAY ROLLFLOOD / DELAY FASTROLL */}
         <div className="grid grid-cols-3 gap-2">

@@ -89,11 +89,27 @@ async function startServer(): Promise<void> {
     next(err);
   });
 
-  app.use('/api', (_req, res, next) => {
+  app.use('/api', (req, res, next) => {
+    const reqOrigin = req.headers.origin;
+    if (typeof reqOrigin === 'string' && reqOrigin.length > 0) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Client-Id');
+      res.setHeader('Access-Control-Max-Age', '600');
+      if (req.headers['access-control-request-private-network'] === 'true') {
+        res.setHeader('Access-Control-Allow-Private-Network', 'true');
+      }
+      res.setHeader('Vary', 'Origin, Authorization, X-Client-Id');
+    } else {
+      res.setHeader('Vary', 'Authorization, X-Client-Id');
+    }
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
-    res.setHeader('Vary', 'Authorization, X-Client-Id');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
     next();
   });
 
@@ -276,6 +292,36 @@ async function startServer(): Promise<void> {
 
   app.use('/api', requireSession);
 
+  const isDirectLoopbackRequest = (req: express.Request): boolean => {
+    const fwd = req.headers['x-forwarded-for'];
+    if (typeof fwd === 'string' && fwd.trim().length > 0) return false;
+    const remote = (req.socket?.remoteAddress || '').trim();
+    if (remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') {
+      return false;
+    }
+    const host = (req.headers.host || '').toLowerCase();
+    const hostname = host.startsWith('[')
+      ? host.slice(0, host.indexOf(']') + 1)
+      : host.split(':')[0];
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+  };
+
+  const requireFloodUnlock: express.RequestHandler = (
+    req: AuthenticatedRequest,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    if (req.migSession?.unlockedGuardFlood || isDirectLoopbackRequest(req)) {
+      next();
+      return;
+    }
+    res.status(403).json({
+      ok: false,
+      code: 'PIN_REQUIRED',
+      error: 'Masukkan PIN terlebih dahulu untuk membuka tab FLOOD / GUARD.',
+    });
+  };
+
   const requireGuardFloodUnlock: express.RequestHandler = (
     req: AuthenticatedRequest,
     res: express.Response,
@@ -328,7 +374,7 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, unlocked: false });
   });
 
-  app.use('/api/flood', requireGuardFloodUnlock);
+  app.use('/api/flood', requireFloodUnlock);
   app.use('/api/guard', requireGuardFloodUnlock);
 
   app.post('/api/session/close', async (req: AuthenticatedRequest, res) => {

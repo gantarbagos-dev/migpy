@@ -1,7 +1,9 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Flame,
+  Laptop,
   Lock,
+  Server,
   Settings,
   ShieldCheck,
   Swords,
@@ -9,7 +11,7 @@ import {
 } from 'lucide-react';
 import type { UiThemeId } from './types';
 import { UI_THEMES, type UiThemeTokens } from './lib/themes';
-import { apiRequest, subscribeFeatureUnlock, useMigPyEngine } from './lib/api';
+import { apiRequest, subscribeFeatureUnlock, useMigPyEngine, type ConnectionMode } from './lib/api';
 import { SettingView, type AccountSlotDraft } from './components/SettingView';
 import { DuelView } from './components/DuelView';
 import { FloodView } from './components/FloodView';
@@ -104,7 +106,7 @@ const PinLockCard: React.FC<PinLockCardProps> = memo(({ theme, tabLabel, onUnloc
       await apiRequest('/api/lock/unlock', 'POST', { pin: clean });
       setPin('');
       onUnlocked();
-      onNotify('success', 'Tab FLOOD & GUARD berhasil dibuka.');
+      onNotify('success', `Tab ${tabLabel} berhasil dibuka.`);
     } catch (err) {
       const msg = (err as Error).message || 'PIN salah.';
       setErrorMsg(msg);
@@ -126,7 +128,7 @@ const PinLockCard: React.FC<PinLockCardProps> = memo(({ theme, tabLabel, onUnloc
           Tab {tabLabel} Terkunci
         </h2>
         <p className={`text-xs ${theme.textMuted}`}>
-          Masukkan PIN untuk membuka dan menggunakan fitur FLOOD &amp; GUARD.
+          Masukkan PIN untuk membuka dan menggunakan fitur {tabLabel}.
         </p>
       </div>
       <form onSubmit={(e) => void handleSubmit(e)} className="space-y-2.5">
@@ -135,7 +137,7 @@ const PinLockCard: React.FC<PinLockCardProps> = memo(({ theme, tabLabel, onUnloc
           inputMode="numeric"
           autoComplete="off"
           maxLength={12}
-          aria-label="PIN buka kunci tab Flood dan Guard"
+          aria-label={`PIN buka kunci tab ${tabLabel}`}
           value={pin}
           onChange={(e) => {
             setPin(e.target.value.replace(/[^\d]/g, ''));
@@ -160,7 +162,12 @@ const PinLockCard: React.FC<PinLockCardProps> = memo(({ theme, tabLabel, onUnloc
 });
 
 export default function App() {
-  const { snapshot, bridgeConnected } = useMigPyEngine();
+  const {
+    snapshot,
+    bridgeConnected,
+    connectionMode,
+    setConnectionMode,
+  } = useMigPyEngine();
   const [activeTab, setActiveTab] = useState<MainTab>('setting');
   const [themeId, setThemeId] = useState<UiThemeId>(() => {
     const saved = localStorage.getItem('migpy_ui_theme') as UiThemeId | null;
@@ -168,21 +175,19 @@ export default function App() {
   });
   const [slots, setSlots] = useState<AccountSlotDraft[]>(createDefaultSlots);
   const [roomInput, setRoomInput] = useState<string>('');
+  const [floodRoomInput, setFloodRoomInput] = useState<string>('');
   const [featureUnlocked, setFeatureUnlocked] = useState<boolean>(false);
-  const [showCacheWarning, setShowCacheWarning] = useState<boolean>(true);
+  const [showModeModal, setShowModeModal] = useState<boolean>(true);
 
   const theme = UI_THEMES[themeId];
 
-  useEffect(() => {
-    if (!showCacheWarning) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setShowCacheWarning(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showCacheWarning]);
+  const handleSelectMode = useCallback(
+    (mode: ConnectionMode) => {
+      setConnectionMode(mode);
+      setShowModeModal(false);
+    },
+    [setConnectionMode]
+  );
 
   useEffect(() => {
     return subscribeFeatureUnlock((unlocked) => {
@@ -285,7 +290,9 @@ export default function App() {
           >
             {NAV_ITEMS.map(({ id, label, Icon }) => {
               const active = activeTab === id;
-              const isLocked = LOCKED_TABS.has(id) && !featureUnlocked;
+              const isFloodUnlocked = featureUnlocked || connectionMode === 'localhost';
+              const isLocked =
+                LOCKED_TABS.has(id) && (id === 'flood' ? !isFloodUnlocked : !featureUnlocked);
               return (
                 <button
                   key={id}
@@ -317,6 +324,8 @@ export default function App() {
                 onChangeTheme={handleChangeTheme}
                 accounts={snapshot.accounts}
                 bridgeConnected={bridgeConnected}
+                connectionMode={connectionMode}
+                onOpenModePicker={() => setShowModeModal(true)}
                 slots={slots}
                 onChangeSlots={handleChangeSlots}
                 allowExtraSlots={featureUnlocked}
@@ -346,24 +355,26 @@ export default function App() {
 
           <div className={activeTab === 'flood' ? '' : 'hidden'} aria-hidden={activeTab !== 'flood'}>
             <TabFreezeGate active={activeTab === 'flood'}>
-              {featureUnlocked ? (
+              {featureUnlocked || connectionMode === 'localhost' ? (
                 <div className="space-y-2.5">
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => void handleLockFeatures()}
-                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[11px] font-bold uppercase tracking-wider ${theme.darkBtn}`}
-                    >
-                      <Lock className="h-3 w-3" />
-                      <span>KUNCI TAB</span>
-                    </button>
-                  </div>
+                  {featureUnlocked && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => void handleLockFeatures()}
+                        className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[11px] font-bold uppercase tracking-wider ${theme.darkBtn}`}
+                      >
+                        <Lock className="h-3 w-3" />
+                        <span>KUNCI TAB</span>
+                      </button>
+                    </div>
+                  )}
                   <FloodView
                     theme={theme}
                     accounts={snapshot.accounts}
                     floodRun={snapshot.floodRun}
-                    roomInput={roomInput}
-                    onChangeRoomInput={setRoomInput}
+                    floodRoomInput={floodRoomInput}
+                    onChangeFloodRoomInput={setFloodRoomInput}
                     onNotify={notify}
                   />
                 </div>
@@ -424,42 +435,77 @@ export default function App() {
         </main>
       </div>
 
-      {showCacheWarning && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-          onClick={() => setShowCacheWarning(false)}
-        >
+      {showModeModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
           <div
-            role="alertdialog"
+            role="dialog"
             aria-modal="true"
-            aria-labelledby="cache-warning-title"
-            className={`w-full max-w-sm rounded-xl border p-5 text-center space-y-4 ${theme.cardBg} ${theme.cardBorder}`}
-            onClick={(e) => e.stopPropagation()}
+            aria-labelledby="mode-select-title"
+            className={`w-full max-w-sm rounded-2xl border p-6 text-center space-y-5 ${theme.cardBg} ${theme.cardBorder}`}
           >
             <img
               src="/assets/migsockpy-logo.png"
-              alt="MIGSOCKPY Logo"
+              alt="MIGSOCKPY"
               referrerPolicy="no-referrer"
               className="mx-auto h-24 w-24 rounded-2xl border border-sky-500/35 bg-[#010A1B] object-cover shadow-lg shadow-sky-500/15"
             />
-            <div className="space-y-1.5">
+            <div className="space-y-1">
               <h2
-                id="cache-warning-title"
+                id="mode-select-title"
                 className={`text-sm font-extrabold uppercase tracking-wider ${theme.textPrimary}`}
               >
-                Peringatan Update
+                Pilih Mode Koneksi
               </h2>
-              <p className={`text-xs leading-relaxed ${theme.textMuted}`}>
-                Hapus cache browser Anda untuk update fitur terbaru.
+              <p className={`text-xs ${theme.textMuted}`}>
+                Tentukan koneksi yang akan digunakan
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowCacheWarning(false)}
-              className={`flex h-10 w-full items-center justify-center rounded-lg text-xs font-extrabold uppercase tracking-wider ${theme.limeBtn}`}
-            >
-              MENGERTI
-            </button>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                aria-pressed={connectionMode === 'localhost'}
+                onClick={() => handleSelectMode('localhost')}
+                className={`flex flex-col items-center justify-center gap-2 rounded-xl border px-3 py-4 transition-transform active:scale-[0.98] ${
+                  connectionMode === 'localhost'
+                    ? `${theme.limeBtn} border-[#D6F943]`
+                    : `${theme.darkBtn} ${theme.cardBorder} hover:border-[#D6F943]`
+                }`}
+              >
+                <Laptop className="h-6 w-6" />
+                <span className="text-xs font-extrabold uppercase tracking-wider">
+                  LOCALHOST
+                </span>
+                <span
+                  className={`text-[10px] font-medium ${
+                    connectionMode === 'localhost' ? 'text-slate-900/80' : theme.textMuted
+                  }`}
+                >
+                  Koneksi Perangkat
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={connectionMode === 'server'}
+                onClick={() => handleSelectMode('server')}
+                className={`flex flex-col items-center justify-center gap-2 rounded-xl border px-3 py-4 transition-transform active:scale-[0.98] ${
+                  connectionMode === 'server'
+                    ? `${theme.limeBtn} border-[#D6F943]`
+                    : `${theme.darkBtn} ${theme.cardBorder} hover:border-[#D6F943]`
+                }`}
+              >
+                <Server className="h-6 w-6" />
+                <span className="text-xs font-extrabold uppercase tracking-wider">
+                  SERVER
+                </span>
+                <span
+                  className={`text-[10px] font-medium ${
+                    connectionMode === 'server' ? 'text-slate-900/80' : theme.textMuted
+                  }`}
+                >
+                  Koneksi VPS
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       )}

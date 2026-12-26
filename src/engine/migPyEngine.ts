@@ -562,9 +562,9 @@ export class MigPyEngine {
     running: false,
     mode: null,
     roomId: '',
-    delayFloodMs: 250,
-    delayFastrollMs: 150,
-    delayRollfloodMs: 250,
+    delayFloodMs: 2,
+    delayFastrollMs: 50,
+    delayRollfloodMs: 75,
     sentCount: 0,
     failedCount: 0,
     currentLoop: 0,
@@ -9415,15 +9415,15 @@ export class MigPyEngine {
 
     const delayFloodMs = this.parseFloodDelay(
       params.delayFloodMs ?? (mode === 'flood' ? params.delayMs : undefined),
-      250
+      2
     );
     const delayFastrollMs = this.parseFloodDelay(
       params.delayFastrollMs ?? (mode === 'fastroll' ? params.delayMs : undefined),
-      150
+      50
     );
     const delayRollfloodMs = this.parseFloodDelay(
       params.delayRollfloodMs ?? (mode === 'rollflood' ? params.delayMs : undefined),
-      250
+      75
     );
 
     const myRunId = ++this.floodRunId;

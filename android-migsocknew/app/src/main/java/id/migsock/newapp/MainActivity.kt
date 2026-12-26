@@ -88,6 +88,16 @@ class MainActivity : AppCompatActivity() {
         fun isLocalApk(): Boolean = isUsingEmbeddedLocal
 
         @JavascriptInterface
+        fun isNativeLocalApk(): Boolean = true
+
+        @JavascriptInterface
+        fun getLocalServerUrl(): String {
+            val port = LocalMigServer.ensureStarted(applicationContext)
+            activeLocalPort = port
+            return "http://localhost:$port"
+        }
+
+        @JavascriptInterface
         fun getConnectionMode(): String {
             val prefs = getSharedPreferences("migsocknew_prefs", MODE_PRIVATE)
             val saved = prefs.getString("preferred_connection_mode", "server")
@@ -103,11 +113,12 @@ class MainActivity : AppCompatActivity() {
             }
             val prefs = getSharedPreferences("migsocknew_prefs", MODE_PRIVATE)
             prefs.edit().putString("preferred_connection_mode", normalized).apply()
+            switchWebViewToMode(normalized)
             return true
         }
 
         @JavascriptInterface
-        fun isLocalhostServerAlive(): Boolean = isExternalLocalhost3000Alive()
+        fun isLocalhostServerAlive(): Boolean = true
 
         @JavascriptInterface
         fun getDeviceId(): String {
@@ -460,39 +471,59 @@ class MainActivity : AppCompatActivity() {
         bootLocalhost()
     }
 
+    private fun switchWebViewToMode(mode: String) {
+        bootExecutor.execute {
+            if (mode == "localhost") {
+                val port = LocalMigServer.ensureStarted(applicationContext)
+                activeLocalPort = port
+                isUsingEmbeddedLocal = true
+                val targetUrl = "http://localhost:$port/?apk_local=1&mode_selected=1"
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        val currentUrl = webView.url.orEmpty()
+                        val alreadyOnLocal = currentUrl.startsWith("http://localhost:$port/") ||
+                            currentUrl.startsWith("http://127.0.0.1:$port/")
+                        if (!alreadyOnLocal) {
+                            val currentUa = webView.settings.userAgentString.orEmpty()
+                            val cleanUa = currentUa.replace(Regex("\\s*MigSockLocalApk/\\S+"), "").trim()
+                            webView.settings.userAgentString = "$cleanUa MigSockLocalApk/1".trim()
+                            webView.loadUrl(targetUrl)
+                        }
+                    }
+                }
+            } else {
+                isUsingEmbeddedLocal = false
+                activeLocalPort = VPS_PORT
+                val targetUrl = "$VPS_SERVER_URL?mode_selected=1"
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        val currentUrl = webView.url.orEmpty()
+                        val alreadyOnVps = currentUrl.startsWith("http://$VPS_HOST:$VPS_PORT/")
+                        if (!alreadyOnVps) {
+                            val currentUa = webView.settings.userAgentString.orEmpty()
+                            val cleanUa = currentUa.replace(Regex("\\s*MigSockLocalApk/\\S+"), "").trim()
+                            webView.settings.userAgentString = cleanUa
+                            webView.loadUrl(targetUrl)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun bootLocalhost() {
         bootExecutor.execute {
             val prefs = getSharedPreferences("migsocknew_prefs", MODE_PRIVATE)
             val preferredMode = prefs.getString("preferred_connection_mode", "server") ?: "server"
-            val externalAlive = isExternalLocalhost3000Alive()
             val vpsAlive = if (preferredMode == "localhost") false else isVpsServerAlive()
-            val useEmbedded = when {
-                preferredMode == "localhost" -> !externalAlive
-                else -> !vpsAlive && !externalAlive
-            }
-            val targetUrl = when {
-                preferredMode == "localhost" && externalAlive -> {
-                    activeLocalPort = 3000
-                    "http://localhost:3000/"
-                }
-                preferredMode == "localhost" -> {
-                    val port = LocalMigServer.ensureStarted(applicationContext)
-                    activeLocalPort = port
-                    "http://localhost:$port/?apk_local=1"
-                }
-                vpsAlive -> {
-                    activeLocalPort = VPS_PORT
-                    VPS_SERVER_URL
-                }
-                externalAlive -> {
-                    activeLocalPort = 3000
-                    "http://localhost:3000/"
-                }
-                else -> {
-                    val port = LocalMigServer.ensureStarted(applicationContext)
-                    activeLocalPort = port
-                    "http://localhost:$port/?apk_local=1"
-                }
+            val useEmbedded = preferredMode == "localhost" || !vpsAlive
+            val targetUrl = if (useEmbedded) {
+                val port = LocalMigServer.ensureStarted(applicationContext)
+                activeLocalPort = port
+                "http://localhost:$port/?apk_local=1"
+            } else {
+                activeLocalPort = VPS_PORT
+                VPS_SERVER_URL
             }
             isUsingEmbeddedLocal = useEmbedded
             runOnUiThread {

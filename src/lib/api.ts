@@ -96,8 +96,10 @@ function normalizeEndpointOrigin(raw: string | null | undefined): string | null 
 
 interface MigSockModeBridge {
   getConnectionMode?: () => string;
-  setConnectionMode?: (mode: string) => void;
+  setConnectionMode?: (mode: string) => boolean | void;
   isLocalApk?: () => boolean;
+  isNativeLocalApk?: () => boolean;
+  getLocalServerUrl?: () => string;
 }
 
 function getAndroidModeBridge(): MigSockModeBridge | undefined {
@@ -142,6 +144,14 @@ function isEmbeddedApkPage(): boolean {
   return false;
 }
 
+function isNativeLocalApkBridge(): boolean {
+  try {
+    return getAndroidModeBridge()?.isNativeLocalApk?.() === true;
+  } catch {
+    return false;
+  }
+}
+
 function resolveEndpointUrl(mode: ConnectionMode, customOverride?: string | null): string {
   const custom = customOverride !== undefined ? normalizeEndpointOrigin(customOverride) : readStoredCustomUrl(mode);
   if (custom) return custom;
@@ -151,7 +161,18 @@ function resolveEndpointUrl(mode: ConnectionMode, customOverride?: string | null
   const pageIsLocal = hasWindow ? isLocalHostname(window.location.hostname) : false;
 
   if (mode === 'localhost') {
-    return pageIsLocal && pageOrigin && !isEmbeddedApkPage() ? pageOrigin : DEFAULT_LOCALHOST_URL;
+    if (pageIsLocal && pageOrigin) {
+      return pageOrigin;
+    }
+    if (isNativeLocalApkBridge()) {
+      try {
+        const nativeUrl = normalizeEndpointOrigin(getAndroidModeBridge()?.getLocalServerUrl?.());
+        if (nativeUrl) return nativeUrl;
+      } catch {
+        // ignore
+      }
+    }
+    return DEFAULT_LOCALHOST_URL;
   }
   return !pageIsLocal && pageOrigin ? pageOrigin : DEFAULT_VPS_URL;
 }
@@ -336,6 +357,9 @@ export function retryConnectionNow(): void {
 }
 
 export async function probeLocalBackend(timeoutMs = 1800): Promise<boolean> {
+  if (isNativeLocalApkBridge()) {
+    return true;
+  }
   const targetUrl = resolveEndpointUrl('localhost');
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;

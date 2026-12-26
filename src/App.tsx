@@ -185,7 +185,10 @@ export default function App() {
   const [roomInput, setRoomInput] = useState<string>('');
   const [floodRoomInput, setFloodRoomInput] = useState<string>('');
   const [featureUnlocked, setFeatureUnlocked] = useState<boolean>(false);
-  const [showModeModal, setShowModeModal] = useState<boolean>(true);
+  const [showModeModal, setShowModeModal] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return !window.location.search.includes('mode_selected=1');
+  });
   const [localBackendReady, setLocalBackendReady] = useState<boolean | null>(null);
 
   const theme = UI_THEMES[themeId];

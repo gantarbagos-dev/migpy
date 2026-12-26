@@ -676,7 +676,7 @@ class LocalMigEngine {
                 val rb = Request.Builder().url(url).post(payload.toRequestBody(JSON_MEDIA))
                 applyAuthHeaders(rb, acc.token, acc.tokenType, acc.loginCookies, acc.loginHeaders)
                 rb.header("Content-Type", "application/json")
-                httpClient.newCall(rb.build()).execute().use { resp ->
+                val shouldStop = httpClient.newCall(rb.build()).execute().use { resp ->
                     val raw = resp.body?.string().orEmpty()
                     val body = try { JSONObject(raw) } catch (_: Throwable) { JSONObject() }
                     val data = body.optJSONObject("data") ?: JSONObject()
@@ -696,8 +696,9 @@ class LocalMigEngine {
                         return
                     }
                     lastErr = data.optString("message", "Refresh gagal (${resp.code})")
-                    if (resp.code != 404) break
+                    resp.code != 404
                 }
+                if (shouldStop) break
             } catch (err: Throwable) {
                 lastErr = err.message ?: lastErr
             }

@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Embedded standalone HTTP + WebSocket server inside the Android APK.
- * Serves static web assets from assets/www/ AND implements the full /api/* + /api/ws
+ * Serves static web assets from assets/www/ AND implements the full /api/... + /api/ws
  * backend natively via LocalMigEngine (no Termux / no VPS required for LOCALHOST mode).
  */
 class LocalMigServer private constructor(private val assets: AssetManager) {

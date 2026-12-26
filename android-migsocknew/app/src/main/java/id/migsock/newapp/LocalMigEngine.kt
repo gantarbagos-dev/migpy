@@ -610,48 +610,73 @@ class LocalMigEngine {
     }
 
     fun loginSlotsBatch(slotsArray: JSONArray, maxSlots: Int?): JSONObject {
-        val list = mutableListOf<JSONObject>()
+        val valid = mutableListOf<JSONObject>()
         for (i in 0 until slotsArray.length()) {
             val item = slotsArray.optJSONObject(i) ?: continue
-            val slotIndex = item.optInt("slotIndex", -1)
             val u = item.optString("username", "").trim()
             val p = item.optString("password", "")
-            if (slotIndex < 0 || u.isEmpty() || p.isEmpty()) continue
-            if (maxSlots != null && slotIndex >= maxSlots) continue
-            list.add(item)
+            if (u.isEmpty() || p.isEmpty()) continue
+            valid.add(item)
         }
-        if (list.isEmpty()) {
-            return JSONObject().put("total", 0).put("okCount", 0).put("failCount", 0).put("results", JSONArray())
+        if (valid.isEmpty()) {
+            throw IllegalArgumentException("Isi minimal 1 username dan password.")
         }
-        val okCount = AtomicInteger(0)
-        val failCount = AtomicInteger(0)
-        val results = CopyOnWriteArrayList<JSONObject>()
-        val futures = list.map { item ->
+
+        val seenUsers = HashSet<String>()
+        val uniqueSlots = mutableListOf<JSONObject>()
+        for (item in valid) {
+            if (maxSlots != null && uniqueSlots.size >= maxSlots) break
+            val cleanUser = item.optString("username", "").trim()
+            val lower = cleanUser.lowercase(Locale.US)
+            if (!seenUsers.add(lower)) continue
+            val normalized = JSONObject().apply {
+                put("slotIndex", if (item.has("slotIndex") && !item.isNull("slotIndex")) item.optInt("slotIndex") else JSONObject.NULL)
+                put("username", cleanUser)
+                put("password", item.optString("password", ""))
+                put("invisible", item.optBoolean("invisible", false))
+            }
+            uniqueSlots.add(normalized)
+        }
+
+        val succeeded = AtomicInteger(0)
+        val failedByIndex = arrayOfNulls<JSONObject>(uniqueSlots.size)
+        val futures = uniqueSlots.mapIndexed { idx, item ->
             workerExecutor.submit(Runnable {
-                val slotIndex = item.optInt("slotIndex")
+                val slotIndex = if (item.has("slotIndex") && !item.isNull("slotIndex")) item.optInt("slotIndex") else null
                 val u = item.optString("username", "").trim()
                 val p = item.optString("password", "")
                 val inv = item.optBoolean("invisible", false)
                 try {
                     loginAccount(u, p, inv, slotIndex, true)
-                    okCount.incrementAndGet()
-                    results.add(JSONObject().put("slotIndex", slotIndex).put("username", u).put("ok", true))
+                    succeeded.incrementAndGet()
                 } catch (err: Throwable) {
-                    failCount.incrementAndGet()
-                    results.add(JSONObject().put("slotIndex", slotIndex).put("username", u).put("ok", false).put("error", err.message ?: "Login gagal"))
+                    failedByIndex[idx] = JSONObject()
+                        .put("username", u)
+                        .put("error", err.message ?: "Login gagal.")
                 }
             })
         }
-        for (f in futures) {
-            try { f.get(25, TimeUnit.SECONDS) } catch (_: Throwable) {}
+        emitNow()
+
+        for (i in futures.indices) {
+            try {
+                futures[i].get(25, TimeUnit.SECONDS)
+            } catch (err: Throwable) {
+                if (failedByIndex[i] == null) {
+                    failedByIndex[i] = JSONObject()
+                        .put("username", uniqueSlots[i].optString("username", ""))
+                        .put("error", err.message ?: "Login timeout.")
+                }
+            }
         }
-        val arr = JSONArray()
-        for (r in results) arr.put(r)
+        val failedArr = JSONArray()
+        for (entry in failedByIndex) {
+            if (entry != null) failedArr.put(entry)
+        }
+        emitNow()
         return JSONObject()
-            .put("total", list.size)
-            .put("okCount", okCount.get())
-            .put("failCount", failCount.get())
-            .put("results", arr)
+            .put("succeeded", succeeded.get())
+            .put("failed", failedArr)
     }
 
     private fun scheduleTokenRefresh(acc: InternalAccount, expiresInSec: Long) {
@@ -715,41 +740,70 @@ class LocalMigEngine {
         startUdpHandshake(acc, 0)
     }
 
-    fun logoutAccount(accountId: String) {
+    fun logoutAccount(accountId: String, suppressEmit: Boolean = false) {
         val acc = accounts[accountId] ?: return
         acc.manualDisconnect = true
         acc.autoReconnect = false
-        closeUdpSocketOnly(acc)
+        val roomsToLeave = HashSet<String>()
+        roomsToLeave.addAll(acc.joinedRooms)
+        roomsToLeave.addAll(acc.desiredRooms)
+        acc.activeRoom?.let { if (it.isNotBlank()) roomsToLeave.add(it) }
+        acc.pendingJoinRoom?.let { if (it.isNotBlank()) roomsToLeave.add(it) }
+        for (roomId in roomsToLeave) {
+            try {
+                leaveRoom(roomId, acc.id, true)
+            } catch (_: Throwable) {
+            }
+        }
         acc.refreshTimer?.cancel(false)
+        acc.refreshTimer = null
+        closeUdpSocketOnly(acc)
         acc.token = null
+        acc.tokenType = "Bearer"
         acc.refreshToken = null
         acc.tokenExpiresAtMs = null
+        acc.loginCookies.clear()
+        acc.loginHeaders.clear()
+        acc.balance = 0.0
+        acc.latencyMs = null
+        acc.rttMinMs = null
+        acc.rttAvgMs = null
+        acc.jitterMs = null
+        acc.clockSkewMs = null
+        acc.lastPingSentAt = null
+        acc.lastPingSentNano = null
+        acc.lastPongAt = null
+        acc.lastIncomingAtMs = null
+        acc.lastError = null
+        acc.lastErrorCode = null
+        acc.connectedAt = null
+        acc.profile = null
+        synchronized(acc.rttSamples) { acc.rttSamples.clear() }
         acc.joinedRooms.clear()
         acc.desiredRooms.clear()
         acc.activeRoom = null
         acc.phase = "disconnected"
-        emitNow()
+        if (!suppressEmit) {
+            emitNow()
+        }
     }
 
     fun removeAccount(accountId: String) {
-        logoutAccount(accountId)
+        logoutAccount(accountId, true)
         accounts.remove(accountId)
         emitNow()
     }
 
     fun disconnectAll(roomId: String?) {
-        for (acc in accounts.values) {
+        val ids = accounts.keys.toList()
+        for (id in ids) {
+            val acc = accounts[id] ?: continue
             if (!roomId.isNullOrBlank() && acc.phase == "ready") {
                 try { leaveRoom(roomId, acc.id, true) } catch (_: Throwable) {}
             }
-            acc.manualDisconnect = true
-            acc.autoReconnect = false
-            closeUdpSocketOnly(acc)
-            acc.joinedRooms.clear()
-            acc.desiredRooms.clear()
-            acc.activeRoom = null
-            acc.phase = "disconnected"
+            logoutAccount(id, true)
         }
+        accounts.clear()
         emitNow()
     }
 

@@ -1,15 +1,14 @@
 import React, { memo, useMemo, useRef, useState } from 'react';
 import {
+  Flame,
   FolderUp,
   KeyRound,
-  Laptop,
   LogIn,
   LogOut,
   Palette,
-  Plus,
   Save,
-  Server,
   Sun,
+  Swords,
   Trash2,
 } from 'lucide-react';
 import type {
@@ -38,6 +37,8 @@ interface SettingViewProps {
   slots: AccountSlotDraft[];
   onChangeSlots: (next: AccountSlotDraft[]) => void;
   allowExtraSlots?: boolean;
+  slotMode?: 'duel' | 'flood';
+  onChangeSlotMode?: (mode: 'duel' | 'flood') => void;
   onNotify: (type: 'success' | 'error', message: string) => void;
 }
 
@@ -159,8 +160,11 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
   slots,
   onChangeSlots,
   allowExtraSlots = false,
+  slotMode = 'duel',
+  onChangeSlotMode,
   onNotify,
 }) => {
+  const canExpandSlots = slotMode === 'flood' || allowExtraSlots;
   const [prefix, setPrefix] = useState('');
   const [suffix, setSuffix] = useState('');
   const [rangeStart, setRangeStart] = useState('00');
@@ -234,23 +238,6 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
     onNotify('success', `Password diterapkan ke seluruh ${slots.length} slot ID.`);
   };
 
-  const handleAddSlot = () => {
-    if (!allowExtraSlots && slots.length >= MAX_LOGIN_SLOTS) {
-      onNotify('error', `Maksimal daftar login multi adalah ${MAX_LOGIN_SLOTS} slot.`);
-      return;
-    }
-    const nextIdx = slots.length + 1;
-    onChangeSlots([
-      ...slots,
-      {
-        slotIndex: nextIdx,
-        username: '',
-        password: '',
-        invisible: false,
-      },
-    ]);
-  };
-
   const handleClearAllSlotsToTen = () => {
     onChangeSlots(
       Array.from({ length: 10 }, (_, idx) => ({
@@ -265,7 +252,7 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
 
   const handleSavePreset = () => {
     const cleanName = presetName.trim().replace(/\.(json|txt)$/i, '') || 'poh_1';
-    const clonedSlots = normalizePresetSlots(slots, allowExtraSlots);
+    const clonedSlots = normalizePresetSlots(slots, canExpandSlots);
     const entry: SavedPresetEntry = {
       name: cleanName,
       format: presetFormat,
@@ -322,14 +309,14 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
         if (!rawSlots) {
           throw new Error('Struktur JSON preset tidak valid.');
         }
-        merged = normalizePresetSlots(rawSlots, allowExtraSlots);
+        merged = normalizePresetSlots(rawSlots, canExpandSlots);
       } else {
         const rawLines = text
           .split(/\r?\n/)
           .map((l) => l.trim())
           .filter(Boolean);
-        const lines = allowExtraSlots ? rawLines : rawLines.slice(0, MAX_LOGIN_SLOTS);
-        const lineCount = allowExtraSlots ? Math.max(MAX_LOGIN_SLOTS, lines.length) : MAX_LOGIN_SLOTS;
+        const lines = canExpandSlots ? rawLines : rawLines.slice(0, MAX_LOGIN_SLOTS);
+        const lineCount = canExpandSlots ? Math.max(MAX_LOGIN_SLOTS, lines.length) : MAX_LOGIN_SLOTS;
         merged = Array.from({ length: lineCount }, (_, idx) => {
           const line = lines[idx];
           if (!line) {
@@ -363,7 +350,7 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
       setPresetName(importedName);
       setPresetFormat(importedFormat);
 
-      if (allowExtraSlots) {
+      if (canExpandSlots) {
         const { nextSlots, addedCount } = appendAccountSlots(slots, merged);
         onChangeSlots(nextSlots);
         setShowLoadDrawer(false);
@@ -402,7 +389,10 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
       const res = await apiRequest<{
         succeeded: number;
         failed: Array<{ username: string; error: string }>;
-      }>('/api/accounts/login-batch', 'POST', { slots: filled });
+      }>('/api/accounts/login-batch', 'POST', {
+        slots: filled,
+        slotMode: canExpandSlots ? 'flood' : 'duel',
+      });
       if (res.failed.length === 0) {
         onNotify('success', `${res.succeeded} akun berhasil login & terhubung ke UDP v4.`);
       } else {
@@ -422,13 +412,13 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
     setBusyAction('logout_all');
     try {
       await apiRequest('/api/accounts/disconnect-all', 'POST');
-      if (connectionMode === 'localhost' && slots.length > MAX_LOGIN_SLOTS) {
-        onChangeSlots(normalizePresetSlots(slots, false));
-      }
       onNotify('success', 'Seluruh sesi akun telah logout.');
     } catch (err) {
       onNotify('error', (err as Error).message);
     } finally {
+      if (!canExpandSlots && slots.length > MAX_LOGIN_SLOTS) {
+        onChangeSlots(normalizePresetSlots(slots, false));
+      }
       setBusyAction(null);
     }
   };
@@ -479,7 +469,7 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
             <button
               type="button"
               onClick={onOpenModePicker}
-              title="Ganti mode koneksi"
+              title="Pilih penggunaan"
               className="shrink-0 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#D6F943]"
             >
               <img
@@ -505,15 +495,15 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
             <button
               type="button"
               onClick={onOpenModePicker}
-              title="Beralih mode koneksi"
+              title="Pilih penggunaan"
               className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors ${theme.cardBorder} ${theme.darkBtn} hover:border-[#D6F943]`}
             >
               {connectionMode === 'localhost' ? (
-                <Laptop className="h-3.5 w-3.5 shrink-0 text-[#D6F943]" />
+                <Flame className="h-3.5 w-3.5 shrink-0 text-amber-400" />
               ) : (
-                <Server className="h-3.5 w-3.5 shrink-0 text-[#D6F943]" />
+                <Swords className="h-3.5 w-3.5 shrink-0 text-sky-400" />
               )}
-              <span>{connectionMode === 'localhost' ? 'LOCALHOST' : 'SERVER'}</span>
+              <span>{connectionMode === 'localhost' ? 'FLOOD' : 'DUEL'}</span>
             </button>
           </div>
         </section>
@@ -641,6 +631,32 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
               <FolderUp className="h-3.5 w-3.5" />
               <span>LOAD</span>
             </button>
+            <div
+              role="group"
+              aria-label="Mode slot login"
+              className={`inline-flex h-9 shrink-0 items-center rounded-xl border p-0.5 ${theme.inputBg} ${theme.inputBorder}`}
+            >
+              <button
+                type="button"
+                aria-pressed={slotMode === 'duel'}
+                onClick={() => onChangeSlotMode?.('duel')}
+                className={`h-full rounded-lg px-2.5 text-[11px] font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors ${
+                  slotMode === 'duel' ? theme.limeBtn : theme.textMuted
+                }`}
+              >
+                DUEL
+              </button>
+              <button
+                type="button"
+                aria-pressed={slotMode === 'flood'}
+                onClick={() => onChangeSlotMode?.('flood')}
+                className={`h-full rounded-lg px-2.5 text-[11px] font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors ${
+                  slotMode === 'flood' ? theme.limeBtn : theme.textMuted
+                }`}
+              >
+                FLOOD
+              </button>
+            </div>
             <input
               ref={fileInputRef}
               type="file"
@@ -679,7 +695,7 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
                           setPresetName(p.name);
                           setPresetFormat(p.format);
                           setShowLoadDrawer(false);
-                          if (allowExtraSlots) {
+                          if (canExpandSlots) {
                             const { nextSlots, addedCount } = appendAccountSlots(slots, p.slots);
                             onChangeSlots(nextSlots);
                             onNotify(
@@ -843,19 +859,10 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
             <span className={`font-mono text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
               SLOT LOGIN:{' '}
               <strong className={theme.textPrimary}>
-                {allowExtraSlots ? slots.length : `${slots.length}/${MAX_LOGIN_SLOTS}`}
+                {canExpandSlots ? slots.length : `${slots.length}/${MAX_LOGIN_SLOTS}`}
               </strong>
             </span>
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={!allowExtraSlots && slots.length >= MAX_LOGIN_SLOTS}
-                onClick={handleAddSlot}
-                aria-label="Tambah slot login socket"
-                className={`inline-flex h-8 w-9 items-center justify-center rounded-lg text-xs font-extrabold transition-colors disabled:opacity-40 ${theme.limeBtn}`}
-              >
-                <Plus className="h-4 w-4 stroke-[2.5]" />
-              </button>
               <button
                 type="button"
                 onClick={handleClearAllSlotsToTen}

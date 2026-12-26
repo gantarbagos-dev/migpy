@@ -1,9 +1,8 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Check,
   Flame,
-  Laptop,
   Lock,
-  Server,
   Settings,
   ShieldCheck,
   Swords,
@@ -45,7 +44,7 @@ const TabFreezeGate = memo<{ active: boolean; children: React.ReactNode }>(
 );
 
 const MAX_LOGIN_SLOTS = 10;
-const LOCKED_TABS: ReadonlySet<MainTab> = new Set<MainTab>(['flood', 'guard']);
+const LOCKED_TABS: ReadonlySet<MainTab> = new Set<MainTab>(['guard']);
 
 function clampSlotsToMaxTen(raw: Array<Partial<AccountSlotDraft>>): AccountSlotDraft[] {
   return Array.from({ length: MAX_LOGIN_SLOTS }, (_, idx) => {
@@ -185,6 +184,13 @@ export default function App() {
   const [roomInput, setRoomInput] = useState<string>('');
   const [floodRoomInput, setFloodRoomInput] = useState<string>('');
   const [featureUnlocked, setFeatureUnlocked] = useState<boolean>(false);
+  const [slotMode, setSlotMode] = useState<'duel' | 'flood'>(() => {
+    try {
+      return localStorage.getItem('migpy_slot_mode_v1') === 'flood' ? 'flood' : 'duel';
+    } catch {
+      return 'duel';
+    }
+  });
   const [showModeModal, setShowModeModal] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
     return !window.location.search.includes('mode_selected=1');
@@ -238,11 +244,16 @@ export default function App() {
     };
   }, []);
 
-  const allowExtraSlots = featureUnlocked || connectionMode === 'localhost';
+  const allowExtraSlots = slotMode === 'flood';
   const featureUnlockedRef = useRef<boolean>(false);
   featureUnlockedRef.current = featureUnlocked;
   const allowExtraSlotsRef = useRef<boolean>(allowExtraSlots);
   allowExtraSlotsRef.current = allowExtraSlots;
+
+  const handleFeaturesUnlocked = useCallback(() => {
+    featureUnlockedRef.current = true;
+    setFeatureUnlocked(true);
+  }, []);
 
   const persistSlotsIfEnabled = useCallback((nextSlots: AccountSlotDraft[]) => {
     if (localStorage.getItem('migpy_device_lock') === '1') {
@@ -259,6 +270,24 @@ export default function App() {
       }, 250);
     }
   }, []);
+
+  const handleChangeSlotMode = useCallback((nextMode: 'duel' | 'flood') => {
+    setSlotMode(nextMode);
+    allowExtraSlotsRef.current = nextMode === 'flood';
+    try {
+      localStorage.setItem('migpy_slot_mode_v1', nextMode);
+    } catch {
+      // ignore
+    }
+    if (nextMode === 'duel') {
+      setSlots((prev) => {
+        if (prev.length <= MAX_LOGIN_SLOTS) return prev;
+        const clamped = clampSlotsToMaxTen(prev);
+        persistSlotsIfEnabled(clamped);
+        return clamped;
+      });
+    }
+  }, [persistSlotsIfEnabled]);
 
   useEffect(() => {
     if (!allowExtraSlots) {
@@ -296,8 +325,7 @@ export default function App() {
     }
     featureUnlockedRef.current = false;
     setFeatureUnlocked(false);
-    if (connectionMode !== 'localhost') {
-      allowExtraSlotsRef.current = false;
+    if (!allowExtraSlotsRef.current) {
       setSlots((prev) => {
         if (prev.length <= MAX_LOGIN_SLOTS) return prev;
         const clamped = clampSlotsToMaxTen(prev);
@@ -305,24 +333,35 @@ export default function App() {
         return clamped;
       });
     }
-  }, [connectionMode, persistSlotsIfEnabled]);
+  }, [persistSlotsIfEnabled]);
+
+  const isLocalMode = connectionMode === 'localhost';
+  const visibleNavItems = isLocalMode
+    ? NAV_ITEMS.filter((item) => item.id === 'setting' || item.id === 'flood')
+    : NAV_ITEMS.filter((item) => item.id !== 'flood');
+
+  useEffect(() => {
+    if (isLocalMode && activeTab !== 'setting' && activeTab !== 'flood') {
+      setActiveTab('setting');
+    } else if (!isLocalMode && activeTab === 'flood') {
+      setActiveTab('setting');
+    }
+  }, [isLocalMode, activeTab]);
 
   return (
     <div className={`min-h-screen flex flex-col ${theme.pageBg}`}>
       <div className="mx-auto w-full max-w-5xl flex-1 px-3 py-2 sm:px-4 sm:py-3 space-y-3">
-        {/* Top 5-Tab Switcher Bar */}
+        {/* Top Tab Switcher Bar */}
         <header
           className={`sticky top-2 z-30 rounded-xl border p-1 ${theme.tabBarBg}`}
         >
           <nav
             aria-label="Navigasi utama"
-            className="grid grid-cols-5 gap-1"
+            className={`grid gap-1 ${isLocalMode ? 'grid-cols-2' : 'grid-cols-4'}`}
           >
-            {NAV_ITEMS.map(({ id, label, Icon }) => {
+            {visibleNavItems.map(({ id, label, Icon }) => {
               const active = activeTab === id;
-              const isFloodUnlocked = featureUnlocked || connectionMode === 'localhost';
-              const isLocked =
-                LOCKED_TABS.has(id) && (id === 'flood' ? !isFloodUnlocked : !featureUnlocked);
+              const isLocked = LOCKED_TABS.has(id) && !featureUnlocked;
               return (
                 <button
                   key={id}
@@ -350,7 +389,7 @@ export default function App() {
             className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs ${theme.textPrimary}`}
           >
             <span className="font-medium text-amber-300">
-              Mode LOCALHOST belum terhubung. Pastikan server lokal perangkat aktif.
+              Mode FLOOD belum terhubung. Pastikan server lokal perangkat aktif.
             </span>
             <div className="flex shrink-0 items-center gap-1.5">
               <button
@@ -365,7 +404,7 @@ export default function App() {
                 onClick={() => setConnectionMode('server')}
                 className={`h-7 rounded-lg px-2.5 text-[10px] font-extrabold uppercase tracking-wider ${theme.limeBtn}`}
               >
-                KE SERVER
+                KE DUEL
               </button>
             </div>
           </div>
@@ -386,35 +425,54 @@ export default function App() {
                 slots={slots}
                 onChangeSlots={handleChangeSlots}
                 allowExtraSlots={allowExtraSlots}
+                slotMode={slotMode}
+                onChangeSlotMode={handleChangeSlotMode}
                 onNotify={notify}
               />
             </TabFreezeGate>
           </div>
 
-          <div className={activeTab === 'duel' ? '' : 'hidden'} aria-hidden={activeTab !== 'duel'}>
-            <TabFreezeGate active={activeTab === 'duel'}>
-              <DuelView
-                theme={theme}
-                accounts={snapshot.accounts}
-                rooms={snapshot.rooms}
-                voteKickConfig={snapshot.voteKickConfig}
-                voteKickRun={snapshot.voteKickRun}
-                voteTimer={snapshot.voteTimer}
-                kickSync={snapshot.kickSync}
-                serverTimeMs={snapshot.serverTimeMs}
-                kickedTargets={snapshot.kickedTargets}
-                roomInput={roomInput}
-                onChangeRoomInput={setRoomInput}
-                onNotify={notify}
-              />
-            </TabFreezeGate>
-          </div>
+          {!isLocalMode && (
+            <div className={activeTab === 'duel' ? '' : 'hidden'} aria-hidden={activeTab !== 'duel'}>
+              <TabFreezeGate active={activeTab === 'duel'}>
+                <DuelView
+                  theme={theme}
+                  accounts={snapshot.accounts}
+                  rooms={snapshot.rooms}
+                  voteKickConfig={snapshot.voteKickConfig}
+                  voteKickRun={snapshot.voteKickRun}
+                  voteTimer={snapshot.voteTimer}
+                  kickSync={snapshot.kickSync}
+                  serverTimeMs={snapshot.serverTimeMs}
+                  kickedTargets={snapshot.kickedTargets}
+                  roomInput={roomInput}
+                  onChangeRoomInput={setRoomInput}
+                  onNotify={notify}
+                />
+              </TabFreezeGate>
+            </div>
+          )}
 
-          <div className={activeTab === 'flood' ? '' : 'hidden'} aria-hidden={activeTab !== 'flood'}>
-            <TabFreezeGate active={activeTab === 'flood'}>
-              {featureUnlocked || connectionMode === 'localhost' ? (
-                <div className="space-y-2.5">
-                  {featureUnlocked && (
+          {isLocalMode && (
+            <div className={activeTab === 'flood' ? '' : 'hidden'} aria-hidden={activeTab !== 'flood'}>
+              <TabFreezeGate active={activeTab === 'flood'}>
+                <FloodView
+                  theme={theme}
+                  accounts={snapshot.accounts}
+                  floodRun={snapshot.floodRun}
+                  floodRoomInput={floodRoomInput}
+                  onChangeFloodRoomInput={setFloodRoomInput}
+                  onNotify={notify}
+                />
+              </TabFreezeGate>
+            </div>
+          )}
+
+          {!isLocalMode && (
+            <div className={activeTab === 'guard' ? '' : 'hidden'} aria-hidden={activeTab !== 'guard'}>
+              <TabFreezeGate active={activeTab === 'guard'}>
+                {featureUnlocked ? (
+                  <div className="space-y-2.5">
                     <div className="flex justify-end">
                       <button
                         type="button"
@@ -425,156 +483,184 @@ export default function App() {
                         <span>KUNCI TAB</span>
                       </button>
                     </div>
-                  )}
-                  <FloodView
-                    theme={theme}
-                    accounts={snapshot.accounts}
-                    floodRun={snapshot.floodRun}
-                    floodRoomInput={floodRoomInput}
-                    onChangeFloodRoomInput={setFloodRoomInput}
-                    onNotify={notify}
-                  />
-                </div>
-              ) : (
-                <PinLockCard
-                  theme={theme}
-                  tabLabel="FLOOD"
-                  onUnlocked={() => setFeatureUnlocked(true)}
-                  onNotify={notify}
-                />
-              )}
-            </TabFreezeGate>
-          </div>
-
-          <div className={activeTab === 'guard' ? '' : 'hidden'} aria-hidden={activeTab !== 'guard'}>
-            <TabFreezeGate active={activeTab === 'guard'}>
-              {featureUnlocked ? (
-                <div className="space-y-2.5">
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => void handleLockFeatures()}
-                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[11px] font-bold uppercase tracking-wider ${theme.darkBtn}`}
-                    >
-                      <Lock className="h-3 w-3" />
-                      <span>KUNCI TAB</span>
-                    </button>
+                    <GuardView
+                      theme={theme}
+                      guard={snapshot.guard}
+                      onNotify={notify}
+                    />
                   </div>
-                  <GuardView
+                ) : (
+                  <PinLockCard
                     theme={theme}
-                    guard={snapshot.guard}
+                    tabLabel="GUARD"
+                    onUnlocked={handleFeaturesUnlocked}
                     onNotify={notify}
                   />
-                </div>
-              ) : (
-                <PinLockCard
+                )}
+              </TabFreezeGate>
+            </div>
+          )}
+
+          {!isLocalMode && (
+            <div className={activeTab === 'flat' ? '' : 'hidden'} aria-hidden={activeTab !== 'flat'}>
+              <TabFreezeGate active={activeTab === 'flat'}>
+                <FlatView
                   theme={theme}
-                  tabLabel="GUARD"
-                  onUnlocked={() => setFeatureUnlocked(true)}
+                  bank={snapshot.bank}
+                  flatRun={snapshot.flatRun}
+                  accounts={snapshot.accounts}
+                  slots={slots}
                   onNotify={notify}
                 />
-              )}
-            </TabFreezeGate>
-          </div>
-
-          <div className={activeTab === 'flat' ? '' : 'hidden'} aria-hidden={activeTab !== 'flat'}>
-            <TabFreezeGate active={activeTab === 'flat'}>
-              <FlatView
-                theme={theme}
-                bank={snapshot.bank}
-                flatRun={snapshot.flatRun}
-                accounts={snapshot.accounts}
-                slots={slots}
-                onNotify={notify}
-              />
-            </TabFreezeGate>
-          </div>
+              </TabFreezeGate>
+            </div>
+          )}
         </main>
       </div>
 
       {showModeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="mode-select-title"
-            className={`w-full max-w-sm rounded-2xl border p-6 text-center space-y-5 ${theme.cardBg} ${theme.cardBorder}`}
+            className={`relative w-full max-w-[392px] overflow-hidden rounded-3xl border p-6 sm:p-7 text-center shadow-2xl ${theme.cardBg} ${theme.cardBorder} ${
+              theme.isDark ? 'shadow-black/60' : 'shadow-slate-900/20'
+            }`}
           >
-            <img
-              src="/assets/migsockpy-logo.png"
-              alt="MIGSOCKPY"
-              referrerPolicy="no-referrer"
-              className="mx-auto h-24 w-24 rounded-2xl border border-sky-500/35 bg-[#010A1B] object-cover shadow-lg shadow-sky-500/15"
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute -top-20 left-1/2 h-44 w-72 -translate-x-1/2 rounded-full blur-3xl ${
+                theme.isDark ? 'bg-sky-500/15' : 'bg-sky-400/20'
+              }`}
             />
-            <div className="space-y-1">
-              <h2
-                id="mode-select-title"
-                className={`text-sm font-extrabold uppercase tracking-wider ${theme.textPrimary}`}
-              >
-                Pilih Mode Koneksi
-              </h2>
-              <p className={`text-xs ${theme.textMuted}`}>
-                Tentukan koneksi yang akan digunakan
-              </p>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                aria-pressed={connectionMode === 'localhost'}
-                onClick={() => handleSelectMode('localhost')}
-                className={`flex flex-col items-center justify-center gap-2 rounded-xl border px-3 py-4 transition-transform active:scale-[0.98] ${
-                  connectionMode === 'localhost'
-                    ? `${theme.limeBtn} border-[#D6F943]`
-                    : `${theme.darkBtn} ${theme.cardBorder} hover:border-[#D6F943]`
-                }`}
-              >
-                <Laptop className="h-6 w-6" />
-                <span className="text-xs font-extrabold uppercase tracking-wider">
-                  LOCALHOST
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1 text-[10px] font-medium ${
-                    connectionMode === 'localhost' ? 'text-slate-900/80' : theme.textMuted
-                  }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      localBackendReady === true
-                        ? 'bg-emerald-500'
-                        : localBackendReady === false
-                          ? 'bg-rose-500'
-                          : 'bg-slate-400'
+            <div className="relative z-10 space-y-6">
+              <div className="space-y-4">
+                <div className="relative mx-auto w-fit">
+                  <img
+                    src="/assets/migsockpy-logo.png"
+                    alt="MIGSOCKPY"
+                    referrerPolicy="no-referrer"
+                    className={`h-24 w-24 rounded-2xl border bg-[#010A1B] object-cover shadow-xl ${
+                      theme.isDark
+                        ? 'border-sky-400/35 shadow-sky-950/60'
+                        : 'border-sky-500/30 shadow-slate-900/15'
                     }`}
                   />
-                  {localBackendReady === true
-                    ? 'Lokal Siap'
-                    : localBackendReady === false
-                      ? 'Belum Aktif'
-                      : 'Koneksi Perangkat'}
-                </span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={connectionMode === 'server'}
-                onClick={() => handleSelectMode('server')}
-                className={`flex flex-col items-center justify-center gap-2 rounded-xl border px-3 py-4 transition-transform active:scale-[0.98] ${
-                  connectionMode === 'server'
-                    ? `${theme.limeBtn} border-[#D6F943]`
-                    : `${theme.darkBtn} ${theme.cardBorder} hover:border-[#D6F943]`
-                }`}
-              >
-                <Server className="h-6 w-6" />
-                <span className="text-xs font-extrabold uppercase tracking-wider">
-                  SERVER
-                </span>
-                <span
-                  className={`text-[10px] font-medium ${
-                    connectionMode === 'server' ? 'text-slate-900/80' : theme.textMuted
+                </div>
+                <h2
+                  id="mode-select-title"
+                  className={`text-lg font-extrabold uppercase tracking-[0.12em] text-balance ${theme.textPrimary}`}
+                >
+                  PILIH PENGGUNAAN
+                </h2>
+              </div>
+
+              <div className="grid grid-cols-2 items-stretch gap-3.5">
+                <button
+                  type="button"
+                  aria-pressed={connectionMode === 'localhost'}
+                  onClick={() => handleSelectMode('localhost')}
+                  className={`group relative flex min-h-[156px] flex-col items-center justify-center gap-3 rounded-2xl border px-3 py-5 transition-[transform,border-color,background-color,box-shadow] duration-150 hover:-translate-y-0.5 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D6F943] focus-visible:ring-offset-2 ${
+                    connectionMode === 'localhost'
+                      ? theme.isDark
+                        ? 'border-[#D6F943] bg-[#D6F943] text-[#090D16] shadow-lg shadow-[#D6F943]/20 focus-visible:ring-offset-[#0D1320]'
+                        : 'border-[#A3CC0E] bg-[#BFE81E] text-slate-950 shadow-lg shadow-[#BFE81E]/30 focus-visible:ring-offset-white'
+                      : theme.isDark
+                        ? 'border-white/10 bg-white/[0.03] text-slate-100 hover:border-amber-400/60 hover:bg-amber-500/[0.07] focus-visible:ring-offset-[#0D1320]'
+                        : 'border-slate-200 bg-slate-50 text-slate-900 hover:border-amber-400 hover:bg-amber-50/60 focus-visible:ring-offset-white'
                   }`}
                 >
-                  Koneksi VPS
-                </span>
-              </button>
+                  {connectionMode === 'localhost' && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute right-2.5 top-2.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/15"
+                    >
+                      <Check className="h-3.5 w-3.5 stroke-[2.75]" />
+                    </span>
+                  )}
+                  <span
+                    className={`flex h-14 w-14 items-center justify-center rounded-2xl border transition-transform duration-150 group-hover:scale-105 ${
+                      connectionMode === 'localhost'
+                        ? 'border-black/10 bg-black/10 text-[#090D16]'
+                        : theme.isDark
+                          ? 'border-amber-500/25 bg-amber-500/15 text-amber-400'
+                          : 'border-amber-200 bg-amber-100/80 text-amber-600'
+                    }`}
+                  >
+                    <Flame className="h-7 w-7 stroke-[2.2]" />
+                  </span>
+                  <div className="space-y-0.5">
+                    <span className="block text-sm font-extrabold uppercase tracking-[0.08em]">
+                      FLOOD
+                    </span>
+                    <span
+                      className={`block text-[11px] font-medium ${
+                        connectionMode === 'localhost'
+                          ? 'text-[#090D16]/75'
+                          : localBackendReady === false
+                            ? theme.isDark
+                              ? 'text-rose-400'
+                              : 'text-rose-600'
+                            : theme.textMuted
+                      }`}
+                    >
+                      {localBackendReady === true
+                        ? 'Lokal · Siap'
+                        : localBackendReady === false
+                          ? 'Lokal · Belum Aktif'
+                          : 'Mode Lokal'}
+                    </span>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  aria-pressed={connectionMode === 'server'}
+                  onClick={() => handleSelectMode('server')}
+                  className={`group relative flex min-h-[156px] flex-col items-center justify-center gap-3 rounded-2xl border px-3 py-5 transition-[transform,border-color,background-color,box-shadow] duration-150 hover:-translate-y-0.5 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D6F943] focus-visible:ring-offset-2 ${
+                    connectionMode === 'server'
+                      ? theme.isDark
+                        ? 'border-[#D6F943] bg-[#D6F943] text-[#090D16] shadow-lg shadow-[#D6F943]/20 focus-visible:ring-offset-[#0D1320]'
+                        : 'border-[#A3CC0E] bg-[#BFE81E] text-slate-950 shadow-lg shadow-[#BFE81E]/30 focus-visible:ring-offset-white'
+                      : theme.isDark
+                        ? 'border-white/10 bg-white/[0.03] text-slate-100 hover:border-sky-400/60 hover:bg-sky-500/[0.07] focus-visible:ring-offset-[#0D1320]'
+                        : 'border-slate-200 bg-slate-50 text-slate-900 hover:border-sky-400 hover:bg-sky-50/60 focus-visible:ring-offset-white'
+                  }`}
+                >
+                  {connectionMode === 'server' && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute right-2.5 top-2.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/15"
+                    >
+                      <Check className="h-3.5 w-3.5 stroke-[2.75]" />
+                    </span>
+                  )}
+                  <span
+                    className={`flex h-14 w-14 items-center justify-center rounded-2xl border transition-transform duration-150 group-hover:scale-105 ${
+                      connectionMode === 'server'
+                        ? 'border-black/10 bg-black/10 text-[#090D16]'
+                        : theme.isDark
+                          ? 'border-sky-500/25 bg-sky-500/15 text-sky-400'
+                          : 'border-sky-200 bg-sky-100/80 text-sky-600'
+                    }`}
+                  >
+                    <Swords className="h-7 w-7 stroke-[2.2]" />
+                  </span>
+                  <div className="space-y-0.5">
+                    <span className="block text-sm font-extrabold uppercase tracking-[0.08em]">
+                      DUEL
+                    </span>
+                    <span
+                      className={`block text-[11px] font-medium ${
+                        connectionMode === 'server' ? 'text-[#090D16]/75' : theme.textMuted
+                      }`}
+                    >
+                      Mode Server
+                    </span>
+                  </div>
+                </button>
+              </div>
             </div>
           </div>
         </div>

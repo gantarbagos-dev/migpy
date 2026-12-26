@@ -49,7 +49,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 		if (link.ep) return;
 		link.ep = true;
 		const fetchOpts = getFetchOpts(link);
-		fetch(link.href, fetchOpts);
+		fetch(link.href, fetchOpts).catch(() => {});
 	}
 })();
 // node_modules/scheduler/cjs/scheduler.production.js
@@ -105,18 +105,7 @@ var require_scheduler_production = /* @__PURE__ */ __commonJSMin(((exports) => {
 			return localDate.now() - initialTime;
 		};
 	}
-	var taskQueue = [];
-	var timerQueue = [];
-	var taskIdCounter = 1;
-	var currentTask = null;
-	var currentPriorityLevel = 3;
-	var isPerformingWork = !1;
-	var isHostCallbackScheduled = !1;
-	var isHostTimeoutScheduled = !1;
-	var needsPaint = !1;
-	var localSetTimeout = "function" === typeof setTimeout ? setTimeout : null;
-	var localClearTimeout = "function" === typeof clearTimeout ? clearTimeout : null;
-	var localSetImmediate = "undefined" !== typeof setImmediate ? setImmediate : null;
+	var taskQueue = [], timerQueue = [], taskIdCounter = 1, currentTask = null, currentPriorityLevel = 3, isPerformingWork = !1, isHostCallbackScheduled = !1, isHostTimeoutScheduled = !1, needsPaint = !1, localSetTimeout = "function" === typeof setTimeout ? setTimeout : null, localClearTimeout = "function" === typeof clearTimeout ? clearTimeout : null, localSetImmediate = "undefined" !== typeof setImmediate ? setImmediate : null;
 	function advanceTimers(currentTime) {
 		for (var timer = peek(timerQueue); null !== timer;) {
 			if (null === timer.callback) pop(timerQueue);
@@ -134,10 +123,7 @@ var require_scheduler_production = /* @__PURE__ */ __commonJSMin(((exports) => {
 			null !== firstTimer && requestHostTimeout(handleTimeout, firstTimer.startTime - currentTime);
 		}
 	}
-	var isMessageLoopRunning = !1;
-	var taskTimeoutID = -1;
-	var frameInterval = 5;
-	var startTime = -1;
+	var isMessageLoopRunning = !1, taskTimeoutID = -1, frameInterval = 5, startTime = -1;
 	function shouldYieldToHost() {
 		return needsPaint ? !0 : exports.unstable_now() - startTime < frameInterval ? !1 : !0;
 	}
@@ -321,20 +307,7 @@ var require_scheduler = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 * LICENSE file in the root directory of this source tree.
 */
 var require_react_production = /* @__PURE__ */ __commonJSMin(((exports) => {
-	var REACT_ELEMENT_TYPE = Symbol.for("react.transitional.element");
-	var REACT_PORTAL_TYPE = Symbol.for("react.portal");
-	var REACT_FRAGMENT_TYPE = Symbol.for("react.fragment");
-	var REACT_STRICT_MODE_TYPE = Symbol.for("react.strict_mode");
-	var REACT_PROFILER_TYPE = Symbol.for("react.profiler");
-	var REACT_CONSUMER_TYPE = Symbol.for("react.consumer");
-	var REACT_CONTEXT_TYPE = Symbol.for("react.context");
-	var REACT_FORWARD_REF_TYPE = Symbol.for("react.forward_ref");
-	var REACT_SUSPENSE_TYPE = Symbol.for("react.suspense");
-	var REACT_MEMO_TYPE = Symbol.for("react.memo");
-	var REACT_LAZY_TYPE = Symbol.for("react.lazy");
-	var REACT_ACTIVITY_TYPE = Symbol.for("react.activity");
-	var REACT_VIEW_TRANSITION_TYPE = Symbol.for("react.view_transition");
-	var MAYBE_ITERATOR_SYMBOL = Symbol.iterator;
+	var REACT_ELEMENT_TYPE = Symbol.for("react.transitional.element"), REACT_PORTAL_TYPE = Symbol.for("react.portal"), REACT_FRAGMENT_TYPE = Symbol.for("react.fragment"), REACT_STRICT_MODE_TYPE = Symbol.for("react.strict_mode"), REACT_PROFILER_TYPE = Symbol.for("react.profiler"), REACT_CONSUMER_TYPE = Symbol.for("react.consumer"), REACT_CONTEXT_TYPE = Symbol.for("react.context"), REACT_FORWARD_REF_TYPE = Symbol.for("react.forward_ref"), REACT_SUSPENSE_TYPE = Symbol.for("react.suspense"), REACT_MEMO_TYPE = Symbol.for("react.memo"), REACT_LAZY_TYPE = Symbol.for("react.lazy"), REACT_ACTIVITY_TYPE = Symbol.for("react.activity"), REACT_VIEW_TRANSITION_TYPE = Symbol.for("react.view_transition"), MAYBE_ITERATOR_SYMBOL = Symbol.iterator;
 	function getIteratorFn(maybeIterable) {
 		if (null === maybeIterable || "object" !== typeof maybeIterable) return null;
 		maybeIterable = MAYBE_ITERATOR_SYMBOL && maybeIterable[MAYBE_ITERATOR_SYMBOL] || maybeIterable["@@iterator"];
@@ -347,9 +320,7 @@ var require_react_production = /* @__PURE__ */ __commonJSMin(((exports) => {
 		enqueueForceUpdate: function() {},
 		enqueueReplaceState: function() {},
 		enqueueSetState: function() {}
-	};
-	var assign = Object.assign;
-	var emptyObject = {};
+	}, assign = Object.assign, emptyObject = {};
 	function Component(props, context, updater) {
 		this.props = props;
 		this.context = context;
@@ -383,8 +354,7 @@ var require_react_production = /* @__PURE__ */ __commonJSMin(((exports) => {
 		A: null,
 		T: null,
 		S: null
-	};
-	var hasOwnProperty = Object.prototype.hasOwnProperty;
+	}, hasOwnProperty = Object.prototype.hasOwnProperty;
 	function ReactElement(type, key, props) {
 		var refProp = props.ref;
 		return {
@@ -737,10 +707,7 @@ var require_react_dom_production = /* @__PURE__ */ __commonJSMin(((exports) => {
 		},
 		p: 0,
 		findDOMNode: null
-	};
-	var REACT_PORTAL_TYPE = Symbol.for("react.portal");
-	var REACT_RECOVERABLE_TYPE = Symbol.for("react.recoverable");
-	var REACT_OPTIMISTIC_KEY = Symbol.for("react.optimistic_key");
+	}, REACT_PORTAL_TYPE = Symbol.for("react.portal"), REACT_RECOVERABLE_TYPE = Symbol.for("react.recoverable"), REACT_OPTIMISTIC_KEY = Symbol.for("react.optimistic_key");
 	function createPortal$1(children, containerInfo, implementation) {
 		var key = 3 < arguments.length && void 0 !== arguments[3] ? arguments[3] : null;
 		return {
@@ -876,9 +843,7 @@ var require_react_dom = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 * LICENSE file in the root directory of this source tree.
 */
 var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((exports) => {
-	var Scheduler = require_scheduler();
-	var React = require_react();
-	var ReactDOM = require_react_dom();
+	var Scheduler = require_scheduler(), React = require_react(), ReactDOM = require_react_dom();
 	function formatProdErrorMessage(code) {
 		var url = "https://react.dev/errors/" + code;
 		if (1 < arguments.length) {
@@ -1041,8 +1006,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 			default: throw Error(formatProdErrorMessage(559));
 		}
 	}
-	var searchTarget = null;
-	var searchBoundary = null;
+	var searchTarget = null, searchBoundary = null;
 	function isFiberPrecedingCheck(child, target, boundary) {
 		return child === boundary ? !0 : child === target ? (searchTarget = child, !0) : !1;
 	}
@@ -1069,26 +1033,9 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		}
 		return null;
 	}
-	var assign = Object.assign;
-	var REACT_LEGACY_ELEMENT_TYPE = Symbol.for("react.element");
-	var REACT_ELEMENT_TYPE = Symbol.for("react.transitional.element");
-	var REACT_PORTAL_TYPE = Symbol.for("react.portal");
-	var REACT_FRAGMENT_TYPE = Symbol.for("react.fragment");
-	var REACT_STRICT_MODE_TYPE = Symbol.for("react.strict_mode");
-	var REACT_PROFILER_TYPE = Symbol.for("react.profiler");
-	var REACT_CONSUMER_TYPE = Symbol.for("react.consumer");
-	var REACT_CONTEXT_TYPE = Symbol.for("react.context");
-	var REACT_FORWARD_REF_TYPE = Symbol.for("react.forward_ref");
-	var REACT_SUSPENSE_TYPE = Symbol.for("react.suspense");
-	var REACT_SUSPENSE_LIST_TYPE = Symbol.for("react.suspense_list");
-	var REACT_MEMO_TYPE = Symbol.for("react.memo");
-	var REACT_LAZY_TYPE = Symbol.for("react.lazy");
-	var REACT_ACTIVITY_TYPE = Symbol.for("react.activity");
-	var REACT_LEGACY_HIDDEN_TYPE = Symbol.for("react.legacy_hidden");
-	var REACT_MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
-	var REACT_VIEW_TRANSITION_TYPE = Symbol.for("react.view_transition");
-	var REACT_RECOVERABLE_TYPE = Symbol.for("react.recoverable");
-	var MAYBE_ITERATOR_SYMBOL = Symbol.iterator;
+	var assign = Object.assign, REACT_LEGACY_ELEMENT_TYPE = Symbol.for("react.element"), REACT_ELEMENT_TYPE = Symbol.for("react.transitional.element"), REACT_PORTAL_TYPE = Symbol.for("react.portal"), REACT_FRAGMENT_TYPE = Symbol.for("react.fragment"), REACT_STRICT_MODE_TYPE = Symbol.for("react.strict_mode"), REACT_PROFILER_TYPE = Symbol.for("react.profiler"), REACT_CONSUMER_TYPE = Symbol.for("react.consumer"), REACT_CONTEXT_TYPE = Symbol.for("react.context"), REACT_FORWARD_REF_TYPE = Symbol.for("react.forward_ref"), REACT_SUSPENSE_TYPE = Symbol.for("react.suspense"), REACT_SUSPENSE_LIST_TYPE = Symbol.for("react.suspense_list"), REACT_MEMO_TYPE = Symbol.for("react.memo"), REACT_LAZY_TYPE = Symbol.for("react.lazy");
+	var REACT_ACTIVITY_TYPE = Symbol.for("react.activity"), REACT_LEGACY_HIDDEN_TYPE = Symbol.for("react.legacy_hidden");
+	var REACT_MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel"), REACT_VIEW_TRANSITION_TYPE = Symbol.for("react.view_transition"), REACT_RECOVERABLE_TYPE = Symbol.for("react.recoverable"), MAYBE_ITERATOR_SYMBOL = Symbol.iterator;
 	function getIteratorFn(maybeIterable) {
 		if (null === maybeIterable || "object" !== typeof maybeIterable) return null;
 		maybeIterable = MAYBE_ITERATOR_SYMBOL && maybeIterable[MAYBE_ITERATOR_SYMBOL] || maybeIterable["@@iterator"];
@@ -1127,17 +1074,12 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		}
 		return null;
 	}
-	var isArrayImpl = Array.isArray;
-	var ReactSharedInternals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
-	var ReactDOMSharedInternals = ReactDOM.__DOM_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
-	var sharedNotPendingObject = {
+	var isArrayImpl = Array.isArray, ReactSharedInternals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE, ReactDOMSharedInternals = ReactDOM.__DOM_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE, sharedNotPendingObject = {
 		pending: !1,
 		data: null,
 		method: null,
 		action: null
-	};
-	var valueStack = [];
-	var index = -1;
+	}, valueStack = [], index = -1;
 	function createCursor(defaultValue) {
 		return { current: defaultValue };
 	}
@@ -1149,10 +1091,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		valueStack[index] = cursor.current;
 		cursor.current = value;
 	}
-	var contextStackCursor = createCursor(null);
-	var contextFiberStackCursor = createCursor(null);
-	var rootInstanceStackCursor = createCursor(null);
-	var hostTransitionProviderCursor = createCursor(null);
+	var contextStackCursor = createCursor(null), contextFiberStackCursor = createCursor(null), rootInstanceStackCursor = createCursor(null), hostTransitionProviderCursor = createCursor(null);
 	function pushHostContainer(fiber, nextRootInstance) {
 		push(rootInstanceStackCursor, nextRootInstance);
 		push(contextFiberStackCursor, fiber);
@@ -1192,8 +1131,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		contextFiberStackCursor.current === fiber && (pop(contextStackCursor), pop(contextFiberStackCursor));
 		hostTransitionProviderCursor.current === fiber && (pop(hostTransitionProviderCursor), HostTransitionContext._currentValue = sharedNotPendingObject);
 	}
-	var prefix;
-	var suffix;
+	var prefix, suffix;
 	function describeBuiltInComponentFrame(name) {
 		if (void 0 === prefix) try {
 			throw Error();
@@ -1314,38 +1252,19 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 			return "\nError generating stack: " + x.message + "\n" + x.stack;
 		}
 	}
-	var hasOwnProperty = Object.prototype.hasOwnProperty;
-	var scheduleCallback$3 = Scheduler.unstable_scheduleCallback;
-	var cancelCallback$1 = Scheduler.unstable_cancelCallback;
-	var shouldYield = Scheduler.unstable_shouldYield;
-	var requestPaint = Scheduler.unstable_requestPaint;
-	var now = Scheduler.unstable_now;
-	var getCurrentPriorityLevel = Scheduler.unstable_getCurrentPriorityLevel;
-	var ImmediatePriority = Scheduler.unstable_ImmediatePriority;
-	var UserBlockingPriority = Scheduler.unstable_UserBlockingPriority;
-	var NormalPriority$1 = Scheduler.unstable_NormalPriority;
-	var LowPriority = Scheduler.unstable_LowPriority;
-	var IdlePriority = Scheduler.unstable_IdlePriority;
-	var log$1 = Scheduler.log;
-	var unstable_setDisableYieldValue = Scheduler.unstable_setDisableYieldValue;
-	var rendererID = null;
-	var injectedHook = null;
+	var hasOwnProperty = Object.prototype.hasOwnProperty, scheduleCallback$3 = Scheduler.unstable_scheduleCallback, cancelCallback$1 = Scheduler.unstable_cancelCallback, shouldYield = Scheduler.unstable_shouldYield, requestPaint = Scheduler.unstable_requestPaint, now = Scheduler.unstable_now, getCurrentPriorityLevel = Scheduler.unstable_getCurrentPriorityLevel, ImmediatePriority = Scheduler.unstable_ImmediatePriority, UserBlockingPriority = Scheduler.unstable_UserBlockingPriority, NormalPriority$1 = Scheduler.unstable_NormalPriority, LowPriority = Scheduler.unstable_LowPriority, IdlePriority = Scheduler.unstable_IdlePriority, log$1 = Scheduler.log, unstable_setDisableYieldValue = Scheduler.unstable_setDisableYieldValue, rendererID = null, injectedHook = null;
 	function setIsStrictModeForDevtools(newIsStrictMode) {
 		"function" === typeof log$1 && unstable_setDisableYieldValue(newIsStrictMode);
 		if (injectedHook && "function" === typeof injectedHook.setStrictMode) try {
 			injectedHook.setStrictMode(rendererID, newIsStrictMode);
 		} catch (err) {}
 	}
-	var clz32 = Math.clz32 ? Math.clz32 : clz32Fallback;
-	var log = Math.log;
-	var LN2 = Math.LN2;
+	var clz32 = Math.clz32 ? Math.clz32 : clz32Fallback, log = Math.log, LN2 = Math.LN2;
 	function clz32Fallback(x) {
 		x >>>= 0;
 		return 0 === x ? 32 : 31 - (log(x) / LN2 | 0) | 0;
 	}
-	var nextTransitionUpdateLane = 256;
-	var nextTransitionDeferredLane = 262144;
-	var nextRetryLane = 4194304;
+	var nextTransitionUpdateLane = 256, nextTransitionDeferredLane = 262144, nextRetryLane = 4194304;
 	function getHighestPriorityLanes(lanes) {
 		var pendingSyncLanes = lanes & 42;
 		if (0 !== pendingSyncLanes) return pendingSyncLanes;
@@ -1557,16 +1476,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 			ReactDOMSharedInternals.p = previousPriority;
 		}
 	}
-	var randomKey = Math.random().toString(36).slice(2);
-	var internalInstanceKey = "__reactFiber$" + randomKey;
-	var internalPropsKey = "__reactProps$" + randomKey;
-	var internalContainerInstanceKey = "__reactContainer$" + randomKey;
-	var internalEventHandlersKey = "__reactEvents$" + randomKey;
-	var internalEventHandlerListenersKey = "__reactListeners$" + randomKey;
-	var internalEventHandlesSetKey = "__reactHandles$" + randomKey;
-	var internalRootNodeResourcesKey = "__reactResources$" + randomKey;
-	var internalHoistableMarker = "__reactMarker$" + randomKey;
-	var internalLoadPendingKey = "__reactLoad$" + randomKey;
+	var randomKey = Math.random().toString(36).slice(2), internalInstanceKey = "__reactFiber$" + randomKey, internalPropsKey = "__reactProps$" + randomKey, internalContainerInstanceKey = "__reactContainer$" + randomKey, internalEventHandlersKey = "__reactEvents$" + randomKey, internalEventHandlerListenersKey = "__reactListeners$" + randomKey, internalEventHandlesSetKey = "__reactHandles$" + randomKey, internalRootNodeResourcesKey = "__reactResources$" + randomKey, internalHoistableMarker = "__reactMarker$" + randomKey, internalLoadPendingKey = "__reactLoad$" + randomKey;
 	function detachDeletedInstance(node) {
 		delete node[internalInstanceKey];
 		delete node[internalPropsKey];
@@ -1616,8 +1526,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 	function clearPendingLoadOnNode(node) {
 		node[internalLoadPendingKey] = void 0;
 	}
-	var allNativeEvents = /* @__PURE__ */ new Set();
-	var registrationNameDependencies = {};
+	var allNativeEvents = /* @__PURE__ */ new Set(), registrationNameDependencies = {};
 	function registerTwoPhaseEvent(registrationName, dependencies) {
 		registerDirectEvent(registrationName, dependencies);
 		registerDirectEvent(registrationName + "Capture", dependencies);
@@ -1626,9 +1535,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		registrationNameDependencies[registrationName] = dependencies;
 		for (registrationName = 0; registrationName < dependencies.length; registrationName++) allNativeEvents.add(dependencies[registrationName]);
 	}
-	var VALID_ATTRIBUTE_NAME_REGEX = RegExp("^[:A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD][:A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\-.0-9\\u00B7\\u0300-\\u036F\\u203F-\\u2040]*$");
-	var illegalAttributeNameCache = {};
-	var validatedAttributeNameCache = {};
+	var VALID_ATTRIBUTE_NAME_REGEX = RegExp("^[:A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD][:A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\-.0-9\\u00B7\\u0300-\\u036F\\u203F-\\u2040]*$"), illegalAttributeNameCache = {}, validatedAttributeNameCache = {};
 	function isAttributeNameSafe(attributeName) {
 		if (hasOwnProperty.call(validatedAttributeNameCache, attributeName)) return !0;
 		if (hasOwnProperty.call(illegalAttributeNameCache, attributeName)) return !1;
@@ -1952,8 +1859,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		["writingMode", "writing-mode"],
 		["xmlnsXlink", "xmlns:xlink"],
 		["xHeight", "x-height"]
-	]);
-	var isJavaScriptProtocol = /^[\u0000-\u001F ]*j[\r\n\t]*a[\r\n\t]*v[\r\n\t]*a[\r\n\t]*s[\r\n\t]*c[\r\n\t]*r[\r\n\t]*i[\r\n\t]*p[\r\n\t]*t[\r\n\t]*:/i;
+	]), isJavaScriptProtocol = /^[\u0000-\u001F ]*j[\r\n\t]*a[\r\n\t]*v[\r\n\t]*a[\r\n\t]*s[\r\n\t]*c[\r\n\t]*r[\r\n\t]*i[\r\n\t]*p[\r\n\t]*t[\r\n\t]*:/i;
 	function sanitizeURL(url) {
 		return isJavaScriptProtocol.test("" + url) ? "javascript:throw new Error('React has blocked a javascript: URL as a security precaution.')" : url;
 	}
@@ -1964,8 +1870,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		nativeEvent.correspondingUseElement && (nativeEvent = nativeEvent.correspondingUseElement);
 		return 3 === nativeEvent.nodeType ? nativeEvent.parentNode : nativeEvent;
 	}
-	var restoreTarget = null;
-	var restoreQueue = null;
+	var restoreTarget = null, restoreQueue = null;
 	function restoreStateOfTarget(target) {
 		var internalInstance = getInstanceFromNode(target);
 		if (internalInstance && (target = internalInstance.stateNode)) {
@@ -2034,8 +1939,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		if (stateNode && "function" !== typeof stateNode) throw Error(formatProdErrorMessage(231, registrationName, typeof stateNode));
 		return stateNode;
 	}
-	var canUseDOM = !("undefined" === typeof window || "undefined" === typeof window.document || "undefined" === typeof window.document.createElement);
-	var passiveBrowserEventsSupported = !1;
+	var canUseDOM = !("undefined" === typeof window || "undefined" === typeof window.document || "undefined" === typeof window.document.createElement), passiveBrowserEventsSupported = !1;
 	if (canUseDOM) try {
 		var options = {};
 		Object.defineProperty(options, "passive", { get: function() {
@@ -2046,9 +1950,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 	} catch (e) {
 		passiveBrowserEventsSupported = !1;
 	}
-	var root = null;
-	var startText = null;
-	var fallbackText = null;
+	var root = null, startText = null, fallbackText = null;
 	function getData() {
 		if (fallbackText) return fallbackText;
 		var start, startValue = startText, startLength = startValue.length, end, endValue = "value" in root ? root.value : root.textContent, endLength = endValue.length;
@@ -2106,17 +2008,10 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		},
 		defaultPrevented: 0,
 		isTrusted: 0
-	};
-	var SyntheticEvent = createSyntheticEvent(EventInterface);
-	var UIEventInterface = assign({}, EventInterface, {
+	}, SyntheticEvent = createSyntheticEvent(EventInterface), UIEventInterface = assign({}, EventInterface, {
 		view: 0,
 		detail: 0
-	});
-	var SyntheticUIEvent = createSyntheticEvent(UIEventInterface);
-	var lastMovementX;
-	var lastMovementY;
-	var lastMouseEvent;
-	var MouseEventInterface = assign({}, UIEventInterface, {
+	}), SyntheticUIEvent = createSyntheticEvent(UIEventInterface), lastMovementX, lastMovementY, lastMouseEvent, MouseEventInterface = assign({}, UIEventInterface, {
 		screenX: 0,
 		screenY: 0,
 		clientX: 0,
@@ -2141,20 +2036,13 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		movementY: function(event) {
 			return "movementY" in event ? event.movementY : lastMovementY;
 		}
-	});
-	var SyntheticMouseEvent = createSyntheticEvent(MouseEventInterface);
-	var SyntheticDragEvent = createSyntheticEvent(assign({}, MouseEventInterface, { dataTransfer: 0 }));
-	var SyntheticFocusEvent = createSyntheticEvent(assign({}, UIEventInterface, { relatedTarget: 0 }));
-	var SyntheticAnimationEvent = createSyntheticEvent(assign({}, EventInterface, {
+	}), SyntheticMouseEvent = createSyntheticEvent(MouseEventInterface), SyntheticDragEvent = createSyntheticEvent(assign({}, MouseEventInterface, { dataTransfer: 0 })), SyntheticFocusEvent = createSyntheticEvent(assign({}, UIEventInterface, { relatedTarget: 0 })), SyntheticAnimationEvent = createSyntheticEvent(assign({}, EventInterface, {
 		animationName: 0,
 		elapsedTime: 0,
 		pseudoElement: 0
-	}));
-	var SyntheticClipboardEvent = createSyntheticEvent(assign({}, EventInterface, { clipboardData: function(event) {
+	})), SyntheticClipboardEvent = createSyntheticEvent(assign({}, EventInterface, { clipboardData: function(event) {
 		return "clipboardData" in event ? event.clipboardData : window.clipboardData;
-	} }));
-	var SyntheticCompositionEvent = createSyntheticEvent(assign({}, EventInterface, { data: 0 }));
-	var normalizeKey = {
+	} })), SyntheticCompositionEvent = createSyntheticEvent(assign({}, EventInterface, { data: 0 })), normalizeKey = {
 		Esc: "Escape",
 		Spacebar: " ",
 		Left: "ArrowLeft",
@@ -2167,8 +2055,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		Apps: "ContextMenu",
 		Scroll: "ScrollLock",
 		MozPrintableKey: "Unidentified"
-	};
-	var translateToKey = {
+	}, translateToKey = {
 		8: "Backspace",
 		9: "Tab",
 		12: "Clear",
@@ -2205,8 +2092,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		144: "NumLock",
 		145: "ScrollLock",
 		224: "Meta"
-	};
-	var modifierKeyToProp = {
+	}, modifierKeyToProp = {
 		Alt: "altKey",
 		Control: "ctrlKey",
 		Meta: "metaKey",
@@ -2245,8 +2131,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		which: function(event) {
 			return "keypress" === event.type ? getEventCharCode(event) : "keydown" === event.type || "keyup" === event.type ? event.keyCode : 0;
 		}
-	}));
-	var SyntheticPointerEvent = createSyntheticEvent(assign({}, MouseEventInterface, {
+	})), SyntheticPointerEvent = createSyntheticEvent(assign({}, MouseEventInterface, {
 		pointerId: 0,
 		width: 0,
 		height: 0,
@@ -2257,9 +2142,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		twist: 0,
 		pointerType: 0,
 		isPrimary: 0
-	}));
-	var SyntheticSubmitEvent = createSyntheticEvent(assign({}, EventInterface, { submitter: 0 }));
-	var SyntheticTouchEvent = createSyntheticEvent(assign({}, UIEventInterface, {
+	})), SyntheticSubmitEvent = createSyntheticEvent(assign({}, EventInterface, { submitter: 0 })), SyntheticTouchEvent = createSyntheticEvent(assign({}, UIEventInterface, {
 		touches: 0,
 		targetTouches: 0,
 		changedTouches: 0,
@@ -2268,13 +2151,11 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		ctrlKey: 0,
 		shiftKey: 0,
 		getModifierState: getEventModifierState
-	}));
-	var SyntheticTransitionEvent = createSyntheticEvent(assign({}, EventInterface, {
+	})), SyntheticTransitionEvent = createSyntheticEvent(assign({}, EventInterface, {
 		propertyName: 0,
 		elapsedTime: 0,
 		pseudoElement: 0
-	}));
-	var SyntheticWheelEvent = createSyntheticEvent(assign({}, MouseEventInterface, {
+	})), SyntheticWheelEvent = createSyntheticEvent(assign({}, MouseEventInterface, {
 		deltaX: function(event) {
 			return "deltaX" in event ? event.deltaX : "wheelDeltaX" in event ? -event.wheelDeltaX : 0;
 		},
@@ -2283,25 +2164,18 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		},
 		deltaZ: 0,
 		deltaMode: 0
-	}));
-	var SyntheticToggleEvent = createSyntheticEvent(assign({}, EventInterface, {
+	})), SyntheticToggleEvent = createSyntheticEvent(assign({}, EventInterface, {
 		newState: 0,
 		oldState: 0,
 		source: 0
-	}));
-	var END_KEYCODES = [
+	})), END_KEYCODES = [
 		9,
 		13,
 		27,
 		32
-	];
-	var canUseCompositionEvent = canUseDOM && "CompositionEvent" in window;
-	var documentMode = null;
+	], canUseCompositionEvent = canUseDOM && "CompositionEvent" in window, documentMode = null;
 	canUseDOM && "documentMode" in document && (documentMode = document.documentMode);
-	var canUseTextInputEvent = canUseDOM && "TextEvent" in window && !documentMode;
-	var useFallbackCompositionData = canUseDOM && (!canUseCompositionEvent || documentMode && 8 < documentMode && 11 >= documentMode);
-	var SPACEBAR_CHAR = String.fromCharCode(32);
-	var hasSpaceKeypress = !1;
+	var canUseTextInputEvent = canUseDOM && "TextEvent" in window && !documentMode, useFallbackCompositionData = canUseDOM && (!canUseCompositionEvent || documentMode && 8 < documentMode && 11 >= documentMode), SPACEBAR_CHAR = String.fromCharCode(32), hasSpaceKeypress = !1;
 	function isFallbackCompositionEnd(domEventName, nativeEvent) {
 		switch (domEventName) {
 			case "keyup": return -1 !== END_KEYCODES.indexOf(nativeEvent.keyCode);
@@ -2371,8 +2245,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 			listeners: inst
 		}));
 	}
-	var activeElement$1 = null;
-	var activeElementInst$1 = null;
+	var activeElement$1 = null, activeElementInst$1 = null;
 	function runEventInBatch(dispatchQueue) {
 		processDispatchQueue(dispatchQueue, 0);
 	}
@@ -2492,11 +2365,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		var nodeName = elem && elem.nodeName && elem.nodeName.toLowerCase();
 		return nodeName && ("input" === nodeName && ("text" === elem.type || "search" === elem.type || "tel" === elem.type || "url" === elem.type || "password" === elem.type) || "textarea" === nodeName || "true" === elem.contentEditable);
 	}
-	var skipSelectionChangeEvent = canUseDOM && "documentMode" in document && 11 >= document.documentMode;
-	var activeElement = null;
-	var activeElementInst = null;
-	var lastSelection = null;
-	var mouseDown = !1;
+	var skipSelectionChangeEvent = canUseDOM && "documentMode" in document && 11 >= document.documentMode, activeElement = null, activeElementInst = null, lastSelection = null, mouseDown = !1;
 	function constructSelectEvent(dispatchQueue, nativeEvent, nativeEventTarget) {
 		var doc = nativeEventTarget.window === nativeEventTarget ? nativeEventTarget.document : 9 === nativeEventTarget.nodeType ? nativeEventTarget : nativeEventTarget.ownerDocument;
 		mouseDown || null == activeElement || activeElement !== getActiveElement(doc) || (doc = activeElement, "selectionStart" in doc && hasSelectionCapabilities(doc) ? doc = {
@@ -2527,9 +2396,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		transitionstart: makePrefixMap("Transition", "TransitionStart"),
 		transitioncancel: makePrefixMap("Transition", "TransitionCancel"),
 		transitionend: makePrefixMap("Transition", "TransitionEnd")
-	};
-	var prefixedEventNames = {};
-	var style = {};
+	}, prefixedEventNames = {}, style = {};
 	canUseDOM && (style = document.createElement("div").style, "AnimationEvent" in window || (delete vendorPrefixes.animationend.animation, delete vendorPrefixes.animationiteration.animation, delete vendorPrefixes.animationstart.animation), "TransitionEvent" in window || delete vendorPrefixes.transitionend.transition);
 	function getVendorPrefixedEventName(eventName) {
 		if (prefixedEventNames[eventName]) return prefixedEventNames[eventName];
@@ -2538,15 +2405,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		for (styleProp in prefixMap) if (prefixMap.hasOwnProperty(styleProp) && styleProp in style) return prefixedEventNames[eventName] = prefixMap[styleProp];
 		return eventName;
 	}
-	var ANIMATION_END = getVendorPrefixedEventName("animationend");
-	var ANIMATION_ITERATION = getVendorPrefixedEventName("animationiteration");
-	var ANIMATION_START = getVendorPrefixedEventName("animationstart");
-	var TRANSITION_RUN = getVendorPrefixedEventName("transitionrun");
-	var TRANSITION_START = getVendorPrefixedEventName("transitionstart");
-	var TRANSITION_CANCEL = getVendorPrefixedEventName("transitioncancel");
-	var TRANSITION_END = getVendorPrefixedEventName("transitionend");
-	var topLevelEventsToReactNames = /* @__PURE__ */ new Map();
-	var simpleEventPluginEvents = "abort auxClick beforeToggle cancel canPlay canPlayThrough click close contextMenu copy cut drag dragEnd dragEnter dragExit dragLeave dragOver dragStart drop durationChange emptied encrypted ended error fullscreenChange fullscreenError gotPointerCapture input invalid keyDown keyPress keyUp load loadedData loadedMetadata loadStart lostPointerCapture mouseDown mouseMove mouseOut mouseOver mouseUp paste pause play playing pointerCancel pointerDown pointerMove pointerOut pointerOver pointerUp progress rateChange reset resize seeked seeking stalled submit suspend timeUpdate touchCancel touchEnd touchStart volumeChange scroll toggle touchMove waiting wheel".split(" ");
+	var ANIMATION_END = getVendorPrefixedEventName("animationend"), ANIMATION_ITERATION = getVendorPrefixedEventName("animationiteration"), ANIMATION_START = getVendorPrefixedEventName("animationstart"), TRANSITION_RUN = getVendorPrefixedEventName("transitionrun"), TRANSITION_START = getVendorPrefixedEventName("transitionstart"), TRANSITION_CANCEL = getVendorPrefixedEventName("transitioncancel"), TRANSITION_END = getVendorPrefixedEventName("transitionend"), topLevelEventsToReactNames = /* @__PURE__ */ new Map(), simpleEventPluginEvents = "abort auxClick beforeToggle cancel canPlay canPlayThrough click close contextMenu copy cut drag dragEnd dragEnter dragExit dragLeave dragOver dragStart drop durationChange emptied encrypted ended error fullscreenChange fullscreenError gotPointerCapture input invalid keyDown keyPress keyUp load loadedData loadedMetadata loadStart lostPointerCapture mouseDown mouseMove mouseOut mouseOver mouseUp paste pause play playing pointerCancel pointerDown pointerMove pointerOut pointerOver pointerUp progress rateChange reset resize seeked seeking stalled submit suspend timeUpdate touchCancel touchEnd touchStart volumeChange scroll toggle touchMove waiting wheel".split(" ");
 	simpleEventPluginEvents.push("scrollEnd");
 	function registerSimpleEvent(domEventName, reactName) {
 		topLevelEventsToReactNames.set(domEventName, reactName);
@@ -2592,10 +2451,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 			return;
 		}
 		console.error(error);
-	};
-	var concurrentQueues = [];
-	var concurrentQueuesIndex = 0;
-	var concurrentlyUpdatedLanes = 0;
+	}, concurrentQueues = [], concurrentQueuesIndex = 0, concurrentlyUpdatedLanes = 0;
 	function finishQueueingConcurrentUpdates() {
 		for (var endIndex = concurrentQueuesIndex, i = concurrentlyUpdatedLanes = concurrentQueuesIndex = 0; i < endIndex;) {
 			var fiber = concurrentQueues[i];
@@ -2791,15 +2647,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 			stack: getStackByFiberInDevAndProd(source)
 		};
 	}
-	var forkStack = [];
-	var forkStackIndex = 0;
-	var treeForkProvider = null;
-	var treeForkCount = 0;
-	var idStack = [];
-	var idStackIndex = 0;
-	var treeContextProvider = null;
-	var treeContextId = 1;
-	var treeContextOverflow = "";
+	var forkStack = [], forkStackIndex = 0, treeForkProvider = null, treeForkCount = 0, idStack = [], idStackIndex = 0, treeContextProvider = null, treeContextId = 1, treeContextOverflow = "";
 	function pushTreeFork(workInProgress, totalChildren) {
 		forkStack[forkStackIndex++] = treeForkCount;
 		forkStack[forkStackIndex++] = treeForkProvider;
@@ -2841,12 +2689,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		treeContextOverflow = suspendedContext.overflow;
 		treeContextProvider = workInProgress;
 	}
-	var hydrationParentFiber = null;
-	var nextHydratableInstance = null;
-	var isHydrating = !1;
-	var hydrationErrors = null;
-	var rootOrSingletonContext = !1;
-	var HydrationMismatchException = Error(formatProdErrorMessage(519));
+	var hydrationParentFiber = null, nextHydratableInstance = null, isHydrating = !1, hydrationErrors = null, rootOrSingletonContext = !1, HydrationMismatchException = Error(formatProdErrorMessage(519));
 	function throwOnHydrationMismatch(fiber) {
 		queueHydrationError(createCapturedValueAtFiber(Error(formatProdErrorMessage(418, 1 < arguments.length && void 0 !== arguments[1] && arguments[1] ? "text" : "HTML", "")), fiber));
 		throw HydrationMismatchException;
@@ -2943,9 +2786,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 	function queueHydrationError(error) {
 		null === hydrationErrors ? hydrationErrors = [error] : hydrationErrors.push(error);
 	}
-	var valueCursor = createCursor(null);
-	var currentlyRenderingFiber$1 = null;
-	var lastContextDependency = null;
+	var valueCursor = createCursor(null), currentlyRenderingFiber$1 = null, lastContextDependency = null;
 	function pushProvider(providerFiber, context, nextValue) {
 		push(valueCursor, context._currentValue);
 		context._currentValue = nextValue;
@@ -3086,10 +2927,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 				return listener();
 			});
 		};
-	};
-	var scheduleCallback$2 = Scheduler.unstable_scheduleCallback;
-	var NormalPriority = Scheduler.unstable_NormalPriority;
-	var CacheContext = {
+	}, scheduleCallback$2 = Scheduler.unstable_scheduleCallback, NormalPriority = Scheduler.unstable_NormalPriority, CacheContext = {
 		$$typeof: REACT_CONTEXT_TYPE,
 		Consumer: null,
 		Provider: null,
@@ -3126,10 +2964,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		root.transitionTypes = null;
 		return claimed;
 	}
-	var currentEntangledListeners = null;
-	var currentEntangledPendingCount = 0;
-	var currentEntangledLane = 0;
-	var currentEntangledActionThenable = null;
+	var currentEntangledListeners = null, currentEntangledPendingCount = 0, currentEntangledLane = 0, currentEntangledActionThenable = null;
 	function entangleAsyncAction(transition, thenable) {
 		if (null === currentEntangledListeners) {
 			var entangledListeners = currentEntangledListeners = [];
@@ -3211,10 +3046,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 			pool: cacheFromPool
 		};
 	}
-	var SuspenseException = Error(formatProdErrorMessage(460));
-	var SuspenseyCommitException = Error(formatProdErrorMessage(474));
-	var SuspenseActionException = Error(formatProdErrorMessage(542));
-	var noopSuspenseyCommitThenable = { then: function() {} };
+	var SuspenseException = Error(formatProdErrorMessage(460)), SuspenseyCommitException = Error(formatProdErrorMessage(474)), SuspenseActionException = Error(formatProdErrorMessage(542)), noopSuspenseyCommitThenable = { then: function() {} };
 	function isThenableResolved(thenable) {
 		thenable = thenable.status;
 		return "fulfilled" === thenable || "rejected" === thenable;
@@ -3276,8 +3108,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 	function checkIfUseWrappedInAsyncCatch(rejectedReason) {
 		if (rejectedReason === SuspenseException || rejectedReason === SuspenseActionException) throw Error(formatProdErrorMessage(483));
 	}
-	var thenableState$1 = null;
-	var thenableIndexCounter$1 = 0;
+	var thenableState$1 = null, thenableIndexCounter$1 = 0;
 	function unwrapThenable(thenable) {
 		var index = thenableIndexCounter$1;
 		thenableIndexCounter$1 += 1;
@@ -3540,9 +3371,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 			}
 		};
 	}
-	var reconcileChildFibers = createChildReconciler(!0);
-	var mountChildFibers = createChildReconciler(!1);
-	var hasForceUpdate = !1;
+	var reconcileChildFibers = createChildReconciler(!0), mountChildFibers = createChildReconciler(!1), hasForceUpdate = !1;
 	function initializeUpdateQueue(fiber) {
 		fiber.updateQueue = {
 			baseState: fiber.memoizedState,
@@ -3724,8 +3553,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		var callbacks = updateQueue.callbacks;
 		if (null !== callbacks) for (updateQueue.callbacks = null, updateQueue = 0; updateQueue < callbacks.length; updateQueue++) callCallback(callbacks[updateQueue], context);
 	}
-	var currentTreeHiddenStackCursor = createCursor(null);
-	var prevEntangledRenderLanesCursor = createCursor(0);
+	var currentTreeHiddenStackCursor = createCursor(null), prevEntangledRenderLanesCursor = createCursor(0);
 	function pushHiddenContext(fiber, context) {
 		fiber = entangledRenderLanes;
 		push(prevEntangledRenderLanesCursor, fiber);
@@ -3741,8 +3569,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		pop(currentTreeHiddenStackCursor);
 		pop(prevEntangledRenderLanesCursor);
 	}
-	var suspenseHandlerStackCursor = createCursor(null);
-	var shellBoundary = null;
+	var suspenseHandlerStackCursor = createCursor(null), shellBoundary = null;
 	function pushPrimaryTreeSuspenseHandler(handler) {
 		var current = handler.alternate;
 		push(suspenseStackCursor, suspenseStackCursor.current & 1);
@@ -3798,17 +3625,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		}
 		return null;
 	}
-	var renderLanes = 0;
-	var currentlyRenderingFiber = null;
-	var currentHook = null;
-	var workInProgressHook = null;
-	var didScheduleRenderPhaseUpdate = !1;
-	var didScheduleRenderPhaseUpdateDuringThisPass = !1;
-	var shouldDoubleInvokeUserFnsInHooksDEV = !1;
-	var localIdCounter = 0;
-	var thenableIndexCounter = 0;
-	var thenableState = null;
-	var globalClientIdCounter = 0;
+	var renderLanes = 0, currentlyRenderingFiber = null, currentHook = null, workInProgressHook = null, didScheduleRenderPhaseUpdate = !1, didScheduleRenderPhaseUpdateDuringThisPass = !1, shouldDoubleInvokeUserFnsInHooksDEV = !1, localIdCounter = 0, thenableIndexCounter = 0, thenableState = null, globalClientIdCounter = 0;
 	function throwInvalidHookError() {
 		throw Error(formatProdErrorMessage(321));
 	}
@@ -4648,8 +4465,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		useMemoCache: throwInvalidHookError,
 		useCacheRefresh: throwInvalidHookError,
 		useEffectEvent: throwInvalidHookError
-	};
-	var HooksDispatcherOnMount = {
+	}, HooksDispatcherOnMount = {
 		readContext,
 		use,
 		useCallback: function(callback, deps) {
@@ -4793,8 +4609,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 				return ref.impl.apply(void 0, arguments);
 			};
 		}
-	};
-	var HooksDispatcherOnUpdate = {
+	}, HooksDispatcherOnUpdate = {
 		readContext,
 		use,
 		useCallback: updateCallback,
@@ -4828,8 +4643,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		useMemoCache,
 		useCacheRefresh: updateRefresh,
 		useEffectEvent: updateEvent
-	};
-	var HooksDispatcherOnRerender = {
+	}, HooksDispatcherOnRerender = {
 		readContext,
 		use,
 		useCallback: updateCallback,
@@ -5032,8 +4846,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		} while (null !== sourceFiber);
 		return !1;
 	}
-	var SelectiveHydrationException = Error(formatProdErrorMessage(461));
-	var didReceiveUpdate = !1;
+	var SelectiveHydrationException = Error(formatProdErrorMessage(461)), didReceiveUpdate = !1;
 	function reconcileChildren(current, workInProgress, nextChildren, renderLanes) {
 		workInProgress.child = null === current ? mountChildFibers(workInProgress, null, nextChildren, renderLanes) : reconcileChildFibers(workInProgress, current.child, nextChildren, renderLanes);
 	}
@@ -6364,8 +6177,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 			captureCommitPhaseError(finishedWork, finishedWork.return, error);
 		}
 	}
-	var shouldStartViewTransition = !1;
-	var appearingViewTransitions = null;
+	var shouldStartViewTransition = !1, appearingViewTransitions = null;
 	function trackEnterViewTransitions(placement) {
 		if (30 === placement.tag || 0 !== (placement.subtreeFlags & 33554432)) shouldStartViewTransition = !0;
 	}
@@ -6530,16 +6342,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 			changedParent = changedParent.sibling;
 		}
 	}
-	var offscreenSubtreeIsHidden = !1;
-	var offscreenSubtreeWasHidden = !1;
-	var offscreenDirectParentIsHidden = !1;
-	var needsFormReset = !1;
-	var PossiblyWeakSet = "function" === typeof WeakSet ? WeakSet : Set;
-	var nextEffect = null;
-	var viewTransitionContextChanged = !1;
-	var inUpdateViewTransition = !1;
-	var rootViewTransitionAffected = !1;
-	var rootViewTransitionNameCanceled = !1;
+	var offscreenSubtreeIsHidden = !1, offscreenSubtreeWasHidden = !1, offscreenDirectParentIsHidden = !1, needsFormReset = !1, PossiblyWeakSet = "function" === typeof WeakSet ? WeakSet : Set, nextEffect = null, viewTransitionContextChanged = !1, inUpdateViewTransition = !1, rootViewTransitionAffected = !1, rootViewTransitionNameCanceled = !1;
 	function commitBeforeMutationEffects(root, firstChild, committedLanes) {
 		root = root.containerInfo;
 		eventsEnabled = _enabled;
@@ -6838,8 +6641,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		fiber.stateNode = null;
 		fiber.updateQueue = null;
 	}
-	var hostParent = null;
-	var hostParentIsContainer = !1;
+	var hostParent = null, hostParentIsContainer = !1;
 	function recursivelyTraverseDeletionEffects(finishedRoot, nearestMountedAncestor, parent) {
 		for (parent = parent.child; null !== parent;) commitDeletionEffectsOnFiber(finishedRoot, nearestMountedAncestor, parent), parent = parent.sibling;
 	}
@@ -7512,7 +7314,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 			case 22:
 				_finishedWork$memoize2 = finishedWork.stateNode;
 				id = finishedWork.alternate;
-				null !== finishedWork.memoizedState ? (isViewTransitionEligible && null !== id && null === id.memoizedState && restoreEnterOrExitViewTransitions(id), _finishedWork$memoize2._visibility & 2 ? recursivelyTraversePassiveMountEffects(finishedRoot, finishedWork, committedLanes, committedTransitions) : recursivelyTraverseAtomicPassiveEffects(finishedRoot, finishedWork)) : (isViewTransitionEligible && null !== id && null !== id.memoizedState && restoreEnterOrExitViewTransitions(finishedWork), _finishedWork$memoize2._visibility & 2 ? recursivelyTraversePassiveMountEffects(finishedRoot, finishedWork, committedLanes, committedTransitions) : (_finishedWork$memoize2._visibility |= 2, recursivelyTraverseReconnectPassiveEffects(finishedRoot, finishedWork, committedLanes, committedTransitions, 0 !== (finishedWork.subtreeFlags & 10256) || !1)));
+				null !== finishedWork.memoizedState ? (isViewTransitionEligible && null !== id && null === id.memoizedState && restoreEnterOrExitViewTransitions(id), _finishedWork$memoize2._visibility & 2 ? recursivelyTraversePassiveMountEffects(finishedRoot, finishedWork, committedLanes, committedTransitions) : recursivelyTraverseAtomicPassiveEffects(finishedRoot, finishedWork)) : (isViewTransitionEligible && null !== id && null !== id.memoizedState && restoreEnterOrExitViewTransitions(finishedWork), _finishedWork$memoize2._visibility & 2 ? recursivelyTraversePassiveMountEffects(finishedRoot, finishedWork, committedLanes, committedTransitions) : (_finishedWork$memoize2._visibility |= 2, recursivelyTraverseReconnectPassiveEffects(finishedRoot, finishedWork, committedLanes, committedTransitions, 0 !== (finishedWork.subtreeFlags & 10256))));
 				flags & 2048 && commitOffscreenPassiveMountEffects(id, finishedWork);
 				break;
 			case 24:
@@ -7527,7 +7329,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		}
 	}
 	function recursivelyTraverseReconnectPassiveEffects(finishedRoot$jscomp$0, parentFiber, committedLanes$jscomp$0, committedTransitions$jscomp$0, includeWorkInProgressEffects) {
-		includeWorkInProgressEffects = includeWorkInProgressEffects && (0 !== (parentFiber.subtreeFlags & 10256) || !1);
+		includeWorkInProgressEffects = includeWorkInProgressEffects && 0 !== (parentFiber.subtreeFlags & 10256);
 		for (parentFiber = parentFiber.child; null !== parentFiber;) {
 			var finishedRoot = finishedRoot$jscomp$0, finishedWork = parentFiber, committedLanes = committedLanes$jscomp$0, committedTransitions = committedTransitions$jscomp$0, flags = finishedWork.flags;
 			switch (finishedWork.tag) {
@@ -7721,44 +7523,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		cacheSignal: function() {
 			return readContext(CacheContext).controller.signal;
 		}
-	};
-	var PossiblyWeakMap = "function" === typeof WeakMap ? WeakMap : Map;
-	var executionContext = 0;
-	var workInProgressRoot = null;
-	var workInProgress = null;
-	var workInProgressRootRenderLanes = 0;
-	var workInProgressSuspendedReason = 0;
-	var workInProgressThrownValue = null;
-	var workInProgressRootDidSkipSuspendedSiblings = !1;
-	var workInProgressRootIsPrerendering = !1;
-	var workInProgressRootDidAttachPingListener = !1;
-	var entangledRenderLanes = 0;
-	var workInProgressRootExitStatus = 0;
-	var workInProgressRootSkippedLanes = 0;
-	var workInProgressRootInterleavedUpdatedLanes = 0;
-	var workInProgressRootPingedLanes = 0;
-	var workInProgressDeferredLane = 0;
-	var workInProgressSuspendedRetryLanes = 0;
-	var workInProgressRootConcurrentErrors = null;
-	var workInProgressRootRecoverableErrors = null;
-	var workInProgressRootDidIncludeRecursiveRenderUpdate = !1;
-	var globalMostRecentFallbackTime = 0;
-	var globalMostRecentTransitionTime = 0;
-	var workInProgressRootRenderTargetTime = 1e400;
-	var workInProgressTransitions = null;
-	var legacyErrorBoundariesThatAlreadyFailed = null;
-	var pendingEffectsStatus = 0;
-	var pendingEffectsRoot = null;
-	var pendingFinishedWork = null;
-	var pendingEffectsLanes = 0;
-	var pendingEffectsRemainingLanes = 0;
-	var pendingPassiveTransitions = null;
-	var pendingRecoverableErrors = null;
-	var pendingViewTransition = null;
-	var pendingViewTransitionEvents = null;
-	var pendingTransitionTypes = null;
-	var nestedUpdateCount = 0;
-	var rootWithNestedUpdates = null;
+	}, PossiblyWeakMap = "function" === typeof WeakMap ? WeakMap : Map, executionContext = 0, workInProgressRoot = null, workInProgress = null, workInProgressRootRenderLanes = 0, workInProgressSuspendedReason = 0, workInProgressThrownValue = null, workInProgressRootDidSkipSuspendedSiblings = !1, workInProgressRootIsPrerendering = !1, workInProgressRootDidAttachPingListener = !1, entangledRenderLanes = 0, workInProgressRootExitStatus = 0, workInProgressRootSkippedLanes = 0, workInProgressRootInterleavedUpdatedLanes = 0, workInProgressRootPingedLanes = 0, workInProgressDeferredLane = 0, workInProgressSuspendedRetryLanes = 0, workInProgressRootConcurrentErrors = null, workInProgressRootRecoverableErrors = null, workInProgressRootDidIncludeRecursiveRenderUpdate = !1, globalMostRecentFallbackTime = 0, globalMostRecentTransitionTime = 0, workInProgressRootRenderTargetTime = 1e400, workInProgressTransitions = null, legacyErrorBoundariesThatAlreadyFailed = null, pendingEffectsStatus = 0, pendingEffectsRoot = null, pendingFinishedWork = null, pendingEffectsLanes = 0, pendingEffectsRemainingLanes = 0, pendingPassiveTransitions = null, pendingRecoverableErrors = null, pendingViewTransition = null, pendingViewTransitionEvents = null, pendingTransitionTypes = null, nestedUpdateCount = 0, rootWithNestedUpdates = null;
 	function requestUpdateLane() {
 		return 0 !== (executionContext & 2) && 0 !== workInProgressRootRenderLanes ? workInProgressRootRenderLanes & -workInProgressRootRenderLanes : null !== ReactSharedInternals.T ? requestTransitionLane() : resolveUpdatePriority();
 	}
@@ -8510,12 +8275,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 	function scheduleCallback$1(priorityLevel, callback) {
 		return scheduleCallback$3(priorityLevel, callback);
 	}
-	var firstScheduledRoot = null;
-	var lastScheduledRoot = null;
-	var didScheduleMicrotask = !1;
-	var mightHavePendingSyncWork = !1;
-	var isFlushingWork = !1;
-	var currentEventTransitionLane = 0;
+	var firstScheduledRoot = null, lastScheduledRoot = null, didScheduleMicrotask = !1, mightHavePendingSyncWork = !1, isFlushingWork = !1, currentEventTransitionLane = 0;
 	function ensureRootIsScheduled(root) {
 		root !== lastScheduledRoot && null === root.next && (null === lastScheduledRoot ? firstScheduledRoot = lastScheduledRoot = root : lastScheduledRoot = lastScheduledRoot.next = root);
 		mightHavePendingSyncWork = !0;
@@ -8693,8 +8453,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 	registerTwoPhaseEvent("onCompositionEnd", "compositionend focusout keydown keypress keyup mousedown".split(" "));
 	registerTwoPhaseEvent("onCompositionStart", "compositionstart focusout keydown keypress keyup mousedown".split(" "));
 	registerTwoPhaseEvent("onCompositionUpdate", "compositionupdate focusout keydown keypress keyup mousedown".split(" "));
-	var mediaEventTypes = "abort canplay canplaythrough durationchange emptied encrypted ended error loadeddata loadedmetadata loadstart pause play playing progress ratechange resize seeked seeking stalled suspend timeupdate volumechange waiting".split(" ");
-	var nonDelegatedEvents = new Set("beforetoggle cancel close invalid load scroll scrollend toggle".split(" ").concat(mediaEventTypes));
+	var mediaEventTypes = "abort canplay canplaythrough durationchange emptied encrypted ended error loadeddata loadedmetadata loadstart pause play playing progress ratechange resize seeked seeking stalled suspend timeupdate volumechange waiting".split(" "), nonDelegatedEvents = new Set("beforetoggle cancel close invalid load scroll scrollend toggle".split(" ").concat(mediaEventTypes));
 	function processDispatchQueue(dispatchQueue, eventSystemFlags) {
 		eventSystemFlags = 0 !== (eventSystemFlags & 4);
 		for (var i = 0; i < dispatchQueue.length; i++) {
@@ -9037,8 +8796,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 			listeners
 		});
 	}
-	var NORMALIZE_NEWLINES_REGEX = /\r\n?/g;
-	var NORMALIZE_NULL_AND_REPLACEMENT_REGEX = /\u0000|\uFFFD/g;
+	var NORMALIZE_NEWLINES_REGEX = /\r\n?/g, NORMALIZE_NULL_AND_REPLACEMENT_REGEX = /\u0000|\uFFFD/g;
 	function normalizeMarkupForTextOrAttribute(markup) {
 		return ("string" === typeof markup ? markup : "" + markup).replace(NORMALIZE_NEWLINES_REGEX, "\n").replace(NORMALIZE_NULL_AND_REPLACEMENT_REGEX, "");
 	}
@@ -9628,8 +9386,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		}
 		return navigator.connection && (count = navigator.connection.downlink, "number" === typeof count) ? count : 5;
 	}
-	var eventsEnabled = null;
-	var selectionInformation = null;
+	var eventsEnabled = null, selectionInformation = null;
 	function getOwnerDocumentFromRootContainer(rootContainerElement) {
 		return 9 === rootContainerElement.nodeType ? rootContainerElement : rootContainerElement.ownerDocument;
 	}
@@ -9670,11 +9427,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		currentPopstateTransitionEvent = null;
 		return !1;
 	}
-	var scheduleTimeout = "function" === typeof setTimeout ? setTimeout : void 0;
-	var cancelTimeout = "function" === typeof clearTimeout ? clearTimeout : void 0;
-	var localPromise = "function" === typeof Promise ? Promise : void 0;
-	var localRequestAnimationFrame = "function" === typeof requestAnimationFrame ? requestAnimationFrame : scheduleTimeout;
-	var scheduleMicrotask = "function" === typeof queueMicrotask ? queueMicrotask : "undefined" !== typeof localPromise ? function(callback) {
+	var scheduleTimeout = "function" === typeof setTimeout ? setTimeout : void 0, cancelTimeout = "function" === typeof clearTimeout ? clearTimeout : void 0, localPromise = "function" === typeof Promise ? Promise : void 0, localRequestAnimationFrame = "function" === typeof requestAnimationFrame ? requestAnimationFrame : scheduleTimeout, scheduleMicrotask = "function" === typeof queueMicrotask ? queueMicrotask : "undefined" !== typeof localPromise ? function(callback) {
 		return localPromise.resolve(null).then(callback).catch(handleErrorInNextTick);
 	} : scheduleTimeout;
 	function handleErrorInNextTick(error) {
@@ -10025,8 +9778,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		observer.unobserve(child);
 		return !1;
 	}
-	var pendingIntersectionUnobserves = [];
-	var intersectionUnobserveScheduled = !1;
+	var pendingIntersectionUnobserves = [], intersectionUnobserveScheduled = !1;
 	function schedulePendingIntersectionUnobserve(fragmentInstance, observer, instance) {
 		pendingIntersectionUnobserves.push({
 			fragmentInstance,
@@ -10381,8 +10133,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 		for (var attributes = instance.attributes; attributes.length;) instance.removeAttributeNode(attributes[0]);
 		detachDeletedInstance(instance);
 	}
-	var preloadPropsMap = /* @__PURE__ */ new Map();
-	var preconnectsSet = /* @__PURE__ */ new Set();
+	var preloadPropsMap = /* @__PURE__ */ new Map(), preconnectsSet = /* @__PURE__ */ new Set();
 	function getHoistableRoot(container) {
 		if ("function" === typeof container.getRootNode) {
 			var rootNode = container.getRootNode();
@@ -11158,14 +10909,7 @@ var require_react_dom_client_production = /* @__PURE__ */ __commonJSMin(((export
 			default: return 32;
 		}
 	}
-	var hasScheduledReplayAttempt = !1;
-	var queuedFocus = null;
-	var queuedDrag = null;
-	var queuedMouse = null;
-	var queuedPointers = /* @__PURE__ */ new Map();
-	var queuedPointerCaptures = /* @__PURE__ */ new Map();
-	var queuedExplicitHydrationTargets = [];
-	var discreteReplayableEvents = "mousedown mouseup touchcancel touchend touchstart auxclick dblclick pointercancel pointerdown pointerup dragend dragstart drop compositionend compositionstart keydown keypress keyup input textInput copy cut paste click change contextmenu reset".split(" ");
+	var hasScheduledReplayAttempt = !1, queuedFocus = null, queuedDrag = null, queuedMouse = null, queuedPointers = /* @__PURE__ */ new Map(), queuedPointerCaptures = /* @__PURE__ */ new Map(), queuedExplicitHydrationTargets = [], discreteReplayableEvents = "mousedown mouseup touchcancel touchend touchstart auxclick dblclick pointercancel pointerdown pointerup dragend dragstart drop compositionend compositionstart keydown keypress keyup input textInput copy cut paste click change contextmenu reset".split(" ");
 	function clearIfContinuousEvent(domEventName, nativeEvent) {
 		switch (domEventName) {
 			case "focusin":
@@ -11550,17 +11294,12 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 		return baseModule().catch(handlePreloadError);
 	});
 };
-// ../../@vite-plugin-pwa/virtual:pwa-register
-var auto = true;
-var autoDestroy = false;
 function registerSW(options = {}) {
 	const { immediate = false, onNeedReload, onNeedRefresh, onOfflineReady, onRegistered, onRegisteredSW, onRegisterError } = options;
 	let wb;
 	let registerPromise;
-	let sendSkipWaitingMessage;
 	const updateServiceWorker = async (_reloadPage = true) => {
 		await registerPromise;
-		if (!auto) sendSkipWaitingMessage?.();
 	};
 	async function register() {
 		if ("serviceWorker" in navigator) {
@@ -11576,43 +11315,15 @@ function registerSW(options = {}) {
 				onRegisterError?.(e);
 			});
 			if (!wb) return;
-			sendSkipWaitingMessage = () => {
-				wb?.messageSkipWaiting();
-			};
-			if (!autoDestroy) {
-				if (auto) {
-					wb.addEventListener("activated", (event) => {
-						if (event.isUpdate || event.isExternal) {
-							if (onNeedReload) onNeedReload();
-							else window.location.reload();
-						}
-					});
-					wb.addEventListener("installed", (event) => {
-						if (!event.isUpdate) onOfflineReady?.();
-					});
-				} else {
-					let onNeedRefreshCalled = false;
-					const showSkipWaitingPrompt = () => {
-						onNeedRefreshCalled = true;
-						wb?.addEventListener("controlling", (event) => {
-							if (event.isUpdate) {
-								if (onNeedReload) onNeedReload();
-								else window.location.reload();
-							}
-						});
-						onNeedRefresh?.();
-					};
-					wb.addEventListener("installed", (event) => {
-						if (typeof event.isUpdate === "undefined") {
-							if (typeof event.isExternal !== "undefined") {
-								if (event.isExternal) showSkipWaitingPrompt();
-								else !onNeedRefreshCalled && onOfflineReady?.();
-							} else !onNeedRefreshCalled && onOfflineReady?.();
-						} else if (!event.isUpdate) onOfflineReady?.();
-					});
-					wb.addEventListener("waiting", showSkipWaitingPrompt);
+			wb.addEventListener("activated", (event) => {
+				if (event.isUpdate || event.isExternal) {
+					if (onNeedReload) onNeedReload();
+					else window.location.reload();
 				}
-			}
+			});
+			wb.addEventListener("installed", (event) => {
+				if (!event.isUpdate) onOfflineReady?.();
+			});
 			wb.register({ immediate }).then((r) => {
 				if (onRegisteredSW) onRegisteredSW("/sw.js", r);
 				else onRegistered?.(r);
@@ -11662,13 +11373,13 @@ var defaultAttributes = {
 	strokeLinejoin: "round"
 };
 // node_modules/lucide-react/dist/esm/Icon.js
-var import_react$1 = /* @__PURE__ */ __toESM(require_react()), import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 /**
 * @license lucide-react v0.546.0 - ISC
 *
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var import_react$1 = /* @__PURE__ */ __toESM(require_react()), import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var Icon = import_react$1.forwardRef(({ color = "currentColor", size = 24, strokeWidth = 2, absoluteStrokeWidth, className = "", children, iconNode, ...rest }, ref) => import_react$1.createElement("svg", {
 	ref,
 	...defaultAttributes,
@@ -11819,49 +11530,6 @@ var Ban = createLucideIcon("ban", [["path", {
 var Check = createLucideIcon("check", [["path", {
 	d: "M20 6 9 17l-5-5",
 	key: "1gmf2c"
-}]]);
-/**
-* @license lucide-react v0.546.0 - ISC
-*
-* This source code is licensed under the ISC license.
-* See the LICENSE file in the root directory of this source tree.
-*/
-var CircleAlert = createLucideIcon("circle-alert", [
-	["circle", {
-		cx: "12",
-		cy: "12",
-		r: "10",
-		key: "1mglay"
-	}],
-	["line", {
-		x1: "12",
-		x2: "12",
-		y1: "8",
-		y2: "12",
-		key: "1pkeuh"
-	}],
-	["line", {
-		x1: "12",
-		x2: "12.01",
-		y1: "16",
-		y2: "16",
-		key: "4dfq90"
-	}]
-]);
-/**
-* @license lucide-react v0.546.0 - ISC
-*
-* This source code is licensed under the ISC license.
-* See the LICENSE file in the root directory of this source tree.
-*/
-var CircleCheck = createLucideIcon("circle-check", [["circle", {
-	cx: "12",
-	cy: "12",
-	r: "10",
-	key: "1mglay"
-}], ["path", {
-	d: "m9 12 2 2 4-4",
-	key: "dzmm74"
 }]]);
 /**
 * @license lucide-react v0.546.0 - ISC
@@ -12098,6 +11766,24 @@ var List = createLucideIcon("list", [
 		key: "m83p4d"
 	}]
 ]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var Lock = createLucideIcon("lock", [["rect", {
+	width: "18",
+	height: "11",
+	x: "3",
+	y: "11",
+	rx: "2",
+	ry: "2",
+	key: "1w4ew1"
+}], ["path", {
+	d: "M7 11V7a5 5 0 0 1 10 0v4",
+	key: "fwvmzm"
+}]]);
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -12555,6 +12241,38 @@ var TrendingUp = createLucideIcon("trending-up", [["path", {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var UserX = createLucideIcon("user-x", [
+	["path", {
+		d: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2",
+		key: "1yyitq"
+	}],
+	["circle", {
+		cx: "9",
+		cy: "7",
+		r: "4",
+		key: "nufk8"
+	}],
+	["line", {
+		x1: "17",
+		x2: "22",
+		y1: "8",
+		y2: "13",
+		key: "3nzzx3"
+	}],
+	["line", {
+		x1: "22",
+		x2: "17",
+		y1: "8",
+		y2: "13",
+		key: "1swrse"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var Users = createLucideIcon("users", [
 	["path", {
 		d: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2",
@@ -12573,6 +12291,26 @@ var Users = createLucideIcon("users", [
 		cy: "7",
 		r: "4",
 		key: "nufk8"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var Waves = createLucideIcon("waves", [
+	["path", {
+		d: "M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1",
+		key: "knzxuh"
+	}],
+	["path", {
+		d: "M2 12c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1",
+		key: "2jd2cc"
+	}],
+	["path", {
+		d: "M2 18c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1",
+		key: "rd2r6e"
 	}]
 ]);
 /**
@@ -12697,8 +12435,156 @@ var UI_THEMES = {
 	}
 };
 // src/lib/api.ts
+var CLOCK_SAMPLE_MAX_AGE_MS = 9e4;
+var clockSamples = [];
+var bestClockSample = null;
+var fallbackClockSample = null;
+var nextPingSeq = 1;
+var pendingPingPerf = /* @__PURE__ */ new Map();
+function getClientPerfNow() {
+	return typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+}
+function recordClockSample(serverTimeMs, rttMs) {
+	if (!Number.isFinite(serverTimeMs) || !Number.isFinite(rttMs) || rttMs < 0 || rttMs > 15e3) return;
+	const nowWall = Date.now();
+	const nowPerf = getClientPerfNow();
+	const sample = {
+		rttMs,
+		serverAtRecvMs: serverTimeMs + rttMs / 2,
+		perfAtRecvMs: nowPerf,
+		recordedAtWallMs: nowWall
+	};
+	clockSamples = clockSamples.filter((s) => nowWall - s.recordedAtWallMs <= CLOCK_SAMPLE_MAX_AGE_MS).slice(-7);
+	clockSamples.push(sample);
+	let best = clockSamples[0];
+	for (let i = 1; i < clockSamples.length; i++) if (clockSamples[i].rttMs < best.rttMs) best = clockSamples[i];
+	bestClockSample = best;
+}
+function seedFallbackServerClock(serverTimeMs) {
+	if (!Number.isFinite(serverTimeMs) || serverTimeMs <= 0) return;
+	fallbackClockSample = {
+		serverAtRecvMs: serverTimeMs,
+		perfAtRecvMs: getClientPerfNow()
+	};
+}
+function getSyncedServerNowMs() {
+	const nowPerf = getClientPerfNow();
+	if (bestClockSample && Date.now() - bestClockSample.recordedAtWallMs <= CLOCK_SAMPLE_MAX_AGE_MS) return bestClockSample.serverAtRecvMs + (nowPerf - bestClockSample.perfAtRecvMs);
+	if (fallbackClockSample) return fallbackClockSample.serverAtRecvMs + (nowPerf - fallbackClockSample.perfAtRecvMs);
+	return Date.now();
+}
+var DEFAULT_LOCALHOST_URL = "http://127.0.0.1:3000";
+var DEFAULT_VPS_URL = "http://43.128.92.248:3005";
+var MODE_STORAGE_KEY = "migpy_connection_mode_v1";
+var LOCAL_URL_STORAGE_KEY = "migpy_local_url_v1";
+var SERVER_URL_STORAGE_KEY = "migpy_vps_url_v1";
+function isLocalHostname(hostname) {
+	const lower = hostname.toLowerCase();
+	return lower === "localhost" || lower === "127.0.0.1" || lower === "[::1]";
+}
+function normalizeEndpointOrigin(raw) {
+	if (!raw || typeof raw !== "string") return null;
+	const trimmed = raw.trim().replace(/\/+$/, "");
+	if (!trimmed) return null;
+	try {
+		const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+		const parsed = new URL(withScheme);
+		if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+		return parsed.origin;
+	} catch {
+		return null;
+	}
+}
+function getAndroidModeBridge() {
+	if (typeof window === "undefined") return void 0;
+	return window.MigSockAndroidBridge;
+}
+function readStoredMode() {
+	try {
+		const bridgeMode = getAndroidModeBridge()?.getConnectionMode?.();
+		if (bridgeMode === "localhost" || bridgeMode === "server") return bridgeMode;
+	} catch {}
+	try {
+		const saved = localStorage.getItem(MODE_STORAGE_KEY);
+		if (saved === "localhost" || saved === "server") return saved;
+	} catch {}
+	return "server";
+}
+function readStoredCustomUrl(mode) {
+	try {
+		const key = mode === "localhost" ? LOCAL_URL_STORAGE_KEY : SERVER_URL_STORAGE_KEY;
+		return normalizeEndpointOrigin(localStorage.getItem(key));
+	} catch {
+		return null;
+	}
+}
+function isNativeLocalApkBridge() {
+	try {
+		return getAndroidModeBridge()?.isNativeLocalApk?.() === true;
+	} catch {
+		return false;
+	}
+}
+function resolveEndpointUrl(mode, customOverride) {
+	const custom = customOverride !== void 0 ? normalizeEndpointOrigin(customOverride) : readStoredCustomUrl(mode);
+	if (custom) return custom;
+	const hasWindow = typeof window !== "undefined" && Boolean(window.location);
+	const pageOrigin = hasWindow ? window.location.origin : "";
+	const pageIsLocal = hasWindow ? isLocalHostname(window.location.hostname) : false;
+	if (mode === "localhost") {
+		if (pageIsLocal && pageOrigin) return pageOrigin;
+		if (isNativeLocalApkBridge()) try {
+			const nativeUrl = normalizeEndpointOrigin(getAndroidModeBridge()?.getLocalServerUrl?.());
+			if (nativeUrl) return nativeUrl;
+		} catch {}
+		return DEFAULT_LOCALHOST_URL;
+	}
+	return !pageIsLocal && pageOrigin ? pageOrigin : DEFAULT_VPS_URL;
+}
+function buildApiUrl(path, baseUrl) {
+	if (/^https?:\/\//i.test(path)) return path;
+	const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+	if (typeof window !== "undefined" && baseUrl === window.location.origin) return normalizedPath;
+	return `${baseUrl}${normalizedPath}`;
+}
+function buildWsUrl(baseUrl) {
+	const parsed = new URL(baseUrl);
+	return `${parsed.protocol === "https:" ? "wss:" : "ws:"}//${parsed.host}/api/ws`;
+}
 var snapshotListeners = /* @__PURE__ */ new Set();
 var sessionTokenListeners = /* @__PURE__ */ new Set();
+var featureUnlockListeners = /* @__PURE__ */ new Set();
+var connectionModeListeners = /* @__PURE__ */ new Set();
+var activeConnectionMode = readStoredMode();
+var activeBaseUrl = resolveEndpointUrl(activeConnectionMode);
+var connectionEpoch = 1;
+function subscribeConnectionMode(listener) {
+	connectionModeListeners.add(listener);
+	return () => {
+		connectionModeListeners.delete(listener);
+	};
+}
+function subscribeFeatureUnlock(listener) {
+	featureUnlockListeners.add(listener);
+	return () => {
+		featureUnlockListeners.delete(listener);
+	};
+}
+function notifyFeatureUnlock(unlocked) {
+	for (const listener of featureUnlockListeners) try {
+		listener(unlocked);
+	} catch {}
+}
+function notifyConnectionMode() {
+	const payload = {
+		mode: activeConnectionMode,
+		url: activeBaseUrl,
+		epoch: connectionEpoch
+	};
+	for (const listener of connectionModeListeners) try {
+		listener(payload);
+	} catch {}
+}
 function createClientIsolationId() {
 	if (typeof globalThis !== "undefined" && globalThis.crypto?.getRandomValues) {
 		const bytes = /* @__PURE__ */ new Uint8Array(16);
@@ -12712,6 +12598,78 @@ function createClientIsolationId() {
 var CLIENT_ISOLATION_ID = createClientIsolationId();
 var sessionToken = null;
 var sessionInitPromise = null;
+function resetClockCalibration() {
+	clockSamples = [];
+	bestClockSample = null;
+	fallbackClockSample = null;
+	pendingPingPerf.clear();
+}
+function setConnectionMode(mode, customUrl) {
+	const hasCustomArg = customUrl !== void 0;
+	const cleanedCustom = hasCustomArg ? normalizeEndpointOrigin(customUrl) : void 0;
+	if (hasCustomArg) try {
+		const storageKey = mode === "localhost" ? LOCAL_URL_STORAGE_KEY : SERVER_URL_STORAGE_KEY;
+		if (cleanedCustom) localStorage.setItem(storageKey, cleanedCustom);
+		else localStorage.removeItem(storageKey);
+	} catch {}
+	const nextUrl = resolveEndpointUrl(mode, hasCustomArg ? cleanedCustom : void 0);
+	const changed = mode !== activeConnectionMode || nextUrl !== activeBaseUrl;
+	try {
+		localStorage.setItem(MODE_STORAGE_KEY, mode);
+	} catch {}
+	try {
+		getAndroidModeBridge()?.setConnectionMode?.(mode);
+	} catch {}
+	if (!changed) return;
+	const prevBaseUrl = activeBaseUrl;
+	const prevToken = sessionToken;
+	connectionEpoch += 1;
+	activeConnectionMode = mode;
+	activeBaseUrl = nextUrl;
+	sessionToken = null;
+	sessionInitPromise = null;
+	resetClockCalibration();
+	notifyFeatureUnlock(false);
+	if (prevToken) try {
+		fetch(buildApiUrl("/api/session/close", prevBaseUrl), {
+			method: "POST",
+			keepalive: true,
+			cache: "no-store",
+			headers: {
+				Authorization: `Bearer ${prevToken}`,
+				"X-Client-Id": CLIENT_ISOLATION_ID
+			}
+		}).catch(() => {});
+	} catch {}
+	notifyConnectionMode();
+}
+function retryConnectionNow() {
+	connectionEpoch += 1;
+	sessionToken = null;
+	sessionInitPromise = null;
+	resetClockCalibration();
+	notifyConnectionMode();
+}
+async function probeLocalBackend(timeoutMs = 1800) {
+	if (isNativeLocalApkBridge()) return true;
+	const targetUrl = resolveEndpointUrl("localhost");
+	const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+	const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+	try {
+		const res = await fetch(buildApiUrl("/api/health", targetUrl), {
+			method: "GET",
+			cache: "no-store",
+			signal: controller?.signal
+		});
+		if (!res.ok) return false;
+		const data = await res.json();
+		return data?.ok === true && data?.mode !== "apk-embedded";
+	} catch {
+		return false;
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+}
 function pushSnapshot(snapshot) {
 	for (const listener of snapshotListeners) try {
 		listener(snapshot);
@@ -12724,47 +12682,78 @@ function notifySessionToken(token) {
 }
 async function ensureSessionToken(forceRefresh = false) {
 	if (!forceRefresh && sessionToken) return sessionToken;
+	const previousToken = sessionToken;
 	if (forceRefresh) sessionToken = null;
 	if (sessionInitPromise) return sessionInitPromise;
-	sessionInitPromise = (async () => {
-		const res = await fetch("/api/session", {
-			method: "POST",
-			cache: "no-store",
-			headers: {
+	const reqEpoch = connectionEpoch;
+	const reqBaseUrl = activeBaseUrl;
+	const reqMode = activeConnectionMode;
+	const initTask = (async () => {
+		let res;
+		try {
+			const headers = {
 				"Content-Type": "application/json",
 				"X-Client-Id": CLIENT_ISOLATION_ID
-			},
-			body: JSON.stringify({ clientId: CLIENT_ISOLATION_ID })
-		});
+			};
+			if (previousToken) headers.Authorization = `Bearer ${previousToken}`;
+			res = await fetch(buildApiUrl("/api/session", reqBaseUrl), {
+				method: "POST",
+				cache: "no-store",
+				headers,
+				body: JSON.stringify({ clientId: CLIENT_ISOLATION_ID })
+			});
+		} catch {
+			throw new Error(`Koneksi ${reqMode === "localhost" ? "Localhost" : "Server"} tidak terhubung.`);
+		}
 		const data = await res.json();
+		if (reqEpoch !== connectionEpoch) throw new Error("Mode koneksi berubah.");
 		if (!res.ok || data.ok === false || !data.sessionToken) throw new Error(data.error || `Gagal membuat sesi isolasi (${res.status})`);
 		sessionToken = data.sessionToken;
+		notifyFeatureUnlock(Boolean(data.featureUnlocked));
 		if (data.snapshot && Array.isArray(data.snapshot.accounts)) pushSnapshot(data.snapshot);
 		notifySessionToken(data.sessionToken);
 		return data.sessionToken;
-	})().finally(() => {
-		sessionInitPromise = null;
-	});
-	return sessionInitPromise;
+	})();
+	sessionInitPromise = initTask;
+	try {
+		return await initTask;
+	} finally {
+		if (sessionInitPromise === initTask) sessionInitPromise = null;
+	}
 }
 async function apiRequest(url, method = "POST", body, retryOnExpired = true) {
+	const reqEpoch = connectionEpoch;
+	const reqBaseUrl = activeBaseUrl;
+	const reqMode = activeConnectionMode;
+	const token = await ensureSessionToken();
+	if (reqEpoch !== connectionEpoch) throw new Error("Mode koneksi berubah.");
 	const headers = {
-		Authorization: `Bearer ${await ensureSessionToken()}`,
+		Authorization: `Bearer ${token}`,
 		"X-Client-Id": CLIENT_ISOLATION_ID
 	};
 	if (body !== void 0) headers["Content-Type"] = "application/json";
-	const res = await fetch(url, {
-		method,
-		cache: "no-store",
-		headers,
-		body: body !== void 0 ? JSON.stringify(body) : void 0
-	});
+	let res;
+	try {
+		res = await fetch(buildApiUrl(url, reqBaseUrl), {
+			method,
+			cache: "no-store",
+			headers,
+			body: body !== void 0 ? JSON.stringify(body) : void 0
+		});
+	} catch {
+		throw new Error(`Koneksi ${reqMode === "localhost" ? "Localhost" : "Server"} tidak terhubung.`);
+	}
 	const data = await res.json();
+	if (reqEpoch !== connectionEpoch) throw new Error("Mode koneksi berubah.");
 	if (res.status === 401 && data?.code === "SESSION_EXPIRED" && retryOnExpired) {
+		notifyFeatureUnlock(false);
 		await ensureSessionToken(true);
 		return apiRequest(url, method, body, false);
 	}
+	if (res.status === 403 && data?.code === "PIN_REQUIRED") notifyFeatureUnlock(false);
 	if (!res.ok || typeof data === "object" && data && data.ok === false) throw new Error(data?.error || `Permintaan gagal (${res.status})`);
+	if (url === "/api/lock/unlock") notifyFeatureUnlock(Boolean(data.unlocked));
+	else if (url === "/api/lock/lock") notifyFeatureUnlock(false);
 	if (data && typeof data === "object" && data.snapshot && Array.isArray(data.snapshot.accounts)) pushSnapshot(data.snapshot);
 	return data;
 }
@@ -12787,17 +12776,20 @@ var EMPTY_SNAPSHOT = {
 	rooms: {},
 	roomEvents: [],
 	voteKickConfig: {
-		roomId: "goths",
-		timerKickAllMs: 1e3,
+		roomId: "",
+		timerKickAllMs: 2e3,
 		kickLimitPerSec: 50,
-		delaySocketMs: 4,
+		delaySocketMs: 1,
 		delayTargetMs: 5,
-		delayMs: 250,
-		loopCount: 50,
+		delayMs: 0,
+		loopCount: 120,
 		targetOrder: "ascending",
-		kickMethod: "rotary",
+		kickMethod: "paralel",
 		targets: [],
-		whitelist: []
+		whitelist: [],
+		suicideEnabled: false,
+		suicideCount: 1,
+		autoKickLoop: false
 	},
 	voteKickRun: {
 		running: false,
@@ -12845,9 +12837,9 @@ var EMPTY_SNAPSHOT = {
 		running: false,
 		mode: null,
 		roomId: "",
-		delayFloodMs: 250,
-		delayFastrollMs: 150,
-		delayRollfloodMs: 250,
+		delayFloodMs: 2,
+		delayFastrollMs: 50,
+		delayRollfloodMs: 75,
 		sentCount: 0,
 		failedCount: 0,
 		currentLoop: 0,
@@ -12863,7 +12855,7 @@ var EMPTY_SNAPSHOT = {
 		joinedRooms: [],
 		latencyMs: null,
 		lastError: null,
-		roomId: "goths",
+		roomId: "",
 		kickDelayMs: 2,
 		roomUsers: [],
 		targets: [],
@@ -12883,12 +12875,120 @@ var EMPTY_SNAPSHOT = {
 	},
 	logs: []
 };
+function shallowEqualFlat(a, b) {
+	const keysA = Object.keys(a);
+	const keysB = Object.keys(b);
+	if (keysA.length !== keysB.length) return false;
+	for (let i = 0; i < keysA.length; i++) {
+		const k = keysA[i];
+		if (!Object.is(a[k], b[k])) return false;
+	}
+	return true;
+}
+function sameStringArray(a, b) {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+	return true;
+}
+function sameParticipants(a, b) {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		const p = a[i];
+		const n = b[i];
+		if (p.username !== n.username || p.role !== n.role || p.level !== n.level || p.status !== n.status || p.badge !== n.badge) return false;
+	}
+	return true;
+}
+function stabilizeAccounts(prev, next) {
+	if (prev.length !== next.length) return next;
+	let changed = false;
+	const out = next.slice();
+	for (let i = 0; i < next.length; i++) {
+		const p = prev[i];
+		const n = next[i];
+		if (p.id === n.id && p.slotIndex === n.slotIndex && p.username === n.username && p.invisible === n.invisible && p.phase === n.phase && p.hasToken === n.hasToken && p.hasRefreshToken === n.hasRefreshToken && p.tokenExpiresAtMs === n.tokenExpiresAtMs && p.udpSessionId === n.udpSessionId && p.activeRoom === n.activeRoom && p.balance === n.balance && p.lastError === n.lastError && p.lastErrorCode === n.lastErrorCode && p.latencyMs === n.latencyMs && p.reconnectAttempt === n.reconnectAttempt && p.authRetryCount === n.authRetryCount && p.autoReconnect === n.autoReconnect && p.messagesSent === n.messagesSent && p.kicksSent === n.kicksSent && sameStringArray(p.joinedRooms, n.joinedRooms)) out[i] = p;
+		else changed = true;
+	}
+	return changed ? out : prev;
+}
+function stabilizeRooms(prev, next) {
+	const prevKeys = Object.keys(prev);
+	const nextKeys = Object.keys(next);
+	let changed = prevKeys.length !== nextKeys.length;
+	const out = {};
+	for (let i = 0; i < nextKeys.length; i++) {
+		const k = nextKeys[i];
+		const p = prev[k];
+		const n = next[k];
+		if (p && p.roomId === n.roomId && p.roomName === n.roomName && p.owner === n.owner && p.description === n.description && p.queriedBy === n.queriedBy && sameParticipants(p.users, n.users)) out[k] = p;
+		else {
+			out[k] = n;
+			changed = true;
+		}
+	}
+	return changed ? out : prev;
+}
+function stabilizeSnapshot(prev, next) {
+	const config = shallowEqualFlat(prev.config, next.config) ? prev.config : next.config;
+	const accounts = stabilizeAccounts(prev.accounts, next.accounts);
+	const rooms = stabilizeRooms(prev.rooms, next.rooms);
+	const voteKickConfig = prev.voteKickConfig.roomId === next.voteKickConfig.roomId && prev.voteKickConfig.timerKickAllMs === next.voteKickConfig.timerKickAllMs && prev.voteKickConfig.kickLimitPerSec === next.voteKickConfig.kickLimitPerSec && prev.voteKickConfig.delaySocketMs === next.voteKickConfig.delaySocketMs && prev.voteKickConfig.delayTargetMs === next.voteKickConfig.delayTargetMs && prev.voteKickConfig.delayMs === next.voteKickConfig.delayMs && prev.voteKickConfig.loopCount === next.voteKickConfig.loopCount && prev.voteKickConfig.targetOrder === next.voteKickConfig.targetOrder && prev.voteKickConfig.kickMethod === next.voteKickConfig.kickMethod && sameStringArray(prev.voteKickConfig.targets, next.voteKickConfig.targets) && sameStringArray(prev.voteKickConfig.whitelist, next.voteKickConfig.whitelist) && Boolean(prev.voteKickConfig.suicideEnabled) === Boolean(next.voteKickConfig.suicideEnabled) && (prev.voteKickConfig.suicideCount ?? 1) === (next.voteKickConfig.suicideCount ?? 1) && Boolean(prev.voteKickConfig.autoKickLoop) === Boolean(next.voteKickConfig.autoKickLoop) ? prev.voteKickConfig : next.voteKickConfig;
+	const voteKickRun = shallowEqualFlat(prev.voteKickRun, next.voteKickRun) ? prev.voteKickRun : next.voteKickRun;
+	const sameDeadline = prev.voteTimer.serverDeadlineMs === next.voteTimer.serverDeadlineMs || next.voteTimer.running && prev.voteTimer.serverDeadlineMs !== null && next.voteTimer.serverDeadlineMs !== null && Math.abs(prev.voteTimer.serverDeadlineMs - next.voteTimer.serverDeadlineMs) <= 20;
+	const voteTimer = prev.voteTimer.runSeq === next.voteTimer.runSeq && prev.voteTimer.awaitingReset === next.voteTimer.awaitingReset && prev.voteTimer.running === next.voteTimer.running && prev.voteTimer.initialMs === next.voteTimer.initialMs && prev.voteTimer.detectedLagMs === next.voteTimer.detectedLagMs && sameDeadline && prev.voteTimer.source === next.voteTimer.source && prev.voteTimer.triggeredKickAll === next.voteTimer.triggeredKickAll && prev.voteTimer.detectedRoomId === next.voteTimer.detectedRoomId && prev.voteTimer.detectedTarget === next.voteTimer.detectedTarget && prev.voteTimer.lastEventText === next.voteTimer.lastEventText && (next.voteTimer.running || prev.voteTimer.remainingMs === next.voteTimer.remainingMs) ? prev.voteTimer : next.voteTimer;
+	const kickedTargets = sameStringArray(prev.kickedTargets, next.kickedTargets) ? prev.kickedTargets : next.kickedTargets;
+	const bank = shallowEqualFlat(prev.bank, next.bank) ? prev.bank : next.bank;
+	const flatRun = prev.flatRun.rows.length === next.flatRun.rows.length && prev.flatRun.rows.every((pr, i) => shallowEqualFlat(pr, next.flatRun.rows[i])) && prev.flatRun.running === next.flatRun.running && prev.flatRun.statusText === next.flatRun.statusText && prev.flatRun.totalCount === next.flatRun.totalCount && prev.flatRun.processedCount === next.flatRun.processedCount && prev.flatRun.sentCount === next.flatRun.sentCount && prev.flatRun.successCount === next.flatRun.successCount && prev.flatRun.failCount === next.flatRun.failCount ? prev.flatRun : next.flatRun;
+	const floodRun = shallowEqualFlat(prev.floodRun, next.floodRun) ? prev.floodRun : next.floodRun;
+	const prevBan = prev.guard.banRun;
+	const nextBan = next.guard.banRun;
+	const guardBanRun = prevBan === nextBan || prevBan !== void 0 && nextBan !== void 0 && shallowEqualFlat(prevBan, nextBan) ? prevBan : nextBan;
+	const guard = guardBanRun === prev.guard.banRun && prev.guard.loggedIn === next.guard.loggedIn && prev.guard.username === next.guard.username && prev.guard.phase === next.guard.phase && prev.guard.activeRoom === next.guard.activeRoom && prev.guard.latencyMs === next.guard.latencyMs && prev.guard.lastError === next.guard.lastError && prev.guard.roomId === next.guard.roomId && prev.guard.kickDelayMs === next.guard.kickDelayMs && prev.guard.autoListingUsers === next.guard.autoListingUsers && prev.guard.autoKickOnEnter === next.guard.autoKickOnEnter && sameStringArray(prev.guard.joinedRooms, next.guard.joinedRooms) && sameStringArray(prev.guard.targets, next.guard.targets) && sameStringArray(prev.guard.filters, next.guard.filters) && sameParticipants(prev.guard.roomUsers, next.guard.roomUsers) ? prev.guard : {
+		...next.guard,
+		banRun: guardBanRun
+	};
+	if (config === prev.config && accounts === prev.accounts && rooms === prev.rooms && voteKickConfig === prev.voteKickConfig && voteKickRun === prev.voteKickRun && voteTimer === prev.voteTimer && kickedTargets === prev.kickedTargets && bank === prev.bank && flatRun === prev.flatRun && floodRun === prev.floodRun && guard === prev.guard) return prev;
+	return {
+		...next,
+		config,
+		accounts,
+		rooms,
+		roomEvents: next.roomEvents.length === 0 && prev.roomEvents.length === 0 ? prev.roomEvents : next.roomEvents,
+		voteKickConfig,
+		voteKickRun,
+		voteTimer,
+		kickedTargets,
+		bank,
+		flatRun,
+		floodRun,
+		guard,
+		logs: next.logs.length === 0 && prev.logs.length === 0 ? prev.logs : next.logs
+	};
+}
+function isUrgentSnapshot(prev, next) {
+	return prev.engineInstanceId !== next.engineInstanceId || prev.accounts.length !== next.accounts.length || prev.voteTimer.runSeq !== next.voteTimer.runSeq || prev.voteTimer.running !== next.voteTimer.running || prev.voteTimer.awaitingReset !== next.voteTimer.awaitingReset || prev.voteTimer.triggeredKickAll !== next.voteTimer.triggeredKickAll || prev.voteKickRun.running !== next.voteKickRun.running || prev.floodRun.running !== next.floodRun.running || prev.flatRun.running !== next.flatRun.running || prev.bank.loggedIn !== next.bank.loggedIn || prev.guard.loggedIn !== next.guard.loggedIn || Boolean(prev.guard.banRun?.running) !== Boolean(next.guard.banRun?.running);
+}
+var SNAPSHOT_THROTTLE_MS = 90;
 function useMigPyEngine() {
 	const [snapshot, setSnapshot] = import_react.useState(EMPTY_SNAPSHOT);
 	const [bridgeConnected, setBridgeConnected] = import_react.useState(false);
+	const [connectionState, setConnectionState] = import_react.useState(() => ({
+		mode: activeConnectionMode,
+		url: activeBaseUrl,
+		epoch: connectionEpoch
+	}));
+	const [connectionError, setConnectionError] = import_react.useState(null);
 	const lastInstanceIdRef = import_react.useRef("");
 	const lastSeqRef = import_react.useRef(0);
+	const lastAppliedSnapshotRef = import_react.useRef(EMPTY_SNAPSHOT);
 	import_react.useEffect(() => {
+		return subscribeConnectionMode((next) => {
+			setConnectionState(next);
+		});
+	}, []);
+	import_react.useEffect(() => {
+		const targetUrl = connectionState.url;
+		const effectEpoch = connectionState.epoch;
 		let active = true;
 		let ws = null;
 		let activeSocketToken = null;
@@ -12896,27 +12996,68 @@ function useMigPyEngine() {
 		let reconnectTimer = null;
 		let pingTimer = null;
 		let rafId = null;
+		let throttleTimer = null;
+		let lastFlushPerf = 0;
 		let pendingSnapshot = null;
 		const flushPendingSnapshot = () => {
 			rafId = null;
+			if (throttleTimer) {
+				clearTimeout(throttleTimer);
+				throttleTimer = null;
+			}
 			if (!active || !pendingSnapshot) return;
 			const next = pendingSnapshot;
 			pendingSnapshot = null;
-			setSnapshot(next);
+			lastFlushPerf = getClientPerfNow();
+			setSnapshot((prev) => {
+				const stabilized = stabilizeSnapshot(prev, next);
+				lastAppliedSnapshotRef.current = stabilized;
+				return stabilized;
+			});
+		};
+		const scheduleFlush = (urgent) => {
+			if (typeof document !== "undefined" && document.visibilityState === "hidden" && !urgent) return;
+			const elapsed = getClientPerfNow() - lastFlushPerf;
+			if (urgent || elapsed >= SNAPSHOT_THROTTLE_MS) {
+				if (throttleTimer) {
+					clearTimeout(throttleTimer);
+					throttleTimer = null;
+				}
+				if (typeof document !== "undefined" && document.visibilityState === "hidden") flushPendingSnapshot();
+				else if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+					if (rafId === null) rafId = window.requestAnimationFrame(flushPendingSnapshot);
+				} else flushPendingSnapshot();
+				return;
+			}
+			if (!throttleTimer && rafId === null) {
+				const waitMs = Math.max(16, SNAPSHOT_THROTTLE_MS - elapsed);
+				throttleTimer = setTimeout(() => {
+					throttleTimer = null;
+					if (!active || !pendingSnapshot) return;
+					if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") rafId = window.requestAnimationFrame(flushPendingSnapshot);
+					else flushPendingSnapshot();
+				}, waitMs);
+			}
 		};
 		const applySnapshot = (next) => {
 			if (!active) return;
 			if (next.engineInstanceId && next.engineInstanceId === lastInstanceIdRef.current && next.snapshotSeq <= lastSeqRef.current) return;
 			lastInstanceIdRef.current = next.engineInstanceId;
 			lastSeqRef.current = next.snapshotSeq;
+			if (typeof next.serverTimeMs === "number" && Number.isFinite(next.serverTimeMs)) seedFallbackServerClock(next.serverTimeMs);
+			const urgent = isUrgentSnapshot(lastAppliedSnapshotRef.current, next);
 			pendingSnapshot = next;
-			if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
-				if (rafId === null) rafId = window.requestAnimationFrame(flushPendingSnapshot);
-			} else flushPendingSnapshot();
+			scheduleFlush(urgent);
 		};
 		snapshotListeners.add(applySnapshot);
+		lastInstanceIdRef.current = "";
+		lastSeqRef.current = 0;
+		lastAppliedSnapshotRef.current = EMPTY_SNAPSHOT;
+		setSnapshot(EMPTY_SNAPSHOT);
+		setBridgeConnected(false);
+		setConnectionError(null);
 		const connectWs = async () => {
-			if (!active) return;
+			if (!active || effectEpoch !== connectionEpoch) return;
 			if (reconnectTimer) {
 				clearTimeout(reconnectTimer);
 				reconnectTimer = null;
@@ -12925,21 +13066,43 @@ function useMigPyEngine() {
 			let token;
 			try {
 				token = await ensureSessionToken();
-			} catch {
+			} catch (err) {
 				isConnectingWs = false;
-				if (active) {
+				if (active && effectEpoch === connectionEpoch) {
 					setBridgeConnected((prev) => prev ? false : prev);
-					reconnectTimer = setTimeout(() => void connectWs(), 1500);
+					setConnectionError(err.message || "Gagal terhubung.");
+					reconnectTimer = setTimeout(() => void connectWs(), 2e3);
 				}
 				return;
 			}
 			isConnectingWs = false;
-			if (!active) return;
+			if (!active || effectEpoch !== connectionEpoch) return;
 			const effectiveToken = sessionToken || token;
-			const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-			const socket = new WebSocket(`${proto}//${window.location.host}/api/ws`);
+			const socket = new WebSocket(buildWsUrl(targetUrl));
 			ws = socket;
 			activeSocketToken = effectiveToken;
+			const sendCalibrationPing = () => {
+				if (!active || ws !== socket || socket.readyState !== WebSocket.OPEN) return;
+				const seq = nextPingSeq++;
+				pendingPingPerf.set(seq, getClientPerfNow());
+				if (pendingPingPerf.size > 32) {
+					const oldestKey = pendingPingPerf.keys().next().value;
+					if (oldestKey !== void 0) pendingPingPerf.delete(oldestKey);
+				}
+				try {
+					socket.send(JSON.stringify({
+						type: "ping",
+						pingSeq: seq
+					}));
+				} catch {
+					pendingPingPerf.delete(seq);
+				}
+			};
+			let burstTimers = [];
+			const clearBurstTimers = () => {
+				for (const t of burstTimers) clearTimeout(t);
+				burstTimers = [];
+			};
 			socket.onopen = () => {
 				if (!active || ws !== socket) {
 					try {
@@ -12952,14 +13115,25 @@ function useMigPyEngine() {
 					token: effectiveToken,
 					clientId: CLIENT_ISOLATION_ID
 				}));
-				pingTimer = setInterval(() => {
-					if (ws === socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "ping" }));
-				}, 15e3);
+				sendCalibrationPing();
+				burstTimers.push(setTimeout(sendCalibrationPing, 180));
+				burstTimers.push(setTimeout(sendCalibrationPing, 600));
+				pingTimer = setInterval(sendCalibrationPing, 1e4);
 			};
 			socket.onmessage = (ev) => {
 				if (!active || ws !== socket) return;
 				try {
 					const parsed = JSON.parse(ev.data);
+					if (parsed.type === "pong") {
+						const seq = typeof parsed.pingSeq === "number" ? parsed.pingSeq : void 0;
+						const serverTs = typeof parsed.serverTimeMs === "number" ? parsed.serverTimeMs : typeof parsed.ts === "number" ? parsed.ts : NaN;
+						if (seq !== void 0) {
+							const sentPerf = pendingPingPerf.get(seq);
+							pendingPingPerf.delete(seq);
+							if (sentPerf !== void 0 && Number.isFinite(serverTs)) recordClockSample(serverTs, getClientPerfNow() - sentPerf);
+						}
+						return;
+					}
 					if (parsed.type === "auth_error") {
 						sessionToken = null;
 						activeSocketToken = null;
@@ -12969,12 +13143,14 @@ function useMigPyEngine() {
 						return;
 					}
 					if (parsed.type === "snapshot" && parsed.data) {
+						setConnectionError((prev) => prev ? null : prev);
 						setBridgeConnected((prev) => prev ? prev : true);
 						applySnapshot(parsed.data);
 					}
 				} catch {}
 			};
 			socket.onclose = (ev) => {
+				clearBurstTimers();
 				if (ws !== socket) return;
 				ws = null;
 				activeSocketToken = null;
@@ -13026,7 +13202,7 @@ function useMigPyEngine() {
 				ws.close(1e3, "Client unload");
 			} catch {}
 			if (tokenToClose) try {
-				fetch("/api/session/close", {
+				fetch(buildApiUrl("/api/session/close", targetUrl), {
 					method: "POST",
 					keepalive: true,
 					cache: "no-store",
@@ -13037,13 +13213,35 @@ function useMigPyEngine() {
 				}).catch(() => {});
 			} catch {}
 		};
+		const onVisibilityWake = () => {
+			if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+			if (pendingSnapshot) scheduleFlush(true);
+			if (ws && ws.readyState === WebSocket.OPEN) {
+				const seq = nextPingSeq++;
+				pendingPingPerf.set(seq, getClientPerfNow());
+				try {
+					ws.send(JSON.stringify({
+						type: "ping",
+						pingSeq: seq
+					}));
+				} catch {
+					pendingPingPerf.delete(seq);
+				}
+			}
+		};
 		if (typeof window !== "undefined") window.addEventListener("pagehide", onPageHide);
+		if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibilityWake);
 		connectWs();
 		return () => {
 			active = false;
 			snapshotListeners.delete(applySnapshot);
 			sessionTokenListeners.delete(onTokenRotated);
 			if (typeof window !== "undefined") window.removeEventListener("pagehide", onPageHide);
+			if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibilityWake);
+			if (throttleTimer) {
+				clearTimeout(throttleTimer);
+				throttleTimer = null;
+			}
 			if (rafId !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(rafId);
 			if (reconnectTimer) clearTimeout(reconnectTimer);
 			if (pingTimer) clearInterval(pingTimer);
@@ -13054,24 +13252,31 @@ function useMigPyEngine() {
 				currentWs?.close(4e3, "Client unmount");
 			} catch {}
 		};
-	}, []);
+	}, [connectionState.epoch, connectionState.url]);
 	return {
 		snapshot,
-		bridgeConnected
+		bridgeConnected,
+		connectionMode: connectionState.mode,
+		connectionUrl: connectionState.url,
+		connectionError,
+		setConnectionMode,
+		retryConnectionNow
 	};
 }
 // src/lib/presetFiles.ts
-function exportPresetFile(filename, content, mimeType = "application/json", folder = "migsock") {
-	const safeFilename = filename.trim() || "preset.json";
-	const safeFolder = folder === "set" ? "set" : "migsock";
+function exportPresetFile(filename, content, mimeType = "application/json", folder = "download") {
+	const safeFilename = filename.trim().replace(/[\\/:*?"<>|]+/g, "_").replace(/\s+/g, " ") || "preset.json";
+	const safeFolder = folder === "set" || folder === "migsock" ? folder : "download";
+	const androidFolderArg = safeFolder === "download" ? "" : safeFolder;
+	const fallbackLocation = safeFolder === "download" ? `Download/${safeFilename}` : `Download/${safeFolder}/${safeFilename}`;
 	const bridge = window.MigSockAndroidBridge;
 	if (bridge?.saveFileToFolder || bridge?.saveFile) try {
-		const raw = bridge.saveFileToFolder ? bridge.saveFileToFolder(safeFilename, content, mimeType, safeFolder) : bridge.saveFile(safeFilename, content, mimeType);
+		const raw = bridge.saveFileToFolder ? bridge.saveFileToFolder(safeFilename, content, mimeType, androidFolderArg) : bridge.saveFile(safeFilename, content, mimeType);
 		const parsed = JSON.parse(raw);
 		if (parsed.ok) return {
 			ok: true,
 			savedToAndroid: true,
-			location: parsed.location || `Download/${safeFolder}/${safeFilename}`,
+			location: parsed.location || fallbackLocation,
 			folder: safeFolder
 		};
 	} catch {}
@@ -13141,10 +13346,11 @@ var import_jsx_runtime = (/* @__PURE__ */ __commonJSMin(((exports, module) => {
 	module.exports = require_react_jsx_runtime_production();
 })))();
 var PRESET_STORAGE_KEY = "migpy_account_presets_v1";
-function normalizePresetSlots(raw) {
+var MAX_LOGIN_SLOTS$1 = 10;
+function normalizePresetSlots(raw, allowExtra = false) {
 	const arr = Array.isArray(raw) ? raw : [];
-	const targetLen = Math.max(10, arr.length);
-	return Array.from({ length: targetLen }, (_, idx) => {
+	const length = allowExtra ? Math.max(MAX_LOGIN_SLOTS$1, arr.length) : MAX_LOGIN_SLOTS$1;
+	return Array.from({ length }, (_, idx) => {
 		const item = arr[idx] && typeof arr[idx] === "object" ? arr[idx] : {};
 		return {
 			slotIndex: idx + 1,
@@ -13154,34 +13360,55 @@ function normalizePresetSlots(raw) {
 		};
 	});
 }
-function appendAccountSlots(current, incoming) {
-	const incomingAccounts = incoming.filter((s) => s.username.trim() || s.password);
-	if (incomingAccounts.length === 0) return {
-		nextSlots: current,
-		addedCount: 0
+function replaceAccountSlots(incoming) {
+	const normalized = normalizePresetSlots(incoming, false);
+	return {
+		nextSlots: normalized,
+		loadedCount: normalized.filter((s) => s.username.trim() || s.password).length
 	};
-	let lastFilledIdx = -1;
-	for (let i = current.length - 1; i >= 0; i--) if (current[i].username.trim() || current[i].password) {
-		lastFilledIdx = i;
-		break;
+}
+function appendAccountSlots(existing, incoming) {
+	const filledExisting = existing.filter((s) => s.username.trim() || s.password).map((s) => ({
+		username: s.username.trim(),
+		password: s.password,
+		invisible: Boolean(s.invisible)
+	}));
+	const existingIndexByUser = /* @__PURE__ */ new Map();
+	filledExisting.forEach((s, idx) => {
+		const lower = s.username.toLowerCase();
+		if (lower) existingIndexByUser.set(lower, idx);
+	});
+	const merged = [...filledExisting];
+	let addedCount = 0;
+	for (const item of incoming) {
+		const username = item.username.trim();
+		const password = item.password ?? "";
+		if (!username && !password) continue;
+		const lower = username.toLowerCase();
+		if (lower && existingIndexByUser.has(lower)) {
+			const idx = existingIndexByUser.get(lower);
+			if (password) merged[idx] = {
+				...merged[idx],
+				password,
+				invisible: Boolean(item.invisible)
+			};
+			continue;
+		}
+		if (lower) existingIndexByUser.set(lower, merged.length);
+		merged.push({
+			username,
+			password,
+			invisible: Boolean(item.invisible)
+		});
+		addedCount += 1;
 	}
-	const insertAt = lastFilledIdx + 1;
-	const totalLen = Math.max(10, current.length, insertAt + incomingAccounts.length);
+	const totalLen = Math.max(MAX_LOGIN_SLOTS$1, merged.length);
 	return {
 		nextSlots: Array.from({ length: totalLen }, (_, idx) => {
-			const existing = current[idx];
-			if (idx >= insertAt && idx - insertAt < incomingAccounts.length) {
-				const inc = incomingAccounts[idx - insertAt];
-				return {
-					slotIndex: idx + 1,
-					username: inc.username.trim(),
-					password: inc.password,
-					invisible: Boolean(inc.invisible)
-				};
-			}
-			return existing ? {
-				...existing,
-				slotIndex: idx + 1
+			const item = merged[idx];
+			return item ? {
+				slotIndex: idx + 1,
+				...item
 			} : {
 				slotIndex: idx + 1,
 				username: "",
@@ -13189,7 +13416,7 @@ function appendAccountSlots(current, incoming) {
 				invisible: false
 			};
 		}),
-		addedCount: incomingAccounts.length
+		addedCount
 	};
 }
 function readSavedPresets() {
@@ -13201,14 +13428,15 @@ function readSavedPresets() {
 		return parsed.filter((item) => Boolean(item && typeof item === "object")).map((item) => ({
 			name: typeof item.name === "string" && item.name.trim() ? item.name.trim() : "preset",
 			format: item.format === "TXT" ? "TXT" : "JSON",
-			slots: normalizePresetSlots(item.slots),
+			slots: normalizePresetSlots(item.slots, true),
 			updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : (/* @__PURE__ */ new Date()).toISOString()
 		}));
 	} catch {
 		return [];
 	}
 }
-var SettingView = import_react.memo(({ theme, themeId, onChangeTheme, accounts, bridgeConnected, slots, onChangeSlots, onNotify }) => {
+var SettingView = import_react.memo(({ theme, themeId, onChangeTheme, accounts, bridgeConnected, connectionMode, onOpenModePicker, slots, onChangeSlots, allowExtraSlots = false, slotMode = "duel", onChangeSlotMode, onNotify }) => {
+	const canExpandSlots = slotMode === "flood" || allowExtraSlots;
 	const [prefix, setPrefix] = import_react.useState("");
 	const [suffix, setSuffix] = import_react.useState("");
 	const [rangeStart, setRangeStart] = import_react.useState("00");
@@ -13263,15 +13491,6 @@ var SettingView = import_react.memo(({ theme, themeId, onChangeTheme, accounts, 
 		})));
 		onNotify("success", `Password diterapkan ke seluruh ${slots.length} slot ID.`);
 	};
-	const handleAddSlot = () => {
-		const nextIdx = slots.length + 1;
-		onChangeSlots([...slots, {
-			slotIndex: nextIdx,
-			username: "",
-			password: "",
-			invisible: false
-		}]);
-	};
 	const handleClearAllSlotsToTen = () => {
 		onChangeSlots(Array.from({ length: 10 }, (_, idx) => ({
 			slotIndex: idx + 1,
@@ -13283,7 +13502,7 @@ var SettingView = import_react.memo(({ theme, themeId, onChangeTheme, accounts, 
 	};
 	const handleSavePreset = () => {
 		const cleanName = presetName.trim().replace(/\.(json|txt)$/i, "") || "poh_1";
-		const clonedSlots = normalizePresetSlots(slots);
+		const clonedSlots = normalizePresetSlots(slots, canExpandSlots);
 		const nextList = [{
 			name: cleanName,
 			format: presetFormat,
@@ -13294,7 +13513,7 @@ var SettingView = import_react.memo(({ theme, themeId, onChangeTheme, accounts, 
 		localStorage.setItem(PRESET_STORAGE_KEY, JSON.stringify(nextList));
 		const content = presetFormat === "JSON" ? JSON.stringify(clonedSlots, null, 2) : clonedSlots.filter((s) => s.username.trim()).map((s) => `${s.username}:${s.password}`).join("\n");
 		const filename = `${cleanName}.${presetFormat.toLowerCase()}`;
-		const res = exportPresetFile(filename, content, presetFormat === "JSON" ? "application/json" : "text/plain", "migsock");
+		const res = exportPresetFile(filename, content, presetFormat === "JSON" ? "application/json" : "text/plain", "download");
 		if (res.ok) onNotify("success", res.savedToAndroid && res.location ? `Preset "${filename}" tersimpan di ${res.location}.` : `Preset "${filename}" tersimpan.`);
 		else onNotify("success", `Preset "${cleanName}" tersimpan di browser.`);
 	};
@@ -13310,11 +13529,12 @@ var SettingView = import_react.memo(({ theme, themeId, onChangeTheme, accounts, 
 				const parsed = JSON.parse(trimmed);
 				const rawSlots = Array.isArray(parsed) ? parsed : parsed && typeof parsed === "object" && Array.isArray(parsed.slots) ? parsed.slots : null;
 				if (!rawSlots) throw new Error("Struktur JSON preset tidak valid.");
-				merged = normalizePresetSlots(rawSlots);
+				merged = normalizePresetSlots(rawSlots, canExpandSlots);
 			} else {
-				const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-				const targetLen = Math.max(10, lines.length);
-				merged = Array.from({ length: targetLen }, (_, idx) => {
+				const rawLines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+				const lines = canExpandSlots ? rawLines : rawLines.slice(0, MAX_LOGIN_SLOTS$1);
+				const lineCount = canExpandSlots ? Math.max(MAX_LOGIN_SLOTS$1, lines.length) : MAX_LOGIN_SLOTS$1;
+				merged = Array.from({ length: lineCount }, (_, idx) => {
 					const line = lines[idx];
 					if (!line) return {
 						slotIndex: idx + 1,
@@ -13344,10 +13564,17 @@ var SettingView = import_react.memo(({ theme, themeId, onChangeTheme, accounts, 
 			localStorage.setItem(PRESET_STORAGE_KEY, JSON.stringify(nextList));
 			setPresetName(importedName);
 			setPresetFormat(importedFormat);
-			const { nextSlots, addedCount } = appendAccountSlots(slots, merged);
-			onChangeSlots(nextSlots);
-			setShowLoadDrawer(false);
-			onNotify("success", addedCount > 0 ? `${addedCount} akun dari "${file.name}" ditambahkan (total ${nextSlots.length} slot).` : `File "${file.name}" tidak memiliki akun untuk ditambahkan.`);
+			if (canExpandSlots) {
+				const { nextSlots, addedCount } = appendAccountSlots(slots, merged);
+				onChangeSlots(nextSlots);
+				setShowLoadDrawer(false);
+				onNotify("success", addedCount > 0 ? `${addedCount} akun dari "${file.name}" ditambahkan (total ${nextSlots.length} slot).` : `Tidak ada akun baru dari "${file.name}" untuk ditambahkan.`);
+			} else {
+				const { nextSlots, loadedCount } = replaceAccountSlots(merged);
+				onChangeSlots(nextSlots);
+				setShowLoadDrawer(false);
+				onNotify("success", loadedCount > 0 ? `${loadedCount} akun dari "${file.name}" dimuat (maksimal ${MAX_LOGIN_SLOTS$1} slot).` : `File "${file.name}" tidak memiliki akun untuk dimuat.`);
+			}
 		} catch {
 			onNotify("error", "Format file preset tidak valid.");
 		} finally {
@@ -13362,7 +13589,10 @@ var SettingView = import_react.memo(({ theme, themeId, onChangeTheme, accounts, 
 		}
 		setBusyAction("login_all");
 		try {
-			const res = await apiRequest("/api/accounts/login-batch", "POST", { slots: filled });
+			const res = await apiRequest("/api/accounts/login-batch", "POST", {
+				slots: filled,
+				slotMode: canExpandSlots ? "flood" : "duel"
+			});
 			if (res.failed.length === 0) onNotify("success", `${res.succeeded} akun berhasil login & terhubung ke UDP v4.`);
 			else onNotify("error", `${res.succeeded} berhasil, ${res.failed.length} gagal (${res.failed[0].username}: ${res.failed[0].error})`);
 		} catch (err) {
@@ -13379,6 +13609,7 @@ var SettingView = import_react.memo(({ theme, themeId, onChangeTheme, accounts, 
 		} catch (err) {
 			onNotify("error", err.message);
 		} finally {
+			if (!canExpandSlots && slots.length > MAX_LOGIN_SLOTS$1) onChangeSlots(normalizePresetSlots(slots, false));
 			setBusyAction(null);
 		}
 	};
@@ -13420,17 +13651,39 @@ var SettingView = import_react.memo(({ theme, themeId, onChangeTheme, accounts, 
 				/* @__PURE__ */ import_jsx_runtime.jsx("section", {
 					className: `rounded-xl border p-3 ${theme.cardBg} ${theme.cardBorder}`,
 					children: /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-						className: "flex items-center gap-2 min-w-0",
-						children: [/* @__PURE__ */ import_jsx_runtime.jsx(Palette, { className: "h-4 w-4 shrink-0 text-rose-400" }), /* @__PURE__ */ import_jsx_runtime.jsx("select", {
-							"aria-label": "Pilih tema UI",
-							value: themeId,
-							onChange: (e) => onChangeTheme(e.target.value),
-							className: `h-9 w-full min-w-0 rounded-lg border px-2.5 text-xs sm:text-sm font-medium outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`,
-							children: Object.values(UI_THEMES).map((t) => /* @__PURE__ */ import_jsx_runtime.jsx("option", {
-								value: t.id,
-								children: t.label
-							}, t.id))
-						})]
+						className: "flex items-center gap-2.5 min-w-0",
+						children: [
+							/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+								type: "button",
+								onClick: onOpenModePicker,
+								title: "Pilih penggunaan",
+								className: "shrink-0 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#D6F943]",
+								children: /* @__PURE__ */ import_jsx_runtime.jsx("img", {
+									src: "/assets/migsockpy-logo.png",
+									alt: "MIGSOCKPY",
+									referrerPolicy: "no-referrer",
+									className: "h-9 w-9 rounded-lg border border-sky-500/30 bg-[#010A1B] object-cover"
+								})
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsx(Palette, { className: "h-4 w-4 shrink-0 text-rose-400" }),
+							/* @__PURE__ */ import_jsx_runtime.jsx("select", {
+								"aria-label": "Pilih tema UI",
+								value: themeId,
+								onChange: (e) => onChangeTheme(e.target.value),
+								className: `h-9 min-w-0 flex-1 rounded-lg border px-2.5 text-xs sm:text-sm font-medium outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`,
+								children: Object.values(UI_THEMES).map((t) => /* @__PURE__ */ import_jsx_runtime.jsx("option", {
+									value: t.id,
+									children: t.label
+								}, t.id))
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+								type: "button",
+								onClick: onOpenModePicker,
+								title: "Pilih penggunaan",
+								className: `inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors ${theme.cardBorder} ${theme.darkBtn} hover:border-[#D6F943]`,
+								children: [connectionMode === "localhost" ? /* @__PURE__ */ import_jsx_runtime.jsx(Flame, { className: "h-3.5 w-3.5 shrink-0 text-amber-400" }) : /* @__PURE__ */ import_jsx_runtime.jsx(Swords, { className: "h-3.5 w-3.5 shrink-0 text-sky-400" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: connectionMode === "localhost" ? "FLOOD" : "DUEL" })]
+							})
+						]
 					})
 				}),
 				/* @__PURE__ */ import_jsx_runtime.jsxs("section", {
@@ -13563,6 +13816,24 @@ var SettingView = import_react.memo(({ theme, themeId, onChangeTheme, accounts, 
 									className: `inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-bold uppercase tracking-wider whitespace-nowrap shrink-0 ${theme.darkBtn}`,
 									children: [/* @__PURE__ */ import_jsx_runtime.jsx(FolderUp, { className: "h-3.5 w-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "LOAD" })]
 								}),
+								/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									role: "group",
+									"aria-label": "Mode slot login",
+									className: `inline-flex h-9 shrink-0 items-center rounded-xl border p-0.5 ${theme.inputBg} ${theme.inputBorder}`,
+									children: [/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+										type: "button",
+										"aria-pressed": slotMode === "duel",
+										onClick: () => onChangeSlotMode?.("duel"),
+										className: `h-full rounded-lg px-2.5 text-[11px] font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors ${slotMode === "duel" ? theme.limeBtn : theme.textMuted}`,
+										children: "DUEL"
+									}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+										type: "button",
+										"aria-pressed": slotMode === "flood",
+										onClick: () => onChangeSlotMode?.("flood"),
+										className: `h-full rounded-lg px-2.5 text-[11px] font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors ${slotMode === "flood" ? theme.limeBtn : theme.textMuted}`,
+										children: "FLOOD"
+									})]
+								}),
 								/* @__PURE__ */ import_jsx_runtime.jsx("input", {
 									ref: fileInputRef,
 									type: "file",
@@ -13595,12 +13866,18 @@ var SettingView = import_react.memo(({ theme, themeId, onChangeTheme, accounts, 
 									children: [/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 										type: "button",
 										onClick: () => {
-											const { nextSlots, addedCount } = appendAccountSlots(slots, p.slots);
-											onChangeSlots(nextSlots);
 											setPresetName(p.name);
 											setPresetFormat(p.format);
 											setShowLoadDrawer(false);
-											onNotify("success", addedCount > 0 ? `${addedCount} akun dari "${p.name}" ditambahkan (total ${nextSlots.length} slot).` : `Preset "${p.name}" kosong.`);
+											if (canExpandSlots) {
+												const { nextSlots, addedCount } = appendAccountSlots(slots, p.slots);
+												onChangeSlots(nextSlots);
+												onNotify("success", addedCount > 0 ? `${addedCount} akun dari "${p.name}" ditambahkan (total ${nextSlots.length} slot).` : `Tidak ada akun baru dari "${p.name}".`);
+											} else {
+												const { nextSlots, loadedCount } = replaceAccountSlots(p.slots);
+												onChangeSlots(nextSlots);
+												onNotify("success", loadedCount > 0 ? `${loadedCount} akun dari "${p.name}" dimuat (maksimal ${MAX_LOGIN_SLOTS$1} slot).` : `Preset "${p.name}" kosong.`);
+											}
 										},
 										className: "flex-1 text-left font-mono text-xs font-semibold hover:text-[#D6F943]",
 										children: [
@@ -13706,25 +13983,23 @@ var SettingView = import_react.memo(({ theme, themeId, onChangeTheme, accounts, 
 						className: `flex items-center justify-between gap-2 border-t px-3 py-2 sm:px-4 ${theme.cardBorder}`,
 						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("span", {
 							className: `font-mono text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`,
-							children: ["SLOT LOGIN: ", /* @__PURE__ */ import_jsx_runtime.jsx("strong", {
-								className: theme.textPrimary,
-								children: slots.length
-							})]
-						}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							children: [
+								"SLOT LOGIN:",
+								" ",
+								/* @__PURE__ */ import_jsx_runtime.jsx("strong", {
+									className: theme.textPrimary,
+									children: canExpandSlots ? slots.length : `${slots.length}/${MAX_LOGIN_SLOTS$1}`
+								})
+							]
+						}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
 							className: "flex items-center gap-2",
-							children: [/* @__PURE__ */ import_jsx_runtime.jsx("button", {
-								type: "button",
-								onClick: handleAddSlot,
-								"aria-label": "Tambah slot login socket",
-								className: `inline-flex h-8 w-9 items-center justify-center rounded-lg text-xs font-extrabold transition-colors ${theme.limeBtn}`,
-								children: /* @__PURE__ */ import_jsx_runtime.jsx(Plus, { className: "h-4 w-4 stroke-[2.5]" })
-							}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+							children: /* @__PURE__ */ import_jsx_runtime.jsx("button", {
 								type: "button",
 								onClick: handleClearAllSlotsToTen,
 								"aria-label": "Hapus semua slot login menjadi 10 slot",
 								className: `inline-flex h-8 w-9 items-center justify-center rounded-lg transition-colors ${theme.coralBtn}`,
 								children: /* @__PURE__ */ import_jsx_runtime.jsx(Trash2, { className: "h-3.5 w-3.5" })
-							})]
+							})
 						})]
 					})
 				]
@@ -13743,7 +14018,7 @@ var SettingView = import_react.memo(({ theme, themeId, onChangeTheme, accounts, 
 						disabled: busyAction === "logout_all",
 						onClick: () => void handleLogoutAll(),
 						className: `flex h-10 sm:h-11 items-center justify-center gap-2 rounded-xl text-xs font-extrabold uppercase tracking-wider transition-transform active:scale-[0.98] disabled:opacity-50 ${theme.coralBtn}`,
-						children: [/* @__PURE__ */ import_jsx_runtime.jsx(LogOut, { className: "h-4 w-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "LOGOUT ALL" })]
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx(LogOut, { className: "h-4 w-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: busyAction === "logout_all" ? "MEMPROSES..." : "LOGOUT ALL" })]
 					})]
 				})
 			})]
@@ -13751,6 +14026,10 @@ var SettingView = import_react.memo(({ theme, themeId, onChangeTheme, accounts, 
 	});
 });
 // src/lib/targetDetector.ts
+var USERNAME_COLLATOR$1 = new Intl.Collator(void 0, {
+	numeric: true,
+	sensitivity: "base"
+});
 function buildNumericCandidates(username) {
 	const matches = Array.from(username.matchAll(/\d+/g));
 	if (matches.length === 0) return [];
@@ -13879,10 +14158,7 @@ function detectIdenticalTargetGroup(params) {
 	const best = validGroups[0];
 	const selected = [...best.members].sort((a, b) => {
 		if (best.isNumeric && a.sortValue !== b.sortValue) return a.sortValue - b.sortValue;
-		return a.username.localeCompare(b.username, void 0, {
-			numeric: true,
-			sensitivity: "base"
-		});
+		return USERNAME_COLLATOR$1.compare(a.username, b.username);
 	}).slice(0, maxTargets).map((m) => m.username);
 	return {
 		pattern: best.key.replace(/^prefix:/, ""),
@@ -13891,12 +14167,30 @@ function detectIdenticalTargetGroup(params) {
 	};
 }
 // src/components/DuelView.tsx
+var USER_RENDER_BATCH = 100;
+var USERNAME_COLLATOR = new Intl.Collator(void 0, {
+	numeric: true,
+	sensitivity: "base"
+});
+function compareUsernames(a, b) {
+	return USERNAME_COLLATOR.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
+}
 var NUMERIC_MIN = {
 	timerKickAllMs: 0,
 	delaySocketMs: 0,
 	delayTargetMs: 0,
 	loopCount: 1
 };
+var DECIMAL_FIELDS = /* @__PURE__ */ new Set(["delaySocketMs", "delayTargetMs"]);
+function sanitizeDecimalInput(raw) {
+	const normalized = raw.replace(/,/g, ".").replace(/[^\d.]/g, "");
+	const dotIdx = normalized.indexOf(".");
+	if (dotIdx === -1) return normalized;
+	return `${normalized.slice(0, dotIdx)}.${normalized.slice(dotIdx + 1).replace(/\./g, "").slice(0, 4)}`;
+}
+function roundDelayMs(val) {
+	return Math.round(val * 1e4) / 1e4;
+}
 var NUMERIC_MAX = {
 	timerKickAllMs: 6e5,
 	delaySocketMs: 1e4,
@@ -13926,7 +14220,6 @@ function normalizeDuelConfigPatch(raw) {
 		"kickLimitPerSec",
 		"delaySocketMs",
 		"delayTargetMs",
-		"delayMs",
 		"loopCount"
 	];
 	const numMaxMap = {
@@ -13934,19 +14227,39 @@ function normalizeDuelConfigPatch(raw) {
 		kickLimitPerSec: 500,
 		delaySocketMs: 1e4,
 		delayTargetMs: 1e4,
-		delayMs: 1e4,
 		loopCount: 5e3
 	};
 	for (const key of numFields) {
 		const val = raw[key];
-		const parsed = typeof val === "number" ? val : typeof val === "string" ? Number(val.trim()) : NaN;
-		if (Number.isFinite(parsed)) out[key] = Math.max(key === "loopCount" || key === "kickLimitPerSec" ? 1 : 0, Math.min(numMaxMap[key], Math.floor(parsed)));
+		const parsed = typeof val === "number" ? val : typeof val === "string" ? Number(val.trim().replace(/,/g, ".")) : NaN;
+		if (Number.isFinite(parsed)) {
+			const clamped = Math.max(key === "loopCount" || key === "kickLimitPerSec" ? 1 : 0, Math.min(numMaxMap[key], parsed));
+			out[key] = key === "delaySocketMs" || key === "delayTargetMs" ? roundDelayMs(clamped) : Math.floor(clamped);
+		}
 	}
 	if (raw.targetOrder === "ascending" || raw.targetOrder === "descending" || raw.targetOrder === "random") out.targetOrder = raw.targetOrder;
-	if (raw.kickMethod === "rotary") out.kickMethod = "rotary";
+	if (raw.kickMethod === "rotary" || raw.kickMethod === "smart") out.kickMethod = "rotary";
+	else if (raw.kickMethod === "wave") out.kickMethod = "wave";
 	else if (raw.kickMethod === "paralel" || raw.kickMethod === "parallel" || raw.kickMethod === "loop-tail") out.kickMethod = "paralel";
 	if (Array.isArray(raw.targets)) out.targets = normalizeTargetList(raw.targets);
 	if (Array.isArray(raw.whitelist)) out.whitelist = raw.whitelist.map((x) => String(x).trim()).filter(Boolean);
+	if (typeof raw.suicideEnabled === "boolean") out.suicideEnabled = raw.suicideEnabled;
+	else if (typeof raw.suicideEnabled === "string") {
+		const lower = raw.suicideEnabled.trim().toLowerCase();
+		if (lower === "true" || lower === "1") out.suicideEnabled = true;
+		else if (lower === "false" || lower === "0") out.suicideEnabled = false;
+	}
+	if (typeof raw.suicideCount === "number" && Number.isFinite(raw.suicideCount)) out.suicideCount = Math.max(1, Math.min(10, Math.floor(raw.suicideCount)));
+	else if (typeof raw.suicideCount === "string") {
+		const parsed = Number(raw.suicideCount.trim());
+		if (Number.isFinite(parsed)) out.suicideCount = Math.max(1, Math.min(10, Math.floor(parsed)));
+	}
+	if (typeof raw.autoKickLoop === "boolean") out.autoKickLoop = raw.autoKickLoop;
+	else if (typeof raw.autoKickLoop === "string") {
+		const lower = raw.autoKickLoop.trim().toLowerCase();
+		if (lower === "true" || lower === "1") out.autoKickLoop = true;
+		else if (lower === "false" || lower === "0") out.autoKickLoop = false;
+	}
 	return out;
 }
 function parseDuelPresetContent(text, fileName = "") {
@@ -13994,44 +14307,77 @@ function loadDuelPresets() {
 function clampNumericField(key, raw, fallback) {
 	const min = NUMERIC_MIN[key];
 	const max = NUMERIC_MAX[key];
-	const trimmed = raw.trim();
-	if (!trimmed) return Math.max(min, Math.min(max, fallback));
+	const isDecimal = DECIMAL_FIELDS.has(key);
+	const trimmed = raw.trim().replace(/,/g, ".");
+	if (!trimmed || trimmed === ".") {
+		const clampedFallback = Math.max(min, Math.min(max, fallback));
+		return isDecimal ? roundDelayMs(clampedFallback) : Math.floor(clampedFallback);
+	}
 	const parsed = Number(trimmed);
-	if (!Number.isFinite(parsed)) return Math.max(min, Math.min(max, fallback));
-	return Math.max(min, Math.min(max, Math.floor(parsed)));
+	if (!Number.isFinite(parsed)) {
+		const clampedFallback = Math.max(min, Math.min(max, fallback));
+		return isDecimal ? roundDelayMs(clampedFallback) : Math.floor(clampedFallback);
+	}
+	const clamped = Math.max(min, Math.min(max, parsed));
+	return isDecimal ? roundDelayMs(clamped) : Math.floor(clamped);
 }
-var ServerCountdownRow = import_react.memo(({ theme, voteTimer, serverTimeMs, timerKickAllMs, onResetTimer }) => {
+var ServerCountdownRow = import_react.memo(({ theme, voteTimer, onResetTimer }) => {
 	const inputRef = import_react.useRef(null);
-	const latestServerTimeMsRef = import_react.useRef(serverTimeMs);
-	latestServerTimeMsRef.current = serverTimeMs;
 	const latestVoteTimerRef = import_react.useRef(voteTimer);
+	const deadlinePerfRef = import_react.useRef(null);
 	latestVoteTimerRef.current = voteTimer;
+	const computeRemainingFromTimer = (vt) => {
+		if (vt.serverDeadlineMs !== null) {
+			const syncedNow = getSyncedServerNowMs();
+			const serverRem = vt.serverDeadlineMs - syncedNow;
+			if (Number.isFinite(serverRem) && serverRem >= -500 && serverRem <= vt.initialMs + 5e3) return Math.max(0, serverRem);
+		}
+		return Math.max(0, vt.remainingMs);
+	};
+	import_react.useEffect(() => {
+		if (!voteTimer.running || deadlinePerfRef.current === null) return;
+		const impliedRem = computeRemainingFromTimer(voteTimer);
+		const currentLocalRem = deadlinePerfRef.current - performance.now();
+		if (Math.abs(impliedRem - currentLocalRem) > 120) deadlinePerfRef.current = performance.now() + impliedRem;
+	}, [
+		voteTimer.serverDeadlineMs,
+		voteTimer.remainingMs,
+		voteTimer.running,
+		voteTimer.initialMs
+	]);
 	import_react.useEffect(() => {
 		const vt = latestVoteTimerRef.current;
 		if (!vt.running) {
+			deadlinePerfRef.current = null;
 			const displayVal = String(vt.awaitingReset ? 0 : vt.remainingMs);
-			if (inputRef.current) inputRef.current.value = displayVal;
+			if (inputRef.current && inputRef.current.value !== displayVal) inputRef.current.value = displayVal;
 			return;
 		}
-		const initialSpanMs = vt.serverDeadlineMs !== null ? Math.max(0, vt.serverDeadlineMs - latestServerTimeMsRef.current) : Math.max(0, vt.remainingMs);
-		const localDeadlinePerf = performance.now() + initialSpanMs;
-		let rafId = 0;
+		deadlinePerfRef.current = performance.now() + computeRemainingFromTimer(vt);
 		let stopped = false;
+		let timer = null;
 		const updateDom = () => {
-			if (stopped) return;
-			const remaining = Math.max(0, Math.round(localDeadlinePerf - performance.now()));
+			if (stopped || deadlinePerfRef.current === null) return;
+			const remaining = Math.max(0, Math.round(deadlinePerfRef.current - performance.now()));
 			if (inputRef.current) {
 				const nextStr = String(remaining);
 				if (inputRef.current.value !== nextStr) inputRef.current.value = nextStr;
 			}
-			if (remaining > 0) rafId = requestAnimationFrame(updateDom);
+		};
+		const onWake = () => {
+			const cur = latestVoteTimerRef.current;
+			if (cur.running) deadlinePerfRef.current = performance.now() + computeRemainingFromTimer(cur);
+			updateDom();
 		};
 		updateDom();
-		const backupInterval = setInterval(updateDom, 100);
+		timer = setInterval(updateDom, 33);
+		if (typeof document !== "undefined") document.addEventListener("visibilitychange", onWake);
+		if (typeof window !== "undefined") window.addEventListener("focus", onWake);
 		return () => {
 			stopped = true;
-			if (rafId) cancelAnimationFrame(rafId);
-			clearInterval(backupInterval);
+			if (timer) clearInterval(timer);
+			if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onWake);
+			if (typeof window !== "undefined") window.removeEventListener("focus", onWake);
 		};
 	}, [
 		voteTimer.runSeq,
@@ -14069,20 +14415,25 @@ var ServerCountdownRow = import_react.memo(({ theme, voteTimer, serverTimeMs, ti
 					children: /* @__PURE__ */ import_jsx_runtime.jsx(RotateCcw, { className: "h-4 w-4" })
 				})
 			]
-		}), (voteTimer.running || voteTimer.awaitingReset || voteTimer.source === "server_vote" || voteTimer.triggeredKickAll) && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+		}), (voteTimer.running || voteTimer.awaitingReset || voteTimer.source === "server_vote" || voteTimer.triggeredKickAll) && /* @__PURE__ */ import_jsx_runtime.jsx("div", {
 			className: `flex flex-wrap items-center justify-between gap-2 px-0.5 font-mono text-[10px] tabular-nums ${theme.textMuted}`,
-			children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", { children: lockedAtZero ? "Selesai di 0 · Tekan Reset" : voteTimer.source === "server_vote" ? `Server Vote${voteTimer.detectedTarget ? ` (${voteTimer.detectedTarget})` : ""} · Jeda -${voteTimer.detectedLagMs}ms` : "Timer Server" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
-				className: voteTimer.triggeredKickAll ? "font-bold text-emerald-400" : "text-sky-400",
-				children: voteTimer.triggeredKickAll ? `KickAll Terpicu (<= ${timerKickAllMs}ms)` : `Auto KickAll <= ${timerKickAllMs}ms`
-			})]
+			children: /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: lockedAtZero ? "Selesai di 0 · Tekan Reset" : voteTimer.source === "server_vote" ? (() => {
+				const parts = [`Server Vote${voteTimer.detectedTarget ? ` (${voteTimer.detectedTarget})` : ""}`, `Jeda -${voteTimer.detectedLagMs}ms`];
+				if (voteTimer.oneWayLeadMs && voteTimer.oneWayLeadMs > 0) parts.push(`Lead ${voteTimer.oneWayLeadMs}ms`);
+				if (voteTimer.clockSkewMs && voteTimer.clockSkewMs !== 0) {
+					const sign = voteTimer.clockSkewMs > 0 ? "+" : "";
+					parts.push(`Skew ${sign}${voteTimer.clockSkewMs}ms`);
+				}
+				return parts.join(" · ");
+			})() : "Timer Server" })
 		})]
 	});
-}, (prev, next) => prev.theme === next.theme && prev.timerKickAllMs === next.timerKickAllMs && prev.voteTimer.runSeq === next.voteTimer.runSeq && prev.voteTimer.running === next.voteTimer.running && prev.voteTimer.awaitingReset === next.voteTimer.awaitingReset && prev.voteTimer.triggeredKickAll === next.voteTimer.triggeredKickAll && prev.voteTimer.source === next.voteTimer.source && prev.voteTimer.detectedLagMs === next.voteTimer.detectedLagMs && prev.voteTimer.detectedTarget === next.voteTimer.detectedTarget && (prev.voteTimer.running || prev.voteTimer.remainingMs === next.voteTimer.remainingMs));
-var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, voteKickRun, voteTimer, serverTimeMs, kickedTargets, roomInput, onChangeRoomInput, onNotify }) => {
+}, (prev, next) => prev.theme === next.theme && prev.voteTimer.runSeq === next.voteTimer.runSeq && prev.voteTimer.running === next.voteTimer.running && prev.voteTimer.awaitingReset === next.voteTimer.awaitingReset && prev.voteTimer.triggeredKickAll === next.voteTimer.triggeredKickAll && prev.voteTimer.source === next.voteTimer.source && prev.voteTimer.detectedLagMs === next.voteTimer.detectedLagMs && prev.voteTimer.oneWayLeadMs === next.voteTimer.oneWayLeadMs && prev.voteTimer.clockSkewMs === next.voteTimer.clockSkewMs && prev.voteTimer.detectedTarget === next.voteTimer.detectedTarget && (prev.voteTimer.serverDeadlineMs === next.voteTimer.serverDeadlineMs || next.voteTimer.running && prev.voteTimer.serverDeadlineMs !== null && next.voteTimer.serverDeadlineMs !== null && Math.abs(prev.voteTimer.serverDeadlineMs - next.voteTimer.serverDeadlineMs) <= 20) && (prev.voteTimer.running || prev.voteTimer.remainingMs === next.voteTimer.remainingMs));
+var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, voteKickRun, voteTimer, kickSync, serverTimeMs, kickedTargets, roomInput, onChangeRoomInput, onNotify }) => {
 	const [localCfg, setLocalCfg] = import_react.useState(voteKickConfig);
 	const [numDrafts, setNumDrafts] = import_react.useState({
 		timerKickAllMs: String(voteKickConfig.timerKickAllMs),
-		delaySocketMs: String(voteKickConfig.delaySocketMs),
+		delaySocketMs: String(voteKickConfig.delaySocketMs ?? 0),
 		delayTargetMs: String(voteKickConfig.delayTargetMs),
 		loopCount: String(voteKickConfig.loopCount)
 	});
@@ -14097,7 +14448,7 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 	const dirtyFieldsRef = import_react.useRef(/* @__PURE__ */ new Set());
 	const latestDraftsRef = import_react.useRef({
 		timerKickAllMs: String(voteKickConfig.timerKickAllMs),
-		delaySocketMs: String(voteKickConfig.delaySocketMs),
+		delaySocketMs: String(voteKickConfig.delaySocketMs ?? 0),
 		delayTargetMs: String(voteKickConfig.delayTargetMs),
 		loopCount: String(voteKickConfig.loopCount)
 	});
@@ -14113,20 +14464,24 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 	import_react.useEffect(() => {
 		setLocalCfg((prev) => {
 			const pending = pendingConfigEpochRef.current;
+			const incomingKickedSet = new Set(kickedTargets.map((t) => t.trim().toLowerCase()));
 			const next = {
 				...prev,
 				...voteKickConfig,
 				roomId: pending.roomId ? prev.roomId : voteKickConfig.roomId,
 				targetOrder: pending.targetOrder ? prev.targetOrder : voteKickConfig.targetOrder,
 				kickMethod: pending.kickMethod ? prev.kickMethod : voteKickConfig.kickMethod,
-				targets: pending.targets ? prev.targets : voteKickConfig.targets,
+				targets: (pending.targets ? prev.targets : voteKickConfig.targets).filter((t) => t.trim().length > 0 && !incomingKickedSet.has(t.trim().toLowerCase())),
 				whitelist: pending.whitelist ? prev.whitelist : voteKickConfig.whitelist,
+				suicideEnabled: pending.suicideEnabled ? prev.suicideEnabled : Boolean(voteKickConfig.suicideEnabled),
+				suicideCount: pending.suicideCount ? prev.suicideCount : Math.max(1, Math.min(10, Math.floor(voteKickConfig.suicideCount ?? 1))),
+				autoKickLoop: pending.autoKickLoop ? prev.autoKickLoop : Boolean(voteKickConfig.autoKickLoop),
 				timerKickAllMs: pending.timerKickAllMs || dirtyFieldsRef.current.has("timerKickAllMs") || focusedFieldRef.current === "timerKickAllMs" ? prev.timerKickAllMs : voteKickConfig.timerKickAllMs,
-				delaySocketMs: pending.delaySocketMs || dirtyFieldsRef.current.has("delaySocketMs") || focusedFieldRef.current === "delaySocketMs" ? prev.delaySocketMs : voteKickConfig.delaySocketMs,
+				delaySocketMs: pending.delaySocketMs || dirtyFieldsRef.current.has("delaySocketMs") || focusedFieldRef.current === "delaySocketMs" ? prev.delaySocketMs : voteKickConfig.delaySocketMs ?? 0,
 				delayTargetMs: pending.delayTargetMs || dirtyFieldsRef.current.has("delayTargetMs") || focusedFieldRef.current === "delayTargetMs" ? prev.delayTargetMs : voteKickConfig.delayTargetMs,
 				loopCount: pending.loopCount || dirtyFieldsRef.current.has("loopCount") || focusedFieldRef.current === "loopCount" ? prev.loopCount : voteKickConfig.loopCount
 			};
-			if (prev.roomId === next.roomId && prev.timerKickAllMs === next.timerKickAllMs && prev.delaySocketMs === next.delaySocketMs && prev.delayTargetMs === next.delayTargetMs && prev.loopCount === next.loopCount && prev.targetOrder === next.targetOrder && prev.kickMethod === next.kickMethod && prev.targets.length === next.targets.length && prev.targets.every((t, i) => t === next.targets[i]) && prev.whitelist.length === next.whitelist.length && prev.whitelist.every((w, i) => w === next.whitelist[i])) return prev;
+			if (prev.roomId === next.roomId && prev.timerKickAllMs === next.timerKickAllMs && (prev.delaySocketMs ?? 0) === (next.delaySocketMs ?? 0) && prev.delayTargetMs === next.delayTargetMs && prev.loopCount === next.loopCount && prev.targetOrder === next.targetOrder && prev.kickMethod === next.kickMethod && Boolean(prev.suicideEnabled) === Boolean(next.suicideEnabled) && (prev.suicideCount ?? 1) === (next.suicideCount ?? 1) && Boolean(prev.autoKickLoop) === Boolean(next.autoKickLoop) && prev.targets.length === next.targets.length && prev.targets.every((t, i) => t === next.targets[i]) && prev.whitelist.length === next.whitelist.length && prev.whitelist.every((w, i) => w === next.whitelist[i])) return prev;
 			return next;
 		});
 		setNumDrafts((prev) => {
@@ -14147,7 +14502,7 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 			}
 			return prev;
 		});
-	}, [voteKickConfig]);
+	}, [voteKickConfig, kickedTargets]);
 	import_react.useEffect(() => {
 		return () => {
 			if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
@@ -14155,29 +14510,68 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 	}, []);
 	const activeRoomKey = import_react.useMemo(() => {
 		const trimmed = roomInput.trim().toLowerCase();
-		return Object.keys(rooms).find((k) => k.toLowerCase() === trimmed) || roomInput.trim();
+		const compact = trimmed.replace(/\s+/g, " ");
+		const hyphen = compact.replace(/[\s-]+/g, "-");
+		const keys = Object.keys(rooms);
+		return keys.find((k) => k.trim().toLowerCase() === trimmed) || keys.find((k) => k.trim().toLowerCase().replace(/\s+/g, " ") === compact) || keys.find((k) => k.trim().toLowerCase().replace(/[\s-]+/g, "-") === hyphen) || keys.find((k) => {
+			const rn = rooms[k]?.roomName?.trim().toLowerCase() ?? "";
+			return Boolean(rn) && rn.replace(/[\s-]+/g, "-") === hyphen;
+		}) || roomInput.trim();
 	}, [rooms, roomInput]);
+	const [visibleUserLimit, setVisibleUserLimit] = import_react.useState(USER_RENDER_BATCH);
 	const roomUsers = import_react.useMemo(() => {
-		return [...rooms[activeRoomKey]?.users ?? []].sort((a, b) => a.username.localeCompare(b.username, void 0, {
-			numeric: true,
-			sensitivity: "base"
-		}) || a.username.localeCompare(b.username));
+		const raw = rooms[activeRoomKey]?.users ?? [];
+		if (raw.length <= 1) return raw;
+		let isSorted = true;
+		for (let i = 1; i < raw.length; i++) if (compareUsernames(raw[i - 1].username, raw[i].username) > 0) {
+			isSorted = false;
+			break;
+		}
+		if (isSorted) return raw;
+		return [...raw].sort((a, b) => compareUsernames(a.username, b.username));
 	}, [rooms, activeRoomKey]);
+	import_react.useEffect(() => {
+		setVisibleUserLimit(USER_RENDER_BATCH);
+	}, [activeRoomKey]);
+	const renderedRoomUsers = import_react.useMemo(() => roomUsers.length > visibleUserLimit ? roomUsers.slice(0, visibleUserLimit) : roomUsers, [roomUsers, visibleUserLimit]);
+	const handleUserListScroll = import_react.useCallback((e) => {
+		const el = e.currentTarget;
+		if (visibleUserLimit < roomUsers.length && el.scrollTop + el.clientHeight >= el.scrollHeight - 120) setVisibleUserLimit((prev) => Math.min(roomUsers.length, prev + USER_RENDER_BATCH));
+	}, [visibleUserLimit, roomUsers.length]);
 	const readyCount = import_react.useMemo(() => accounts.filter((a) => a.phase === "ready").length, [accounts]);
+	const totalCount = accounts.length;
 	const inRoomCount = import_react.useMemo(() => {
-		const targetLower = roomInput.trim().toLowerCase();
+		const normalizeLoose = (s) => s.trim().toLowerCase().replace(/[\s-]+/g, "-");
+		const targetRaw = roomInput.trim() || localCfg.roomId.trim();
+		if (!targetRaw) return 0;
+		const targetKeys = /* @__PURE__ */ new Set([normalizeLoose(targetRaw)]);
+		const activeRoomInfo = rooms[activeRoomKey];
+		if (activeRoomInfo) {
+			if (activeRoomInfo.roomId.trim()) targetKeys.add(normalizeLoose(activeRoomInfo.roomId));
+			if (activeRoomInfo.roomName.trim()) targetKeys.add(normalizeLoose(activeRoomInfo.roomName));
+		}
 		return accounts.filter((a) => {
 			if (a.phase !== "ready") return false;
-			if (!targetLower) return a.joinedRooms.length > 0;
-			return a.joinedRooms.some((r) => r.toLowerCase() === targetLower) || a.activeRoom?.toLowerCase() === targetLower;
+			return [...a.activeRoom ? [a.activeRoom] : [], ...a.joinedRooms].some((r) => targetKeys.has(normalizeLoose(r)));
 		}).length;
-	}, [accounts, roomInput]);
-	const totalCount = accounts.length;
+	}, [
+		accounts,
+		roomInput,
+		localCfg.roomId,
+		rooms,
+		activeRoomKey
+	]);
 	const targetSet = import_react.useMemo(() => new Set(localCfg.targets.map((t) => t.toLowerCase())), [localCfg.targets]);
 	const selfSet = import_react.useMemo(() => new Set(accounts.map((a) => a.username.toLowerCase())), [accounts]);
+	const suicideEnabled = Boolean(localCfg.suicideEnabled);
+	const suicideCount = Math.max(1, Math.min(10, Math.floor(localCfg.suicideCount ?? 1)));
 	const kickedSet = import_react.useMemo(() => new Set(kickedTargets.map((t) => t.toLowerCase())), [kickedTargets]);
-	const activeTargetCount = import_react.useMemo(() => localCfg.targets.filter((t) => !kickedSet.has(t.toLowerCase())).length, [localCfg.targets, kickedSet]);
-	const pushConfigPatch = (patch) => {
+	const visibleTargets = import_react.useMemo(() => localCfg.targets.filter((t) => {
+		const clean = t.trim();
+		return clean.length > 0 && !kickedSet.has(clean.toLowerCase());
+	}), [localCfg.targets, kickedSet]);
+	const activeTargetCount = visibleTargets.length;
+	const pushConfigPatch = (patch, opts) => {
 		const seq = ++configMutationSeqRef.current;
 		const keys = Object.keys(patch);
 		for (const k of keys) pendingConfigEpochRef.current[k] = seq;
@@ -14190,8 +14584,10 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 		Object.keys(NUMERIC_MIN).forEach((key) => {
 			if (typeof patch[key] === "number") {
 				dirtyFieldsRef.current.delete(key);
-				nextDraftPatch[key] = String(patch[key]);
-				hasDraftPatch = true;
+				if (!(opts?.preserveFocusedDraft && focusedFieldRef.current === key)) {
+					nextDraftPatch[key] = String(patch[key]);
+					hasDraftPatch = true;
+				}
 			}
 		});
 		if (hasDraftPatch) {
@@ -14209,7 +14605,7 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 			setLocalCfg(latestServerCfgRef.current);
 			const revertedDrafts = {
 				timerKickAllMs: String(latestServerCfgRef.current.timerKickAllMs),
-				delaySocketMs: String(latestServerCfgRef.current.delaySocketMs),
+				delaySocketMs: String(latestServerCfgRef.current.delaySocketMs ?? 0),
 				delayTargetMs: String(latestServerCfgRef.current.delayTargetMs),
 				loopCount: String(latestServerCfgRef.current.loopCount)
 			};
@@ -14218,7 +14614,12 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 			onNotify("error", err.message);
 		});
 	};
-	const flushDirtyNumericPatch = (overrideDrafts) => {
+	const isDraftReadyForLiveSave = (key, raw) => {
+		if (raw === "" || raw === "." || raw.endsWith(".")) return false;
+		if (DECIMAL_FIELDS.has(key) && raw.includes(".") && /^0*\.0*$/.test(raw)) return false;
+		return true;
+	};
+	const flushDirtyNumericPatch = (overrideDrafts, opts) => {
 		if (debounceTimerRef.current) {
 			clearTimeout(debounceTimerRef.current);
 			debounceTimerRef.current = null;
@@ -14227,24 +14628,24 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 		const merged = {
 			...localCfg,
 			timerKickAllMs: clampNumericField("timerKickAllMs", drafts.timerKickAllMs, localCfg.timerKickAllMs),
-			delaySocketMs: clampNumericField("delaySocketMs", drafts.delaySocketMs, localCfg.delaySocketMs),
+			delaySocketMs: clampNumericField("delaySocketMs", drafts.delaySocketMs, localCfg.delaySocketMs ?? 0),
 			delayTargetMs: clampNumericField("delayTargetMs", drafts.delayTargetMs, localCfg.delayTargetMs),
 			loopCount: clampNumericField("loopCount", drafts.loopCount, localCfg.loopCount)
 		};
 		const dirtyPatch = {};
 		let hasDirty = false;
 		Object.keys(NUMERIC_MIN).forEach((key) => {
-			if (dirtyFieldsRef.current.has(key)) {
-				dirtyPatch[key] = merged[key];
-				dirtyFieldsRef.current.delete(key);
-				hasDirty = true;
-			}
+			if (!dirtyFieldsRef.current.has(key)) return;
+			if (opts?.onlyReadyDrafts && !isDraftReadyForLiveSave(key, drafts[key])) return;
+			dirtyPatch[key] = merged[key];
+			dirtyFieldsRef.current.delete(key);
+			hasDirty = true;
 		});
-		if (hasDirty) pushConfigPatch(dirtyPatch);
+		if (hasDirty && !opts?.skipPost) pushConfigPatch(dirtyPatch, { preserveFocusedDraft: opts?.preserveFocusedDraft });
 		return merged;
 	};
 	const handleNumericDraftChange = (key, value) => {
-		const cleaned = value.replace(/[^\d]/g, "");
+		const cleaned = DECIMAL_FIELDS.has(key) ? sanitizeDecimalInput(value) : value.replace(/[^\d]/g, "");
 		dirtyFieldsRef.current.add(key);
 		const nextDrafts = {
 			...latestDraftsRef.current,
@@ -14252,8 +14653,9 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 		};
 		latestDraftsRef.current = nextDrafts;
 		setNumDrafts(nextDrafts);
-		if (cleaned !== "") {
-			const parsed = clampNumericField(key, cleaned, localCfg[key]);
+		const readyToParse = isDraftReadyForLiveSave(key, cleaned);
+		if (readyToParse) {
+			const parsed = clampNumericField(key, cleaned, localCfg[key] ?? 0);
 			setLocalCfg((prev) => ({
 				...prev,
 				[key]: parsed
@@ -14262,7 +14664,10 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 		if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
 		debounceTimerRef.current = setTimeout(() => {
 			debounceTimerRef.current = null;
-			if (cleaned !== "") flushDirtyNumericPatch(nextDrafts);
+			if (readyToParse) flushDirtyNumericPatch(nextDrafts, {
+				preserveFocusedDraft: true,
+				onlyReadyDrafts: true
+			});
 		}, 400);
 	};
 	const handleNumericBlur = (key) => {
@@ -14271,7 +14676,7 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 			clearTimeout(debounceTimerRef.current);
 			debounceTimerRef.current = null;
 		}
-		const val = clampNumericField(key, latestDraftsRef.current[key], localCfg[key]);
+		const val = clampNumericField(key, latestDraftsRef.current[key], localCfg[key] ?? 0);
 		const wasDirty = dirtyFieldsRef.current.has(key);
 		dirtyFieldsRef.current.delete(key);
 		const nextDrafts = {
@@ -14283,18 +14688,30 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 		if (wasDirty || val !== localCfg[key] || val !== voteKickConfig[key] || Boolean(pendingConfigEpochRef.current[key])) pushConfigPatch({ [key]: val });
 	};
 	const toggleTarget = (username) => {
-		const lower = username.toLowerCase();
+		const clean = username.trim();
+		if (!clean) return;
+		const lower = clean.toLowerCase();
 		const exists = localCfg.targets.some((t) => t.toLowerCase() === lower);
 		if (!exists && kickedSet.has(lower)) {
-			onNotify("error", `"${username}" sudah ditandai KICKED. Klik Reset Kicked jika ingin memproses lagi.`);
+			onNotify("error", `"${clean}" sudah ditandai KICKED. Klik Reset Kicked jika ingin memproses lagi.`);
 			return;
 		}
 		if (!exists && localCfg.targets.length >= MAX_TARGETS) {
 			onNotify("error", `Maksimal List Target adalah ${MAX_TARGETS} username.`);
 			return;
 		}
-		const nextTargets = exists ? localCfg.targets.filter((t) => t.toLowerCase() !== lower) : [...localCfg.targets, username].slice(0, MAX_TARGETS);
+		const nextTargets = exists ? localCfg.targets.filter((t) => t.toLowerCase() !== lower) : [...localCfg.targets, clean].slice(0, MAX_TARGETS);
 		pushConfigPatch({ targets: nextTargets });
+	};
+	const handleChangeSuicideCount = (nextVal) => {
+		pushConfigPatch({ suicideCount: Math.max(1, Math.min(10, Math.floor(nextVal))) });
+	};
+	const handleToggleSuicideEnabled = () => {
+		const nextEnabled = !suicideEnabled;
+		const cleanRoom = roomInput.trim();
+		const patch = { suicideEnabled: nextEnabled };
+		if (nextEnabled && cleanRoom && cleanRoom !== localCfg.roomId) patch.roomId = cleanRoom;
+		pushConfigPatch(patch);
 	};
 	const handleClearKicked = async () => {
 		try {
@@ -14310,30 +14727,72 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 			onNotify("error", "Masukkan nama ROOM terlebih dahulu.");
 			return;
 		}
+		const latestCfg = flushDirtyNumericPatch(void 0, { skipPost: true });
+		const fullConfig = {
+			roomId,
+			timerKickAllMs: latestCfg.timerKickAllMs,
+			kickLimitPerSec: latestCfg.kickLimitPerSec,
+			delaySocketMs: latestCfg.delaySocketMs ?? 0,
+			delayTargetMs: latestCfg.delayTargetMs,
+			loopCount: latestCfg.loopCount,
+			targetOrder: latestCfg.targetOrder,
+			kickMethod: latestCfg.kickMethod,
+			whitelist: latestCfg.whitelist,
+			suicideEnabled: Boolean(latestCfg.suicideEnabled),
+			suicideCount: Math.max(1, Math.min(10, Math.floor(latestCfg.suicideCount ?? 1))),
+			autoKickLoop: Boolean(latestCfg.autoKickLoop)
+		};
+		const syncedKeys = Object.keys(fullConfig);
+		const normalizeLoose = (s) => s.trim().toLowerCase().replace(/[\s-]+/g, "-");
+		const isSameRoomEnter = Boolean(voteKickConfig.roomId.trim()) && normalizeLoose(voteKickConfig.roomId) === normalizeLoose(roomId);
 		setBusy("enter");
 		const seq = ++configMutationSeqRef.current;
-		pendingConfigEpochRef.current.roomId = seq;
-		pendingConfigEpochRef.current.targets = seq;
-		setLocalCfg((prev) => ({
+		for (const k of syncedKeys) pendingConfigEpochRef.current[k] = seq;
+		if (!isSameRoomEnter) {
+			pendingConfigEpochRef.current.targets = seq;
+			setLocalCfg((prev) => ({
+				...prev,
+				...fullConfig,
+				targets: []
+			}));
+		} else setLocalCfg((prev) => ({
 			...prev,
-			roomId,
-			targets: []
+			...fullConfig
 		}));
+		const syncedDrafts = {
+			timerKickAllMs: String(latestCfg.timerKickAllMs),
+			delaySocketMs: String(latestCfg.delaySocketMs ?? 0),
+			delayTargetMs: String(latestCfg.delayTargetMs),
+			loopCount: String(latestCfg.loopCount)
+		};
+		latestDraftsRef.current = syncedDrafts;
+		setNumDrafts(syncedDrafts);
 		try {
 			const res = await apiRequest("/api/rooms/join", "POST", {
 				roomId,
-				accountId: "ALL"
+				accountId: "ALL",
+				config: fullConfig
 			});
-			pushConfigPatch({
-				roomId,
-				targets: []
-			});
+			if (res.snapshot?.voteKickConfig) {
+				const applied = res.snapshot.voteKickConfig;
+				setLocalCfg(applied);
+				const appliedDrafts = {
+					timerKickAllMs: String(applied.timerKickAllMs),
+					delaySocketMs: String(applied.delaySocketMs ?? 0),
+					delayTargetMs: String(applied.delayTargetMs),
+					loopCount: String(applied.loopCount)
+				};
+				latestDraftsRef.current = appliedDrafts;
+				setNumDrafts(appliedDrafts);
+			}
+			for (const k of syncedKeys) if (pendingConfigEpochRef.current[k] === seq) delete pendingConfigEpochRef.current[k];
+			if (pendingConfigEpochRef.current.targets === seq) delete pendingConfigEpochRef.current.targets;
 			const joined = res.joined ?? readyCount;
 			const totalReady = res.totalReady ?? readyCount;
 			if (totalReady > 0 && joined < totalReady) onNotify("error", `ENTER ALL: ${joined}/${totalReady} socket masuk room "${roomId}". Beberapa socket belum masuk.`);
 			else onNotify("success", `ENTER ALL: semua socket (${joined}/${totalReady}) masuk room "${roomId}".`);
 		} catch (err) {
-			if (pendingConfigEpochRef.current.roomId === seq) delete pendingConfigEpochRef.current.roomId;
+			for (const k of syncedKeys) if (pendingConfigEpochRef.current[k] === seq) delete pendingConfigEpochRef.current[k];
 			if (pendingConfigEpochRef.current.targets === seq) delete pendingConfigEpochRef.current.targets;
 			onNotify("error", err.message);
 		} finally {
@@ -14371,44 +14830,67 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 			onNotify("error", "Masukkan nama ROOM terlebih dahulu.");
 			return;
 		}
+		const normalizeLoose = (s) => s.trim().toLowerCase().replace(/[\s-]+/g, "-");
+		const isSameRoom = Boolean(voteKickConfig.roomId.trim()) && normalizeLoose(voteKickConfig.roomId) === normalizeLoose(roomId);
+		const prevTargets = isSameRoom ? localCfg.targets : [];
 		setBusy("list");
 		const seq = ++configMutationSeqRef.current;
 		pendingConfigEpochRef.current.roomId = seq;
 		pendingConfigEpochRef.current.targets = seq;
-		setLocalCfg((prev) => ({
+		if (!isSameRoom) setLocalCfg((prev) => ({
 			...prev,
 			roomId,
 			targets: []
 		}));
 		try {
 			const res = await apiRequest("/api/rooms/users", "POST", { roomId });
+			const freshKicked = res.snapshot?.kickedTargets ?? kickedTargets;
+			const freshKickedSet = new Set(freshKicked.map((k) => k.trim().toLowerCase()));
 			const detected = detectIdenticalTargetGroup({
 				roomUsernames: res.room.users.map((u) => u.username),
 				excludedUsernames: [
 					...accounts.map((a) => a.username),
 					...localCfg.whitelist,
-					...kickedTargets
+					...freshKicked
 				],
 				maxTargets: 10
 			});
-			const nextTargets = detected ? detected.targets.slice(0, MAX_TARGETS) : [];
+			const preservedTargets = prevTargets.filter((t) => t.trim().length > 0 && !freshKickedSet.has(t.trim().toLowerCase()));
+			const nextTargets = detected ? detected.targets.slice(0, MAX_TARGETS) : isSameRoom ? preservedTargets : [];
+			const latestCfg = flushDirtyNumericPatch(void 0, { skipPost: true });
+			const fullPatch = {
+				roomId,
+				targets: nextTargets,
+				timerKickAllMs: latestCfg.timerKickAllMs,
+				kickLimitPerSec: latestCfg.kickLimitPerSec,
+				delaySocketMs: latestCfg.delaySocketMs ?? 0,
+				delayTargetMs: latestCfg.delayTargetMs,
+				loopCount: latestCfg.loopCount,
+				targetOrder: latestCfg.targetOrder,
+				kickMethod: latestCfg.kickMethod,
+				whitelist: latestCfg.whitelist,
+				suicideEnabled: Boolean(latestCfg.suicideEnabled),
+				suicideCount: Math.max(1, Math.min(10, Math.floor(latestCfg.suicideCount ?? 1))),
+				autoKickLoop: Boolean(latestCfg.autoKickLoop)
+			};
 			setLocalCfg((prev) => ({
 				...prev,
-				roomId,
-				targets: nextTargets
+				...fullPatch
 			}));
-			await apiRequest("/api/votekick/config", "POST", {
-				roomId,
-				targets: nextTargets
-			});
+			const targetsChanged = voteKickConfig.targets.length !== nextTargets.length || voteKickConfig.targets.some((t, i) => t !== nextTargets[i]);
+			if (normalizeLoose(voteKickConfig.roomId) !== normalizeLoose(roomId) || targetsChanged || voteKickConfig.timerKickAllMs !== fullPatch.timerKickAllMs || (voteKickConfig.delaySocketMs ?? 0) !== (fullPatch.delaySocketMs ?? 0) || voteKickConfig.delayTargetMs !== fullPatch.delayTargetMs || voteKickConfig.loopCount !== fullPatch.loopCount || voteKickConfig.targetOrder !== fullPatch.targetOrder || voteKickConfig.kickMethod !== fullPatch.kickMethod || Boolean(voteKickConfig.suicideEnabled) !== Boolean(fullPatch.suicideEnabled) || (voteKickConfig.suicideCount ?? 1) !== fullPatch.suicideCount || Boolean(voteKickConfig.autoKickLoop) !== Boolean(fullPatch.autoKickLoop)) await apiRequest("/api/votekick/config", "POST", fullPatch);
 			if (pendingConfigEpochRef.current.roomId === seq) delete pendingConfigEpochRef.current.roomId;
 			if (pendingConfigEpochRef.current.targets === seq) delete pendingConfigEpochRef.current.targets;
 			if (detected) onNotify("success", `${res.room.users.length} user di "${roomId}". Auto-target ${nextTargets.length} akun identik (${detected.targets[0]} .. ${detected.targets[detected.targets.length - 1]}).`);
-			else onNotify("success", `${res.room.users.length} user ditemukan di room "${roomId}". List target dikosongkan.`);
+			else if (nextTargets.length > 0) onNotify("success", `${res.room.users.length} user ditemukan di room "${roomId}". ${nextTargets.length} target sebelumnya dipertahankan.`);
+			else onNotify("success", `${res.room.users.length} user ditemukan di room "${roomId}". Tap user di daftar USER untuk menambah target.`);
 		} catch (err) {
 			if (pendingConfigEpochRef.current.roomId === seq) delete pendingConfigEpochRef.current.roomId;
 			if (pendingConfigEpochRef.current.targets === seq) delete pendingConfigEpochRef.current.targets;
-			pushConfigPatch({ targets: [] });
+			if (!isSameRoom) setLocalCfg((prev) => ({
+				...prev,
+				targets: prevTargets
+			}));
 			onNotify("error", err.message);
 		} finally {
 			setBusy(null);
@@ -14417,16 +14899,17 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 	const handleSendQuickMessage = async (e) => {
 		e.preventDefault();
 		const content = quickMsg.trim();
+		const roomId = roomInput.trim();
 		if (!content || busy === "send") return;
 		setBusy("send");
 		try {
 			const res = await apiRequest("/api/rooms/message", "POST", {
 				accountId: "ALL",
-				roomId: roomInput.trim(),
+				roomId,
 				content
 			});
 			setQuickMsg("");
-			onNotify("success", `Pesan terkirim dari ${res.sentCount ?? readyCount}/${res.totalReady ?? readyCount} socket ke "${roomInput.trim()}".`);
+			onNotify("success", `Pesan terkirim dari ${res.sentCount ?? readyCount}/${res.totalReady ?? readyCount} socket ke "${roomId}".`);
 		} catch (err) {
 			onNotify("error", err.message);
 		} finally {
@@ -14443,11 +14926,17 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 			}
 			return;
 		}
-		const latestCfg = flushDirtyNumericPatch();
+		const latestCfg = flushDirtyNumericPatch(void 0, { skipPost: true });
+		const roomId = roomInput.trim();
+		const filteredTargets = latestCfg.targets.filter((t) => {
+			const clean = t.trim();
+			return clean.length > 0 && !kickedSet.has(clean.toLowerCase());
+		});
 		try {
 			await apiRequest("/api/votekick/run", "POST", {
 				...latestCfg,
-				roomId: roomInput.trim()
+				targets: filteredTargets,
+				roomId
 			});
 			onNotify("success", "Eksekusi KICK ALL selesai.");
 		} catch (err) {
@@ -14463,7 +14952,7 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 		const latestCfg = flushDirtyNumericPatch();
 		const cfgToSave = {
 			...latestCfg,
-			roomId: roomInput.trim() || latestCfg.roomId,
+			roomId: roomInput.trim() || latestCfg.roomId.trim(),
 			targets: [...latestCfg.targets],
 			whitelist: [...latestCfg.whitelist]
 		};
@@ -14477,7 +14966,7 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 		localStorage.setItem(DUEL_PRESETS_KEY, JSON.stringify(next));
 		const content = presetFormat === "JSON" ? JSON.stringify(cfgToSave, null, 2) : Object.entries(cfgToSave).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(",") : String(v)}`).join("\n");
 		const filename = `${name}.${presetFormat.toLowerCase()}`;
-		const res = exportPresetFile(filename, content, presetFormat === "JSON" ? "application/json" : "text/plain", "set");
+		const res = exportPresetFile(filename, content, presetFormat === "JSON" ? "application/json" : "text/plain", "download");
 		if (res.ok) onNotify("success", res.savedToAndroid && res.location ? `Setelan "${filename}" disimpan di ${res.location}.` : `Setelan "${filename}" disimpan.`);
 		else onNotify("success", `Setelan "${name}" disimpan di browser.`);
 	};
@@ -14506,7 +14995,6 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 		}
 	};
 	const targetOrderLabel = localCfg.targetOrder === "ascending" ? "Urutan 1-10" : localCfg.targetOrder === "descending" ? "Urutan 10-1" : "Acak";
-	const methodSummaryLabel = localCfg.kickMethod === "rotary" ? "Rotary" : "Paralel";
 	return /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 		className: "grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-start",
 		children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
@@ -14531,11 +15019,12 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 									children: roomUsers.length
 								})]
 							}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+								onScroll: handleUserListScroll,
 								className: "flex-1 overflow-y-auto p-1.5 space-y-1 migsock-list-opt",
 								children: roomUsers.length === 0 ? /* @__PURE__ */ import_jsx_runtime.jsx("div", {
 									className: `flex h-full items-center justify-center px-2 text-center text-xs ${theme.textMuted}`,
 									children: "Klik LIST USER"
-								}) : roomUsers.map((u) => {
+								}) : renderedRoomUsers.map((u) => {
 									const lower = u.username.toLowerCase();
 									const isSelected = targetSet.has(lower);
 									const isSelf = selfSet.has(lower);
@@ -14544,7 +15033,7 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 										type: "button",
 										disabled: isSelf,
 										onClick: () => toggleTarget(u.username),
-										className: `flex min-h-[34px] w-full items-center justify-between gap-1.5 rounded-md px-2 text-left text-xs font-mono ${isSelf ? `opacity-45 cursor-not-allowed ${theme.textMuted}` : isKicked ? "border border-amber-500/35 bg-amber-500/10 text-amber-400" : isSelected ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30" : `hover:bg-slate-500/10 ${theme.textPrimary}`}`,
+										className: `flex min-h-[34px] w-full items-center justify-between gap-1.5 rounded-md px-2 text-left text-xs font-mono migsock-list-row ${isSelf ? `opacity-45 cursor-not-allowed ${theme.textMuted}` : isKicked ? "border border-amber-500/35 bg-amber-500/10 text-amber-400" : isSelected ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30" : `hover:bg-slate-500/10 ${theme.textPrimary}`}`,
 										children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
 											className: `truncate ${isKicked ? "line-through opacity-75" : ""}`,
 											children: u.username
@@ -14597,10 +15086,10 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 								})]
 							}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
 								className: "flex-1 overflow-y-auto p-1.5 space-y-1 migsock-list-opt",
-								children: localCfg.targets.length === 0 ? /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+								children: visibleTargets.length === 0 ? /* @__PURE__ */ import_jsx_runtime.jsx("div", {
 									className: `flex h-full items-center justify-center px-2 text-center text-xs ${theme.textMuted}`,
 									children: "Tap user di daftar USER"
-								}) : localCfg.targets.map((target) => {
+								}) : visibleTargets.map((target) => {
 									const isKicked = kickedSet.has(target.toLowerCase());
 									return /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 										type: "button",
@@ -14638,10 +15127,6 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 									...prev,
 									roomId: e.target.value
 								}));
-							},
-							onBlur: () => {
-								const cleanRoom = roomInput.trim();
-								if (cleanRoom && cleanRoom !== voteKickConfig.roomId) pushConfigPatch({ roomId: cleanRoom });
 							},
 							className: `h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
 						})]
@@ -14694,57 +15179,101 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 					/* @__PURE__ */ import_jsx_runtime.jsx(ServerCountdownRow, {
 						theme,
 						voteTimer,
-						serverTimeMs,
-						timerKickAllMs: localCfg.timerKickAllMs,
 						onResetTimer: stableResetTimer
 					})
 				]
-			}), /* @__PURE__ */ import_jsx_runtime.jsx("section", {
+			}), /* @__PURE__ */ import_jsx_runtime.jsxs("section", {
 				className: `rounded-xl border px-3.5 py-2.5 ${theme.cardBg} ${theme.cardBorder}`,
-				children: /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-					className: "flex flex-wrap items-center justify-between gap-2 font-mono text-xs tabular-nums",
-					children: [/* @__PURE__ */ import_jsx_runtime.jsxs("span", { children: [
-						"Socket",
-						" ",
-						/* @__PURE__ */ import_jsx_runtime.jsxs("span", {
-							className: readyCount > 0 ? "font-bold text-emerald-400" : "font-bold text-rose-400",
-							children: [
-								readyCount,
-								"/",
-								totalCount
-							]
-						}),
-						" · ",
-						"Room",
-						" ",
-						/* @__PURE__ */ import_jsx_runtime.jsxs("span", {
-							className: inRoomCount > 0 ? "font-bold text-sky-400" : theme.textMuted,
-							children: [
-								inRoomCount,
-								"/",
-								readyCount
-							]
-						})
-					] }), /* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [
-						"Votes ",
-						/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-							className: "font-bold text-rose-400",
-							children: voteKickRun.sent
-						}),
-						" · ",
-						"Sukses ",
-						/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-							className: "font-bold text-emerald-400",
-							children: voteKickRun.succeeded
-						}),
-						" · ",
-						"Gagal ",
-						/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-							className: "font-bold text-amber-400",
-							children: voteKickRun.failed
-						})
-					] })]
-				})
+				children: [
+					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "flex flex-wrap items-center justify-between gap-2 font-mono text-xs tabular-nums",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("span", {
+							className: "flex items-center gap-2.5",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsxs("span", { children: [
+								"Socket",
+								" ",
+								/* @__PURE__ */ import_jsx_runtime.jsxs("span", {
+									className: readyCount > 0 ? "font-bold text-emerald-400" : "font-bold text-rose-400",
+									children: [
+										readyCount,
+										"/",
+										totalCount
+									]
+								})
+							] }), (roomInput.trim() || localCfg.roomId.trim()) && /* @__PURE__ */ import_jsx_runtime.jsxs("span", { children: [
+								"Room",
+								" ",
+								/* @__PURE__ */ import_jsx_runtime.jsxs("span", {
+									className: inRoomCount > 0 && inRoomCount >= readyCount && readyCount > 0 ? "font-bold text-emerald-400" : inRoomCount > 0 ? "font-bold text-amber-400" : "font-bold text-rose-400",
+									children: [
+										inRoomCount,
+										"/",
+										readyCount
+									]
+								})
+							] })]
+						}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [
+							"Votes ",
+							/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+								className: "font-bold text-rose-400",
+								children: voteKickRun.sent
+							}),
+							" · ",
+							"Sukses ",
+							/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+								className: "font-bold text-emerald-400",
+								children: voteKickRun.succeeded
+							}),
+							" · ",
+							"Gagal ",
+							/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+								className: "font-bold text-amber-400",
+								children: voteKickRun.failed
+							})
+						] })]
+					}),
+					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: `mt-2 flex flex-wrap items-center gap-x-3 gap-y-0.5 border-t pt-2 font-mono text-[10px] tabular-nums ${theme.cardBorder}`,
+						children: [
+							/* @__PURE__ */ import_jsx_runtime.jsxs("span", { children: [
+								"RTT",
+								" ",
+								/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+									className: kickSync && kickSync.rttMs !== null && kickSync.rttMs > 0 ? "font-bold text-sky-400" : theme.textMuted,
+									children: kickSync && kickSync.rttMs !== null && kickSync.rttMs > 0 ? `${kickSync.rttMs}ms${kickSync.jitterMs !== null && kickSync.jitterMs > 0 ? ` (±${kickSync.jitterMs})` : ""}` : "—"
+								})
+							] }),
+							/* @__PURE__ */ import_jsx_runtime.jsxs("span", { children: [
+								"Skew",
+								" ",
+								/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+									className: kickSync && kickSync.skewSamples > 0 ? "font-bold text-violet-400" : theme.textMuted,
+									children: kickSync && kickSync.skewSamples > 0 ? `${kickSync.skewMs > 0 ? "+" : ""}${kickSync.skewMs}ms` : "—"
+								})
+							] }),
+							/* @__PURE__ */ import_jsx_runtime.jsxs("span", { children: [
+								"1-Way",
+								" ",
+								/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+									className: kickSync && kickSync.oneWayMs > 0 ? "font-bold text-emerald-400" : theme.textMuted,
+									children: kickSync && kickSync.oneWayMs > 0 ? `${kickSync.oneWayMs}ms` : "—"
+								})
+							] }),
+							kickSync && (kickSync.leadMs ?? 0) > kickSync.oneWayMs && /* @__PURE__ */ import_jsx_runtime.jsxs("span", { children: [
+								"Lead",
+								" ",
+								/* @__PURE__ */ import_jsx_runtime.jsxs("span", {
+									className: "font-bold text-amber-400",
+									children: [kickSync.leadMs, "ms"]
+								})
+							] })
+						]
+					}),
+					voteKickRun.lastResult && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+						className: `mt-1.5 break-words font-mono text-[10px] ${/(gagal|error|kick_|not_in_room|already_voted|vote_in_progress|immune|invalid|belum)/i.test(voteKickRun.lastResult) ? "text-rose-400" : theme.textMuted}`,
+						children: voteKickRun.lastResult
+					})
+				]
 			})]
 		}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
 			className: "lg:col-span-7",
@@ -14769,60 +15298,84 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 						})]
 					}),
 					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-						className: "grid grid-cols-3 gap-2",
-						children: [
-							/* @__PURE__ */ import_jsx_runtime.jsxs("label", {
-								className: "block space-y-1",
-								children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-									className: `block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`,
-									children: "DELAY SOCKET"
-								}), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
-									type: "text",
-									inputMode: "numeric",
-									value: numDrafts.delaySocketMs,
-									onFocus: () => {
-										focusedFieldRef.current = "delaySocketMs";
-									},
-									onBlur: () => handleNumericBlur("delaySocketMs"),
-									onChange: (e) => handleNumericDraftChange("delaySocketMs", e.target.value),
-									className: `h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+						className: "grid grid-cols-2 gap-2",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("label", {
+							className: "block space-y-1",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+								className: `block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`,
+								children: "DELAY SOCKET (MS)"
+							}), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
+								type: "text",
+								inputMode: "decimal",
+								autoComplete: "off",
+								autoCorrect: "off",
+								autoCapitalize: "off",
+								spellCheck: false,
+								placeholder: "0",
+								value: numDrafts.delaySocketMs,
+								onFocus: () => {
+									focusedFieldRef.current = "delaySocketMs";
+								},
+								onBlur: () => handleNumericBlur("delaySocketMs"),
+								onChange: (e) => handleNumericDraftChange("delaySocketMs", e.target.value),
+								className: `h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+							})]
+						}), /* @__PURE__ */ import_jsx_runtime.jsxs("label", {
+							className: "block space-y-1",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+								className: `block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`,
+								children: "DELAY TARGET (MS)"
+							}), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
+								type: "text",
+								inputMode: "decimal",
+								autoComplete: "off",
+								autoCorrect: "off",
+								autoCapitalize: "off",
+								spellCheck: false,
+								placeholder: "0.0001",
+								value: numDrafts.delayTargetMs,
+								onFocus: () => {
+									focusedFieldRef.current = "delayTargetMs";
+								},
+								onBlur: () => handleNumericBlur("delayTargetMs"),
+								onChange: (e) => handleNumericDraftChange("delayTargetMs", e.target.value),
+								className: `h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+							})]
+						})]
+					}),
+					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "block space-y-1",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx("label", {
+							htmlFor: "duel-loop-input",
+							className: `block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`,
+							children: "LOOP"
+						}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: `flex h-10 w-full items-stretch overflow-hidden rounded-lg border focus-within:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`,
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+								id: "duel-loop-input",
+								type: "text",
+								inputMode: "numeric",
+								disabled: Boolean(localCfg.autoKickLoop),
+								value: numDrafts.loopCount,
+								onFocus: () => {
+									focusedFieldRef.current = "loopCount";
+								},
+								onBlur: () => handleNumericBlur("loopCount"),
+								onChange: (e) => handleNumericDraftChange("loopCount", e.target.value),
+								className: `min-w-0 flex-1 bg-transparent px-3 font-mono text-sm tabular-nums outline-none ${localCfg.autoKickLoop ? "opacity-50 cursor-not-allowed" : ""}`
+							}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+								type: "button",
+								role: "switch",
+								"aria-checked": Boolean(localCfg.autoKickLoop),
+								onClick: () => pushConfigPatch({ autoKickLoop: !localCfg.autoKickLoop }),
+								title: "Auto loop otomatis hingga LEAVE ROOM ditekan atau list target kosong",
+								className: `flex shrink-0 items-center gap-1.5 border-l px-2.5 text-[10px] font-bold uppercase tracking-wider transition-colors ${theme.inputBorder} ${localCfg.autoKickLoop ? "bg-[#D6F943]/15 text-[#D6F943]" : `${theme.textMuted} hover:bg-slate-500/10`}`,
+								children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "AUTO LOOP" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+									className: `inline-flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${localCfg.autoKickLoop ? "bg-[#D6F943]" : "bg-slate-600/70"}`,
+									children: /* @__PURE__ */ import_jsx_runtime.jsx("span", { className: `h-3 w-3 rounded-full transition-transform ${localCfg.autoKickLoop ? "translate-x-3 bg-slate-950" : "translate-x-0 bg-slate-200"}` })
 								})]
-							}),
-							/* @__PURE__ */ import_jsx_runtime.jsxs("label", {
-								className: "block space-y-1",
-								children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-									className: `block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`,
-									children: "DELAY TARGET"
-								}), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
-									type: "text",
-									inputMode: "numeric",
-									value: numDrafts.delayTargetMs,
-									onFocus: () => {
-										focusedFieldRef.current = "delayTargetMs";
-									},
-									onBlur: () => handleNumericBlur("delayTargetMs"),
-									onChange: (e) => handleNumericDraftChange("delayTargetMs", e.target.value),
-									className: `h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
-								})]
-							}),
-							/* @__PURE__ */ import_jsx_runtime.jsxs("label", {
-								className: "block space-y-1",
-								children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-									className: `block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`,
-									children: "LOOP"
-								}), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
-									type: "text",
-									inputMode: "numeric",
-									value: numDrafts.loopCount,
-									onFocus: () => {
-										focusedFieldRef.current = "loopCount";
-									},
-									onBlur: () => handleNumericBlur("loopCount"),
-									onChange: (e) => handleNumericDraftChange("loopCount", e.target.value),
-									className: `h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
-								})]
-							})
-						]
+							})]
+						})]
 					}),
 					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 						className: "space-y-1",
@@ -14866,26 +15419,28 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 					}),
 					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 						className: "space-y-1",
-						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-							className: "flex items-center justify-between gap-2",
-							children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-								className: `text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`,
-								children: "METODE KICK"
-							}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
-								className: `font-mono text-[11px] ${theme.textMuted}`,
-								children: methodSummaryLabel
-							})]
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+							className: `block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`,
+							children: "METODE KICK"
 						}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-							className: `grid grid-cols-2 gap-1 rounded-lg border p-1 ${theme.inputBg} ${theme.inputBorder}`,
-							children: [{
-								id: "paralel",
-								label: "Paralel",
-								Icon: Zap
-							}, {
-								id: "rotary",
-								label: "Rotary",
-								Icon: RotateCw
-							}].map(({ id, label, Icon }) => {
+							className: `grid grid-cols-3 gap-1 rounded-lg border p-1 ${theme.inputBg} ${theme.inputBorder}`,
+							children: [
+								{
+									id: "paralel",
+									label: "Paralel",
+									Icon: Zap
+								},
+								{
+									id: "wave",
+									label: "Wave",
+									Icon: Waves
+								},
+								{
+									id: "rotary",
+									label: "Rotary",
+									Icon: RotateCw
+								}
+							].map(({ id, label, Icon }) => {
 								const active = localCfg.kickMethod === id;
 								return /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 									type: "button",
@@ -14894,6 +15449,62 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 									children: [/* @__PURE__ */ import_jsx_runtime.jsx(Icon, { className: "h-3.5 w-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: label })]
 								}, id);
 							})
+						})]
+					}),
+					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: `space-y-2 border-t pt-3 ${theme.cardBorder}`,
+						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "flex items-center justify-between gap-2",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: "flex items-center gap-1.5 min-w-0",
+								children: [/* @__PURE__ */ import_jsx_runtime.jsx(UserX, { className: "h-3.5 w-3.5 shrink-0 text-amber-400" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+									className: `text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`,
+									children: "SUICIDE"
+								})]
+							}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+								type: "button",
+								onClick: handleToggleSuicideEnabled,
+								className: `inline-flex h-8 items-center justify-center rounded-md border px-3 text-[10px] font-extrabold uppercase tracking-wider transition-colors shrink-0 ${suicideEnabled ? "border-amber-500/50 bg-amber-500/15 text-amber-400" : `${theme.darkBtn} ${theme.textMuted}`}`,
+								children: suicideEnabled ? "ON" : "OFF"
+							})]
+						}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "flex items-center justify-between gap-2",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+								className: `text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`,
+								children: "Target suicide"
+							}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: "flex items-center gap-1.5",
+								children: [
+									/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+										type: "button",
+										"aria-label": "Kurangi target suicide",
+										disabled: suicideCount <= 1,
+										onClick: () => handleChangeSuicideCount(suicideCount - 1),
+										className: `inline-flex h-8 w-8 items-center justify-center rounded-md text-sm font-bold disabled:opacity-40 ${theme.darkBtn}`,
+										children: "−"
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+										type: "text",
+										inputMode: "numeric",
+										"aria-label": "Target suicide",
+										value: suicideCount,
+										onChange: (e) => {
+											const digits = e.target.value.replace(/\D+/g, "");
+											if (!digits) return;
+											handleChangeSuicideCount(Number(digits));
+										},
+										className: `h-8 w-12 rounded-md border text-center font-mono text-sm font-bold tabular-nums outline-none focus:border-amber-400 ${theme.inputBg} ${theme.inputBorder}`
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+										type: "button",
+										"aria-label": "Tambah target suicide",
+										disabled: suicideCount >= 10,
+										onClick: () => handleChangeSuicideCount(suicideCount + 1),
+										className: `inline-flex h-8 w-8 items-center justify-center rounded-md text-sm font-bold disabled:opacity-40 ${theme.darkBtn}`,
+										children: "+"
+									})
+								]
+							})]
 						})]
 					}),
 					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
@@ -15006,7 +15617,7 @@ var DuelView = import_react.memo(({ theme, accounts, rooms, voteKickConfig, vote
 							type: "button",
 							onClick: () => void handleKickAllOrStop(),
 							className: `flex h-11 w-full items-center justify-center gap-2 rounded-lg text-xs font-extrabold uppercase tracking-wider transition-colors ${theme.coralBtn}`,
-							children: voteKickRun.running ? /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx(Square, { className: "h-4 w-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: voteKickRun.currentLoop > 0 ? `STOP KICK (Loop ${voteKickRun.currentLoop}/${voteKickRun.totalLoops} · ${voteKickRun.sent})` : `STOP KICK (Timer · 0/${voteKickRun.totalLoops})` })] }) : /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx(Zap, { className: "h-4 w-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "KICK ALL" })] })
+							children: voteKickRun.running ? /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx(Square, { className: "h-4 w-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "STOP KICK" })] }) : /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx(Zap, { className: "h-4 w-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "KICK ALL" })] })
 						})
 					})
 				]
@@ -15038,9 +15649,9 @@ function normalizeFloodPresetConfig(raw) {
 	};
 	return {
 		roomId: typeof raw.roomId === "string" ? raw.roomId.trim() : "",
-		delayFlood: toDelayStr(raw.delayFlood, raw.delayFloodMs, "250"),
-		delayRollflood: toDelayStr(raw.delayRollflood, raw.delayRollfloodMs, "250"),
-		delayFastroll: toDelayStr(raw.delayFastroll, raw.delayFastrollMs, "150"),
+		delayFlood: toDelayStr(raw.delayFlood, raw.delayFloodMs, "2"),
+		delayRollflood: toDelayStr(raw.delayRollflood, raw.delayRollfloodMs, "75"),
+		delayFastroll: toDelayStr(raw.delayFastroll, raw.delayFastrollMs, "50"),
 		messages: normalizeFloodMessages(raw.messages)
 	};
 }
@@ -15103,11 +15714,11 @@ function parseFloodPresetContent(text, fileName = "") {
 		config: normalizeFloodPresetConfig(rawMap)
 	};
 }
-var FloodView = import_react.memo(({ theme, accounts, floodRun, roomInput, onChangeRoomInput, onNotify }) => {
+var FloodView = import_react.memo(({ theme, accounts, floodRun, floodRoomInput, onChangeFloodRoomInput, onNotify }) => {
 	const [messages, setMessages] = import_react.useState(() => Array.from({ length: INITIAL_TEXTBOX_COUNT }, () => ""));
-	const [delayFlood, setDelayFlood] = import_react.useState("250");
-	const [delayRollflood, setDelayRollflood] = import_react.useState("250");
-	const [delayFastroll, setDelayFastroll] = import_react.useState("150");
+	const [delayFlood, setDelayFlood] = import_react.useState("2");
+	const [delayRollflood, setDelayRollflood] = import_react.useState("75");
+	const [delayFastroll, setDelayFastroll] = import_react.useState("50");
 	const [presetName, setPresetName] = import_react.useState("");
 	const [presetFormat, setPresetFormat] = import_react.useState("JSON");
 	const [savedPresets, setSavedPresets] = import_react.useState(loadFloodPresets);
@@ -15134,9 +15745,9 @@ var FloodView = import_react.memo(({ theme, accounts, floodRun, roomInput, onCha
 		});
 	};
 	const handleStartFlood = async (mode) => {
-		const cleanRoom = roomInput.trim();
+		const cleanRoom = floodRoomInput.trim();
 		if (!cleanRoom) {
-			onNotify("error", "Nama Room wajib diisi di tab DUEL.");
+			onNotify("error", "Nama Room Flood wajib diisi.");
 			return;
 		}
 		const cleanMessages = messages.map((m) => m.trim()).filter((m) => m.length > 0);
@@ -15150,9 +15761,9 @@ var FloodView = import_react.memo(({ theme, accounts, floodRun, roomInput, onCha
 				roomId: cleanRoom,
 				mode,
 				messages,
-				delayFloodMs: parseDelayDraft(delayFlood, 250),
-				delayRollfloodMs: parseDelayDraft(delayRollflood, 250),
-				delayFastrollMs: parseDelayDraft(delayFastroll, 150)
+				delayFloodMs: parseDelayDraft(delayFlood, 2),
+				delayRollfloodMs: parseDelayDraft(delayRollflood, 75),
+				delayFastrollMs: parseDelayDraft(delayFastroll, 50)
 			});
 		} catch (err) {
 			onNotify("error", err.message);
@@ -15171,7 +15782,7 @@ var FloodView = import_react.memo(({ theme, accounts, floodRun, roomInput, onCha
 		}
 	};
 	const applyFloodPresetConfig = (cfg) => {
-		if (cfg.roomId) onChangeRoomInput(cfg.roomId);
+		if (cfg.roomId) onChangeFloodRoomInput(cfg.roomId);
 		setDelayFlood(cfg.delayFlood);
 		setDelayRollflood(cfg.delayRollflood);
 		setDelayFastroll(cfg.delayFastroll);
@@ -15180,10 +15791,10 @@ var FloodView = import_react.memo(({ theme, accounts, floodRun, roomInput, onCha
 	const handleSaveFloodPreset = () => {
 		const cleanName = presetName.trim().replace(/\.(json|txt)$/i, "") || "floodset1";
 		const cfgToSave = {
-			roomId: roomInput.trim(),
-			delayFlood: String(parseDelayDraft(delayFlood, 250)),
-			delayRollflood: String(parseDelayDraft(delayRollflood, 250)),
-			delayFastroll: String(parseDelayDraft(delayFastroll, 150)),
+			roomId: floodRoomInput.trim(),
+			delayFlood: String(parseDelayDraft(delayFlood, 2)),
+			delayRollflood: String(parseDelayDraft(delayRollflood, 75)),
+			delayFastroll: String(parseDelayDraft(delayFastroll, 50)),
 			messages: [...messages]
 		};
 		const nextList = [{
@@ -15202,7 +15813,7 @@ var FloodView = import_react.memo(({ theme, accounts, floodRun, roomInput, onCha
 			...cfgToSave.messages.map((msg, idx) => `msg${idx + 1}=${msg}`)
 		].join("\n");
 		const filename = `${cleanName}.${presetFormat.toLowerCase()}`;
-		const res = exportPresetFile(filename, content, presetFormat === "JSON" ? "application/json" : "text/plain", "set");
+		const res = exportPresetFile(filename, content, presetFormat === "JSON" ? "application/json" : "text/plain", "download");
 		if (res.ok) onNotify("success", res.savedToAndroid && res.location ? `Preset flood "${filename}" disimpan di ${res.location}.` : `Preset flood "${filename}" disimpan.`);
 		else onNotify("success", `Preset flood "${cleanName}" disimpan di browser.`);
 	};
@@ -15241,9 +15852,9 @@ var FloodView = import_react.memo(({ theme, accounts, floodRun, roomInput, onCha
 						className: `flex flex-wrap items-center justify-between gap-2 border-b pb-2.5 text-xs font-mono ${theme.cardBorder}`,
 						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("span", {
 							className: theme.textMuted,
-							children: ["Room ", /* @__PURE__ */ import_jsx_runtime.jsx("strong", {
+							children: ["Room Flood ", /* @__PURE__ */ import_jsx_runtime.jsx("strong", {
 								className: theme.textPrimary,
-								children: roomInput.trim() || "-"
+								children: floodRoomInput.trim() || "-"
 							})]
 						}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 							className: "flex flex-wrap items-center gap-2.5",
@@ -15292,6 +15903,23 @@ var FloodView = import_react.memo(({ theme, accounts, floodRun, roomInput, onCha
 									})]
 								})
 							]
+						})]
+					}),
+					/* @__PURE__ */ import_jsx_runtime.jsxs("label", {
+						htmlFor: "flood-room-input",
+						className: "block space-y-1",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+							className: `block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`,
+							children: "ROOM FLOOD"
+						}), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
+							id: "flood-room-input",
+							name: "floodRoom",
+							type: "text",
+							autoComplete: "off",
+							value: floodRoomInput,
+							onChange: (e) => onChangeFloodRoomInput(e.target.value),
+							placeholder: "Masukkan nama room khusus flood",
+							className: `h-10 w-full rounded-lg border px-3 text-sm font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
 						})]
 					}),
 					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
@@ -15535,10 +16163,11 @@ var FlatView = import_react.memo(({ theme, bank, flatRun, accounts, slots, onNot
 	const [bankPin, setBankPin] = import_react.useState("");
 	const [jumlahFlat, setJumlahFlat] = import_react.useState("3");
 	const [troopPin, setTroopPin] = import_react.useState("");
-	const [pinTarget, setPinTarget] = import_react.useState("bank");
 	const [pinPassword, setPinPassword] = import_react.useState("");
 	const [newPin, setNewPin] = import_react.useState("");
 	const [busy, setBusy] = import_react.useState(null);
+	const [actionFeedback, setActionFeedback] = import_react.useState(null);
+	const [pinFeedback, setPinFeedback] = import_react.useState(null);
 	const bankUserFocusedRef = import_react.useRef(false);
 	const lastSyncedBankUserRef = import_react.useRef(bank.username || "");
 	import_react.useEffect(() => {
@@ -15560,7 +16189,6 @@ var FlatView = import_react.memo(({ theme, bank, flatRun, accounts, slots, onNot
 			tokenAccounts: withToken
 		};
 	}, [accounts]);
-	const resolvedPinTarget = pinTarget === "bank" || tokenAccounts.some((acc) => acc.id === pinTarget) ? pinTarget : "bank";
 	const displayRows = import_react.useMemo(() => {
 		if (flatRun.rows.length === 0) return [];
 		return flatRun.rows.map((r) => {
@@ -15579,29 +16207,56 @@ var FlatView = import_react.memo(({ theme, bank, flatRun, accounts, slots, onNot
 	const progressPct = flatRun.totalCount > 0 ? Math.min(100, Math.round(flatRun.processedCount / flatRun.totalCount * 100)) : 0;
 	const handleLoginBank = async () => {
 		if (!bankUsername.trim() || !bankPassword) {
-			onNotify("error", "Isi USERNAMEBANK dan PASSWORDBANK.");
+			const msg = "Isi USERNAMEBANK dan PASSWORDBANK.";
+			setActionFeedback({
+				type: "error",
+				text: msg
+			});
+			onNotify("error", msg);
 			return;
 		}
 		setBusy("login_bank");
+		setActionFeedback(null);
 		try {
 			const res = await apiRequest("/api/bank/login", "POST", {
 				username: bankUsername.trim(),
 				password: bankPassword
 			});
-			onNotify("success", `Bank "${res.bank.username}" berhasil login (Saldo: ${res.bank.balance}).`);
+			const msg = `Bank "${res.bank.username}" berhasil login (Saldo: ${res.bank.balance}).`;
+			setActionFeedback({
+				type: "success",
+				text: msg
+			});
+			onNotify("success", msg);
 		} catch (err) {
-			onNotify("error", err.message);
+			const msg = err.message;
+			setActionFeedback({
+				type: "error",
+				text: msg
+			});
+			onNotify("error", msg);
 		} finally {
 			setBusy(null);
 		}
 	};
 	const handleLogoutBank = async () => {
 		setBusy("logout_bank");
+		setActionFeedback(null);
 		try {
 			await apiRequest("/api/bank/logout", "POST");
-			onNotify("success", "Bank logout: daftar username dan progres flat dihapus.");
+			const msg = "Bank logout: daftar username dan progres flat dihapus.";
+			setActionFeedback({
+				type: "success",
+				text: msg
+			});
+			onNotify("success", msg);
 		} catch (err) {
-			onNotify("error", err.message);
+			const msg = err.message;
+			setActionFeedback({
+				type: "error",
+				text: msg
+			});
+			onNotify("error", msg);
 		} finally {
 			setBusy(null);
 		}
@@ -15616,10 +16271,16 @@ var FlatView = import_react.memo(({ theme, bank, flatRun, accounts, slots, onNot
 			username: a.username
 		}));
 		if (fallbackAccounts.length === 0) {
-			onNotify("error", "Belum ada username troop di tab SETTING.");
+			const msg = "Belum ada username troop di tab SETTING.";
+			setActionFeedback({
+				type: "error",
+				text: msg
+			});
+			onNotify("error", msg);
 			return;
 		}
 		setBusy("flat");
+		setActionFeedback(null);
 		try {
 			const res = await apiRequest("/api/bank/flat", "POST", {
 				pin: bankPin,
@@ -15628,43 +16289,132 @@ var FlatView = import_react.memo(({ theme, bank, flatRun, accounts, slots, onNot
 				bankUsername: bankUsername.trim() || void 0,
 				bankPassword: bankPassword || void 0
 			});
-			if (res.flatRun.failCount > 0 && res.flatRun.successCount === 0) onNotify("error", res.flatRun.statusText);
-			else onNotify("success", res.flatRun.statusText);
+			if (res.flatRun.failCount > 0) {
+				setActionFeedback({
+					type: "error",
+					text: res.flatRun.statusText
+				});
+				onNotify("error", res.flatRun.statusText);
+			} else {
+				setActionFeedback({
+					type: "success",
+					text: res.flatRun.statusText
+				});
+				onNotify("success", res.flatRun.statusText);
+			}
 		} catch (err) {
-			onNotify("error", err.message);
+			const msg = err.message;
+			setActionFeedback({
+				type: "error",
+				text: msg
+			});
+			onNotify("error", msg);
 		} finally {
 			setBusy(null);
 		}
 	};
 	const handleEvenOut = async () => {
 		setBusy("even_out");
+		setActionFeedback(null);
 		try {
 			const res = await apiRequest("/api/bank/even-out", "POST", { pin: troopPin });
-			if (res.flatRun.failCount > 0 && res.flatRun.successCount === 0) onNotify("error", res.flatRun.statusText);
-			else onNotify("success", res.flatRun.statusText);
+			if (res.flatRun.failCount > 0) {
+				setActionFeedback({
+					type: "error",
+					text: res.flatRun.statusText
+				});
+				onNotify("error", res.flatRun.statusText);
+			} else {
+				setActionFeedback({
+					type: "success",
+					text: res.flatRun.statusText
+				});
+				onNotify("success", res.flatRun.statusText);
+			}
 		} catch (err) {
-			onNotify("error", err.message);
+			const msg = err.message;
+			setActionFeedback({
+				type: "error",
+				text: msg
+			});
+			onNotify("error", msg);
 		} finally {
 			setBusy(null);
 		}
 	};
 	const handleSetPin = async () => {
-		if (!pinPassword || !newPin.trim()) {
-			onNotify("error", "Masukkan password akun dan PIN baru.");
+		if (tokenAccounts.length === 0) {
+			const msg = "Belum ada akun multi yang login.";
+			setPinFeedback({
+				type: "error",
+				text: msg
+			});
+			onNotify("error", msg);
+			return;
+		}
+		if (!newPin.trim()) {
+			const msg = "Masukkan PIN baru.";
+			setPinFeedback({
+				type: "error",
+				text: msg
+			});
+			onNotify("error", msg);
 			return;
 		}
 		setBusy("set_pin");
+		setPinFeedback(null);
 		try {
-			await apiRequest("/api/bank/pin", "POST", {
-				target: resolvedPinTarget,
+			const result = (await apiRequest("/api/bank/pin", "POST", {
+				target: "all_multi",
 				password: pinPassword,
 				newPin: newPin.trim()
-			});
+			})).result;
+			if (result) {
+				if (result.succeeded === 0) {
+					const firstErr = result.failed[0];
+					const msg = firstErr ? `Gagal update PIN (${result.failed.length}/${result.total}): ${firstErr.username} - ${firstErr.error}` : "Gagal memperbarui PIN transfer.";
+					setPinFeedback({
+						type: "error",
+						text: msg
+					});
+					onNotify("error", msg);
+					return;
+				}
+				if (result.failed.length > 0) {
+					const failedNames = result.failed.map((f) => f.username).join(", ");
+					const msg = `PIN diperbarui ${result.succeeded}/${result.total} akun. Gagal: ${failedNames}.`;
+					setPinFeedback({
+						type: "error",
+						text: msg
+					});
+					onNotify("error", msg);
+					return;
+				}
+				setPinPassword("");
+				setNewPin("");
+				const msg = `PIN transfer berhasil diperbarui untuk semua ${result.succeeded} akun multi.`;
+				setPinFeedback({
+					type: "success",
+					text: msg
+				});
+				onNotify("success", msg);
+				return;
+			}
 			setPinPassword("");
 			setNewPin("");
-			onNotify("success", "PIN transfer berhasil diperbarui.");
+			const msg = "PIN transfer berhasil diperbarui.";
+			setPinFeedback({
+				type: "success",
+				text: msg
+			});
+			onNotify("success", msg);
 		} catch (err) {
-			onNotify("error", err.message);
+			const msg = err.message;
+			setPinFeedback({
+				type: "error",
+				text: msg
+			});
+			onNotify("error", msg);
 		} finally {
 			setBusy(null);
 		}
@@ -15790,6 +16540,10 @@ var FlatView = import_react.memo(({ theme, bank, flatRun, accounts, slots, onNot
 							className: `flex h-10 sm:h-11 w-full items-center justify-center gap-2 rounded-lg text-xs font-extrabold uppercase tracking-wider transition-colors disabled:opacity-50 ${theme.emeraldBtn}`,
 							children: [/* @__PURE__ */ import_jsx_runtime.jsx(ArrowLeftRight, { className: "h-4 w-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: busy === "even_out" ? "MERATAKAN SALDO..." : "EVEN OUT BALANCE TROOP" })]
 						})]
+					}),
+					actionFeedback && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+						className: `rounded-lg border px-2.5 py-2 text-xs font-medium ${actionFeedback.type === "error" ? "border-rose-500/30 bg-rose-500/10 text-rose-400" : "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"}`,
+						children: actionFeedback.text
 					})
 				]
 			}), /* @__PURE__ */ import_jsx_runtime.jsxs("section", {
@@ -15803,28 +16557,14 @@ var FlatView = import_react.memo(({ theme, bank, flatRun, accounts, slots, onNot
 								className: `text-[11px] font-bold uppercase tracking-wider ${theme.textPrimary}`,
 								children: "ATUR PIN TRANSFER"
 							})]
-						}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
-							className: `font-mono text-[10px] ${theme.textMuted}`,
-							children: "/v1/transfer/pin"
+						}), /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
+							className: `font-mono text-[10px] ${tokenAccounts.length > 0 ? "text-emerald-400" : theme.textMuted}`,
+							children: [tokenAccounts.length, " akun login"]
 						})]
 					}),
-					/* @__PURE__ */ import_jsx_runtime.jsxs("label", {
-						className: "block space-y-1",
-						children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-							className: `block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`,
-							children: "AKUN TARGET"
-						}), /* @__PURE__ */ import_jsx_runtime.jsxs("select", {
-							value: resolvedPinTarget,
-							onChange: (e) => setPinTarget(e.target.value),
-							className: `h-9 sm:h-10 w-full rounded-lg border px-3 text-xs font-medium outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`,
-							children: [/* @__PURE__ */ import_jsx_runtime.jsxs("option", {
-								value: "bank",
-								children: ["Akun Bank", bank.username ? ` (${bank.username})` : ""]
-							}), tokenAccounts.map((acc) => /* @__PURE__ */ import_jsx_runtime.jsx("option", {
-								value: acc.id,
-								children: acc.username
-							}, acc.id))]
-						})]
+					/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+						className: `text-[11px] ${theme.textMuted}`,
+						children: tokenAccounts.length > 0 ? `Memperbarui PIN untuk semua ${tokenAccounts.length} akun multi yang login sekaligus.` : "Belum ada akun multi yang login."
 					}),
 					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 						className: "grid grid-cols-2 gap-2.5",
@@ -15835,6 +16575,7 @@ var FlatView = import_react.memo(({ theme, bank, flatRun, accounts, slots, onNot
 								children: "PASSWORD AKUN"
 							}), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
 								type: "password",
+								placeholder: "Opsional",
 								value: pinPassword,
 								onChange: (e) => setPinPassword(e.target.value),
 								className: `h-9 sm:h-10 w-full rounded-lg border px-3 text-xs font-mono outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
@@ -15854,10 +16595,14 @@ var FlatView = import_react.memo(({ theme, bank, flatRun, accounts, slots, onNot
 					}),
 					/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 						type: "button",
-						disabled: busy === "set_pin" || flatRun.running,
+						disabled: busy === "set_pin" || flatRun.running || tokenAccounts.length === 0,
 						onClick: () => void handleSetPin(),
 						className: `flex h-10 w-full items-center justify-center gap-2 rounded-lg text-xs font-extrabold uppercase tracking-wider transition-colors disabled:opacity-50 ${theme.darkBtn}`,
-						children: [/* @__PURE__ */ import_jsx_runtime.jsx(KeyRound, { className: "h-3.5 w-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: busy === "set_pin" ? "MENYIMPAN PIN..." : "UPDATE PIN TRANSFER" })]
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx(KeyRound, { className: "h-3.5 w-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: busy === "set_pin" ? "MENYIMPAN PIN..." : "UPDATE PIN SEMUA MULTI" })]
+					}),
+					pinFeedback && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+						className: `rounded-lg border px-2.5 py-2 text-xs font-medium ${pinFeedback.type === "error" ? "border-rose-500/30 bg-rose-500/10 text-rose-400" : "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"}`,
+						children: pinFeedback.text
 					})
 				]
 			})]
@@ -15986,6 +16731,7 @@ var FlatView = import_react.memo(({ theme, bank, flatRun, accounts, slots, onNot
 	});
 });
 // src/components/GuardView.tsx
+var GUARD_USER_RENDER_BATCH = 100;
 var PHASE_LABEL = {
 	disconnected: "Offline",
 	rest_logging_in: "Login REST...",
@@ -15999,7 +16745,7 @@ var PHASE_LABEL = {
 var GuardView = import_react.memo(({ theme, guard, onNotify }) => {
 	const [usernameInput, setUsernameInput] = import_react.useState(guard.username || "");
 	const [passwordInput, setPasswordInput] = import_react.useState("");
-	const [roomInput, setRoomInput] = import_react.useState(guard.roomId || "goths");
+	const [roomInput, setRoomInput] = import_react.useState(guard.roomId || "");
 	const [roomFocused, setRoomFocused] = import_react.useState(false);
 	const [kickDelayInput, setKickDelayInput] = import_react.useState(String(guard.kickDelayMs ?? 2));
 	const [kickDelayFocused, setKickDelayFocused] = import_react.useState(false);
@@ -16016,12 +16762,16 @@ var GuardView = import_react.memo(({ theme, guard, onNotify }) => {
 	const [generatedUsers, setGeneratedUsers] = import_react.useState([]);
 	const [manualGenInput, setManualGenInput] = import_react.useState("");
 	const [busy, setBusy] = import_react.useState(null);
+	const [visibleUserLimit, setVisibleUserLimit] = import_react.useState(GUARD_USER_RENDER_BATCH);
 	const listMutationSeqRef = import_react.useRef(0);
 	const pendingListEpochRef = import_react.useRef({});
 	const latestGuardRef = import_react.useRef(guard);
 	latestGuardRef.current = guard;
 	import_react.useEffect(() => {
-		if (!roomFocused && guard.roomId && guard.roomId !== roomInput) setRoomInput(guard.roomId);
+		if (!roomFocused && guard.roomId && guard.roomId !== roomInput) {
+			if (/^\d+$/.test(guard.roomId) && roomInput.trim() && !/^\d+$/.test(roomInput.trim())) return;
+			setRoomInput(guard.roomId);
+		}
 	}, [guard.roomId, roomFocused]);
 	import_react.useEffect(() => {
 		if (!kickDelayFocused) setKickDelayInput(String(guard.kickDelayMs ?? 2));
@@ -16045,6 +16795,14 @@ var GuardView = import_react.memo(({ theme, guard, onNotify }) => {
 	const filterSet = import_react.useMemo(() => new Set(localFilters.map((f) => f.toLowerCase())), [localFilters]);
 	const targetSet = import_react.useMemo(() => new Set(localTargets.map((t) => t.toLowerCase())), [localTargets]);
 	const visibleRoomUsers = import_react.useMemo(() => guard.roomUsers.filter((u) => !targetSet.has(u.username.toLowerCase())), [guard.roomUsers, targetSet]);
+	import_react.useEffect(() => {
+		setVisibleUserLimit(GUARD_USER_RENDER_BATCH);
+	}, [guard.roomId]);
+	const renderedRoomUsers = import_react.useMemo(() => visibleRoomUsers.length > visibleUserLimit ? visibleRoomUsers.slice(0, visibleUserLimit) : visibleRoomUsers, [visibleRoomUsers, visibleUserLimit]);
+	const handleUserListScroll = (e) => {
+		const el = e.currentTarget;
+		if (visibleUserLimit < visibleRoomUsers.length && el.scrollTop + el.clientHeight >= el.scrollHeight - 120) setVisibleUserLimit((prev) => Math.min(visibleRoomUsers.length, prev + GUARD_USER_RENDER_BATCH));
+	};
 	const pushListsPatch = async (patch) => {
 		const seq = ++listMutationSeqRef.current;
 		if (patch.targets !== void 0) {
@@ -16113,13 +16871,13 @@ var GuardView = import_react.memo(({ theme, guard, onNotify }) => {
 	const handleEnterRoom = async () => {
 		const roomId = roomInput.trim();
 		if (!roomId) {
-			onNotify("error", "Nama Room wajib diisi.");
+			onNotify("error", "Nama Channel Guard wajib diisi.");
 			return;
 		}
 		setBusy("enter");
 		try {
 			await apiRequest("/api/guard/enter", "POST", { roomId });
-			onNotify("success", `Guard masuk room "${roomId}".`);
+			onNotify("success", `Guard masuk channel "${roomId}".`);
 		} catch (err) {
 			onNotify("error", err.message);
 		} finally {
@@ -16127,10 +16885,11 @@ var GuardView = import_react.memo(({ theme, guard, onNotify }) => {
 		}
 	};
 	const handleLeaveRoom = async () => {
+		const roomId = roomInput.trim();
 		setBusy("leave");
 		try {
-			await apiRequest("/api/guard/leave", "POST", { roomId: roomInput.trim() });
-			onNotify("success", "Guard keluar dari room.");
+			await apiRequest("/api/guard/leave", "POST", { roomId });
+			onNotify("success", "Guard keluar dari channel.");
 		} catch (err) {
 			onNotify("error", err.message);
 		} finally {
@@ -16140,12 +16899,12 @@ var GuardView = import_react.memo(({ theme, guard, onNotify }) => {
 	const handleFetchUsers = async () => {
 		const roomId = roomInput.trim();
 		if (!roomId) {
-			onNotify("error", "Nama Room wajib diisi.");
+			onNotify("error", "Nama Channel Guard wajib diisi.");
 			return;
 		}
 		setBusy("users");
 		try {
-			onNotify("success", `${(await apiRequest("/api/guard/users", "POST", { roomId })).guard.roomUsers.length} user ditemukan di "${roomId}".`);
+			onNotify("success", `${(await apiRequest("/api/guard/users", "POST", { roomId })).guard.roomUsers.length} user ditemukan di channel "${roomId}".`);
 		} catch (err) {
 			onNotify("error", err.message);
 		} finally {
@@ -16307,7 +17066,7 @@ var GuardView = import_react.memo(({ theme, guard, onNotify }) => {
 		}
 		const targetRoom = (guard.activeRoom || roomInput).trim();
 		if (!targetRoom) {
-			onNotify("error", "Nama Room wajib diisi.");
+			onNotify("error", "Nama Channel Guard wajib diisi.");
 			return;
 		}
 		const parsedDelay = Number(banDelayInput.trim());
@@ -16431,11 +17190,12 @@ var GuardView = import_react.memo(({ theme, guard, onNotify }) => {
 								/* @__PURE__ */ import_jsx_runtime.jsxs("span", {
 									className: "truncate",
 									children: [
-										"Room:",
+										"Channel:",
 										" ",
 										/* @__PURE__ */ import_jsx_runtime.jsx("strong", {
 											className: guard.activeRoom ? "text-emerald-400" : theme.textPrimary,
-											children: guard.activeRoom || "-"
+											title: guard.activeRoom || void 0,
+											children: guard.activeRoom ? /^\d+$/.test(guard.activeRoom) && guard.roomId && !/^\d+$/.test(guard.roomId) ? guard.roomId : guard.activeRoom : "-"
 										})
 									]
 								}),
@@ -16465,9 +17225,10 @@ var GuardView = import_react.memo(({ theme, guard, onNotify }) => {
 									className: "block space-y-1 sm:col-span-2",
 									children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
 										className: `block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`,
-										children: "Room"
+										children: "Channel Guard"
 									}), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
 										type: "text",
+										"aria-label": "Channel Guard",
 										value: roomInput,
 										onFocus: () => setRoomFocused(true),
 										onChange: (e) => setRoomInput(e.target.value),
@@ -16589,18 +17350,19 @@ var GuardView = import_react.memo(({ theme, guard, onNotify }) => {
 							}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
 								role: "listbox",
 								"aria-label": "List User",
+								onScroll: handleUserListScroll,
 								className: `h-72 overflow-y-auto rounded-lg border divide-y migsock-list-opt ${theme.cardBorder} ${theme.inputBg}`,
 								children: visibleRoomUsers.length === 0 ? /* @__PURE__ */ import_jsx_runtime.jsx("p", {
 									className: `px-3 py-8 text-center text-xs ${theme.textMuted}`,
 									children: "Kosong. Tekan ENTER atau LIST USER."
-								}) : visibleRoomUsers.map((u) => {
+								}) : renderedRoomUsers.map((u) => {
 									const lower = u.username.toLowerCase();
 									const isFiltered = filterSet.has(lower);
 									const isTargeted = targetSet.has(lower);
 									return /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 										role: "option",
 										"aria-selected": isTargeted,
-										className: `flex items-center justify-between gap-1.5 px-2.5 py-2 text-xs ${isFiltered ? "opacity-55" : ""}`,
+										className: `flex items-center justify-between gap-1.5 px-2.5 py-2 text-xs migsock-list-row ${isFiltered ? "opacity-55" : ""}`,
 										children: [/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 											type: "button",
 											onClick: () => handleToggleUserTarget(u.username),
@@ -17029,170 +17791,485 @@ var NAV_ITEMS = [
 	}
 ];
 var TabFreezeGate = import_react.memo(({ children }) => /* @__PURE__ */ import_jsx_runtime.jsx(import_jsx_runtime.Fragment, { children }), (prev, next) => !prev.active && !next.active);
+var MAX_LOGIN_SLOTS = 10;
+var LOCKED_TABS = /* @__PURE__ */ new Set(["guard"]);
+function clampSlotsToMaxTen(raw) {
+	return Array.from({ length: MAX_LOGIN_SLOTS }, (_, idx) => {
+		const item = raw[idx];
+		return {
+			slotIndex: idx + 1,
+			username: typeof item?.username === "string" ? item.username : "",
+			password: typeof item?.password === "string" ? item.password : "",
+			invisible: Boolean(item?.invisible)
+		};
+	});
+}
+function normalizeSlotsDynamic(raw) {
+	const len = Math.max(MAX_LOGIN_SLOTS, raw.length);
+	return Array.from({ length: len }, (_, idx) => {
+		const item = raw[idx];
+		return {
+			slotIndex: idx + 1,
+			username: typeof item?.username === "string" ? item.username : "",
+			password: typeof item?.password === "string" ? item.password : "",
+			invisible: Boolean(item?.invisible)
+		};
+	});
+}
 function createDefaultSlots() {
 	try {
 		const saved = localStorage.getItem("migpy_active_slots_v1");
 		if (saved) {
 			const parsed = JSON.parse(saved);
-			if (Array.isArray(parsed) && parsed.length >= 10) return parsed.map((item, idx) => ({
-				slotIndex: idx + 1,
-				username: typeof item?.username === "string" ? item.username : "",
-				password: typeof item?.password === "string" ? item.password : "",
-				invisible: Boolean(item?.invisible)
-			}));
+			if (Array.isArray(parsed) && parsed.length > 0) return clampSlotsToMaxTen(parsed);
 		}
 	} catch {}
-	return Array.from({ length: 10 }, (_, idx) => ({
-		slotIndex: idx + 1,
-		username: "",
-		password: "",
-		invisible: false
-	}));
+	return clampSlotsToMaxTen([]);
 }
+var PinLockCard = import_react.memo(({ theme, tabLabel, onUnlocked, onNotify }) => {
+	const [pin, setPin] = import_react.useState("");
+	const [submitting, setSubmitting] = import_react.useState(false);
+	const [errorMsg, setErrorMsg] = import_react.useState(null);
+	const handleSubmit = async (e) => {
+		e.preventDefault();
+		const clean = pin.trim();
+		if (!clean) {
+			setErrorMsg("Masukkan PIN terlebih dahulu.");
+			return;
+		}
+		setSubmitting(true);
+		setErrorMsg(null);
+		try {
+			await apiRequest("/api/lock/unlock", "POST", { pin: clean });
+			setPin("");
+			onUnlocked();
+			onNotify("success", `Tab ${tabLabel} berhasil dibuka.`);
+		} catch (err) {
+			const msg = err.message || "PIN salah.";
+			setErrorMsg(msg);
+			onNotify("error", msg);
+		} finally {
+			setSubmitting(false);
+		}
+	};
+	return /* @__PURE__ */ import_jsx_runtime.jsxs("section", {
+		className: `mx-auto max-w-sm rounded-xl border p-5 text-center space-y-4 ${theme.cardBg} ${theme.cardBorder}`,
+		children: [
+			/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+				className: "mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-400",
+				children: /* @__PURE__ */ import_jsx_runtime.jsx(Lock, { className: "h-5 w-5" })
+			}),
+			/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+				className: "space-y-1",
+				children: [/* @__PURE__ */ import_jsx_runtime.jsxs("h2", {
+					className: "text-sm font-extrabold uppercase tracking-wider",
+					children: [
+						"Tab ",
+						tabLabel,
+						" Terkunci"
+					]
+				}), /* @__PURE__ */ import_jsx_runtime.jsxs("p", {
+					className: `text-xs ${theme.textMuted}`,
+					children: [
+						"Masukkan PIN untuk membuka dan menggunakan fitur ",
+						tabLabel,
+						"."
+					]
+				})]
+			}),
+			/* @__PURE__ */ import_jsx_runtime.jsxs("form", {
+				onSubmit: (e) => void handleSubmit(e),
+				className: "space-y-2.5",
+				children: [
+					/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+						type: "password",
+						inputMode: "numeric",
+						autoComplete: "off",
+						maxLength: 12,
+						"aria-label": `PIN buka kunci tab ${tabLabel}`,
+						value: pin,
+						onChange: (e) => {
+							setPin(e.target.value.replace(/[^\d]/g, ""));
+							if (errorMsg) setErrorMsg(null);
+						},
+						className: `h-10 w-full rounded-xl border px-3 text-center font-mono text-base font-bold tracking-[0.35em] outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+					}),
+					errorMsg && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+						className: "text-xs font-medium text-rose-400",
+						children: errorMsg
+					}),
+					/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+						type: "submit",
+						disabled: submitting,
+						className: `flex h-10 w-full items-center justify-center gap-2 rounded-xl text-xs font-extrabold uppercase tracking-wider disabled:opacity-50 ${theme.limeBtn}`,
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx(Lock, { className: "h-3.5 w-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: submitting ? "MEMERIKSA..." : "BUKA KUNCI" })]
+					})
+				]
+			})
+		]
+	});
+});
 function App() {
-	const { snapshot, bridgeConnected } = useMigPyEngine();
+	const { snapshot, bridgeConnected, connectionMode, connectionError, setConnectionMode, retryConnectionNow } = useMigPyEngine();
 	const [activeTab, setActiveTab] = import_react.useState("setting");
 	const [themeId, setThemeId] = import_react.useState(() => {
 		const saved = localStorage.getItem("migpy_ui_theme");
 		return saved && UI_THEMES[saved] ? saved : "midnight";
 	});
 	const [slots, setSlots] = import_react.useState(createDefaultSlots);
-	const [roomInput, setRoomInput] = import_react.useState("goths");
-	const [toast, setToast] = import_react.useState(null);
+	const [roomInput, setRoomInput] = import_react.useState("");
+	const [floodRoomInput, setFloodRoomInput] = import_react.useState("");
+	const [featureUnlocked, setFeatureUnlocked] = import_react.useState(false);
+	const [slotMode, setSlotMode] = import_react.useState(() => {
+		try {
+			return localStorage.getItem("migpy_slot_mode_v1") === "flood" ? "flood" : "duel";
+		} catch {
+			return "duel";
+		}
+	});
+	const [showModeModal, setShowModeModal] = import_react.useState(() => {
+		if (typeof window === "undefined") return true;
+		return !window.location.search.includes("mode_selected=1");
+	});
+	const [localBackendReady, setLocalBackendReady] = import_react.useState(null);
 	const theme = UI_THEMES[themeId];
+	import_react.useEffect(() => {
+		if (!showModeModal) return;
+		let alive = true;
+		setLocalBackendReady(null);
+		probeLocalBackend().then((ok) => {
+			if (alive) setLocalBackendReady(ok);
+		});
+		return () => {
+			alive = false;
+		};
+	}, [showModeModal]);
+	const handleSelectMode = import_react.useCallback((mode) => {
+		setConnectionMode(mode);
+		setShowModeModal(false);
+	}, [setConnectionMode]);
+	import_react.useEffect(() => {
+		return subscribeFeatureUnlock((unlocked) => {
+			setFeatureUnlocked(unlocked);
+		});
+	}, []);
 	import_react.useEffect(() => {
 		if (theme.isDark) document.documentElement.classList.add("dark");
 		else document.documentElement.classList.remove("dark");
 	}, [theme.isDark]);
-	const handleChangeSlots = import_react.useCallback((next) => {
-		setSlots(next);
-		if (localStorage.getItem("migpy_device_lock") === "1") try {
-			localStorage.setItem("migpy_active_slots_v1", JSON.stringify(next));
-		} catch {}
+	const slotPersistTimerRef = import_react.useRef(null);
+	import_react.useEffect(() => {
+		return () => {
+			if (slotPersistTimerRef.current) {
+				clearTimeout(slotPersistTimerRef.current);
+				slotPersistTimerRef.current = null;
+			}
+		};
 	}, []);
+	const allowExtraSlots = slotMode === "flood";
+	const featureUnlockedRef = import_react.useRef(false);
+	featureUnlockedRef.current = featureUnlocked;
+	const allowExtraSlotsRef = import_react.useRef(allowExtraSlots);
+	allowExtraSlotsRef.current = allowExtraSlots;
+	const handleFeaturesUnlocked = import_react.useCallback(() => {
+		featureUnlockedRef.current = true;
+		setFeatureUnlocked(true);
+	}, []);
+	const persistSlotsIfEnabled = import_react.useCallback((nextSlots) => {
+		if (localStorage.getItem("migpy_device_lock") === "1") {
+			if (slotPersistTimerRef.current) clearTimeout(slotPersistTimerRef.current);
+			slotPersistTimerRef.current = setTimeout(() => {
+				slotPersistTimerRef.current = null;
+				try {
+					localStorage.setItem("migpy_active_slots_v1", JSON.stringify(nextSlots));
+				} catch {}
+			}, 250);
+		}
+	}, []);
+	const handleChangeSlotMode = import_react.useCallback((nextMode) => {
+		setSlotMode(nextMode);
+		allowExtraSlotsRef.current = nextMode === "flood";
+		try {
+			localStorage.setItem("migpy_slot_mode_v1", nextMode);
+		} catch {}
+		if (nextMode === "duel") setSlots((prev) => {
+			if (prev.length <= MAX_LOGIN_SLOTS) return prev;
+			const clamped = clampSlotsToMaxTen(prev);
+			persistSlotsIfEnabled(clamped);
+			return clamped;
+		});
+	}, [persistSlotsIfEnabled]);
+	import_react.useEffect(() => {
+		if (!allowExtraSlots) setSlots((prev) => {
+			if (prev.length <= MAX_LOGIN_SLOTS) return prev;
+			const clamped = clampSlotsToMaxTen(prev);
+			persistSlotsIfEnabled(clamped);
+			return clamped;
+		});
+	}, [allowExtraSlots, persistSlotsIfEnabled]);
+	const handleChangeSlots = import_react.useCallback((next) => {
+		const normalized = allowExtraSlotsRef.current ? normalizeSlotsDynamic(next) : clampSlotsToMaxTen(next);
+		setSlots(normalized);
+		persistSlotsIfEnabled(normalized);
+	}, [persistSlotsIfEnabled]);
 	const handleChangeTheme = import_react.useCallback((next) => {
 		setThemeId(next);
 		localStorage.setItem("migpy_ui_theme", next);
 	}, []);
-	const notify = import_react.useCallback((type, message) => {
-		setToast({
-			type,
-			message
+	const notify = import_react.useCallback((_type, _message) => {}, []);
+	const handleLockFeatures = import_react.useCallback(async () => {
+		try {
+			await apiRequest("/api/lock/lock", "POST");
+		} catch {}
+		featureUnlockedRef.current = false;
+		setFeatureUnlocked(false);
+		if (!allowExtraSlotsRef.current) setSlots((prev) => {
+			if (prev.length <= MAX_LOGIN_SLOTS) return prev;
+			const clamped = clampSlotsToMaxTen(prev);
+			persistSlotsIfEnabled(clamped);
+			return clamped;
 		});
-	}, []);
+	}, [persistSlotsIfEnabled]);
+	const isLocalMode = connectionMode === "localhost";
+	const visibleNavItems = isLocalMode ? NAV_ITEMS.filter((item) => item.id === "setting" || item.id === "flood") : NAV_ITEMS.filter((item) => item.id !== "flood");
 	import_react.useEffect(() => {
-		if (!toast) return;
-		const timer = setTimeout(() => setToast(null), 4e3);
-		return () => clearTimeout(timer);
-	}, [toast]);
+		if (isLocalMode && activeTab !== "setting" && activeTab !== "flood") setActiveTab("setting");
+		else if (!isLocalMode && activeTab === "flood") setActiveTab("setting");
+	}, [isLocalMode, activeTab]);
 	return /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 		className: `min-h-screen flex flex-col ${theme.pageBg}`,
 		children: [
 			/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 				className: "mx-auto w-full max-w-5xl flex-1 px-3 py-2 sm:px-4 sm:py-3 space-y-3",
-				children: [/* @__PURE__ */ import_jsx_runtime.jsx("header", {
-					className: `sticky top-2 z-30 rounded-xl border p-1 ${theme.tabBarBg}`,
-					children: /* @__PURE__ */ import_jsx_runtime.jsx("nav", {
-						"aria-label": "Navigasi utama",
-						className: "grid grid-cols-5 gap-1",
-						children: NAV_ITEMS.map(({ id, label, Icon }) => {
-							return /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+				children: [
+					/* @__PURE__ */ import_jsx_runtime.jsx("header", {
+						className: `sticky top-2 z-30 rounded-xl border p-1 ${theme.tabBarBg}`,
+						children: /* @__PURE__ */ import_jsx_runtime.jsx("nav", {
+							"aria-label": "Navigasi utama",
+							className: `grid gap-1 ${isLocalMode ? "grid-cols-2" : "grid-cols-4"}`,
+							children: visibleNavItems.map(({ id, label, Icon }) => {
+								const active = activeTab === id;
+								const isLocked = LOCKED_TABS.has(id) && !featureUnlocked;
+								return /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+									type: "button",
+									onClick: () => setActiveTab(id),
+									className: `flex h-9 items-center justify-center gap-1 sm:gap-1.5 rounded-lg px-1.5 sm:px-2.5 text-[11px] sm:text-sm font-bold uppercase tracking-wide whitespace-nowrap transition-colors ${active ? theme.limeBtn : theme.tabInactive}`,
+									children: [isLocked ? /* @__PURE__ */ import_jsx_runtime.jsx(Lock, { className: "h-3.5 w-3.5 shrink-0 opacity-80" }) : /* @__PURE__ */ import_jsx_runtime.jsx(Icon, { className: "h-3.5 w-3.5 shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: label })]
+								}, id);
+							})
+						})
+					}),
+					connectionMode === "localhost" && !bridgeConnected && connectionError && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						role: "status",
+						className: `flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs ${theme.textPrimary}`,
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+							className: "font-medium text-amber-300",
+							children: "Mode FLOOD belum terhubung. Pastikan server lokal perangkat aktif."
+						}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "flex shrink-0 items-center gap-1.5",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx("button", {
 								type: "button",
-								onClick: () => setActiveTab(id),
-								className: `flex h-9 items-center justify-center gap-1 sm:gap-1.5 rounded-lg px-1.5 sm:px-2.5 text-[11px] sm:text-sm font-bold uppercase tracking-wide whitespace-nowrap transition-colors ${activeTab === id ? theme.limeBtn : theme.tabInactive}`,
-								children: [/* @__PURE__ */ import_jsx_runtime.jsx(Icon, { className: "h-3.5 w-3.5 shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: label })]
-							}, id);
-						})
-					})
-				}), /* @__PURE__ */ import_jsx_runtime.jsxs("main", { children: [
-					/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-						className: activeTab === "setting" ? "" : "hidden",
-						"aria-hidden": activeTab !== "setting",
-						children: /* @__PURE__ */ import_jsx_runtime.jsx(TabFreezeGate, {
-							active: activeTab === "setting",
-							children: /* @__PURE__ */ import_jsx_runtime.jsx(SettingView, {
-								theme,
-								themeId,
-								onChangeTheme: handleChangeTheme,
-								accounts: snapshot.accounts,
-								bridgeConnected,
-								slots,
-								onChangeSlots: handleChangeSlots,
-								onNotify: notify
-							})
-						})
+								onClick: () => retryConnectionNow(),
+								className: `h-7 rounded-lg px-2.5 text-[10px] font-extrabold uppercase tracking-wider ${theme.darkBtn}`,
+								children: "COBA LAGI"
+							}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+								type: "button",
+								onClick: () => setConnectionMode("server"),
+								className: `h-7 rounded-lg px-2.5 text-[10px] font-extrabold uppercase tracking-wider ${theme.limeBtn}`,
+								children: "KE DUEL"
+							})]
+						})]
 					}),
-					/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-						className: activeTab === "duel" ? "" : "hidden",
-						"aria-hidden": activeTab !== "duel",
-						children: /* @__PURE__ */ import_jsx_runtime.jsx(TabFreezeGate, {
-							active: activeTab === "duel",
-							children: /* @__PURE__ */ import_jsx_runtime.jsx(DuelView, {
-								theme,
-								accounts: snapshot.accounts,
-								rooms: snapshot.rooms,
-								voteKickConfig: snapshot.voteKickConfig,
-								voteKickRun: snapshot.voteKickRun,
-								voteTimer: snapshot.voteTimer,
-								serverTimeMs: snapshot.serverTimeMs,
-								kickedTargets: snapshot.kickedTargets,
-								roomInput,
-								onChangeRoomInput: setRoomInput,
-								onNotify: notify
+					/* @__PURE__ */ import_jsx_runtime.jsxs("main", { children: [
+						/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+							className: activeTab === "setting" ? "" : "hidden",
+							"aria-hidden": activeTab !== "setting",
+							children: /* @__PURE__ */ import_jsx_runtime.jsx(TabFreezeGate, {
+								active: activeTab === "setting",
+								children: /* @__PURE__ */ import_jsx_runtime.jsx(SettingView, {
+									theme,
+									themeId,
+									onChangeTheme: handleChangeTheme,
+									accounts: snapshot.accounts,
+									bridgeConnected,
+									connectionMode,
+									onOpenModePicker: () => setShowModeModal(true),
+									slots,
+									onChangeSlots: handleChangeSlots,
+									allowExtraSlots,
+									slotMode,
+									onChangeSlotMode: handleChangeSlotMode,
+									onNotify: notify
+								})
+							})
+						}),
+						!isLocalMode && /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+							className: activeTab === "duel" ? "" : "hidden",
+							"aria-hidden": activeTab !== "duel",
+							children: /* @__PURE__ */ import_jsx_runtime.jsx(TabFreezeGate, {
+								active: activeTab === "duel",
+								children: /* @__PURE__ */ import_jsx_runtime.jsx(DuelView, {
+									theme,
+									accounts: snapshot.accounts,
+									rooms: snapshot.rooms,
+									voteKickConfig: snapshot.voteKickConfig,
+									voteKickRun: snapshot.voteKickRun,
+									voteTimer: snapshot.voteTimer,
+									kickSync: snapshot.kickSync,
+									serverTimeMs: snapshot.serverTimeMs,
+									kickedTargets: snapshot.kickedTargets,
+									roomInput,
+									onChangeRoomInput: setRoomInput,
+									onNotify: notify
+								})
+							})
+						}),
+						isLocalMode && /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+							className: activeTab === "flood" ? "" : "hidden",
+							"aria-hidden": activeTab !== "flood",
+							children: /* @__PURE__ */ import_jsx_runtime.jsx(TabFreezeGate, {
+								active: activeTab === "flood",
+								children: /* @__PURE__ */ import_jsx_runtime.jsx(FloodView, {
+									theme,
+									accounts: snapshot.accounts,
+									floodRun: snapshot.floodRun,
+									floodRoomInput,
+									onChangeFloodRoomInput: setFloodRoomInput,
+									onNotify: notify
+								})
+							})
+						}),
+						!isLocalMode && /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+							className: activeTab === "guard" ? "" : "hidden",
+							"aria-hidden": activeTab !== "guard",
+							children: /* @__PURE__ */ import_jsx_runtime.jsx(TabFreezeGate, {
+								active: activeTab === "guard",
+								children: featureUnlocked ? /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "space-y-2.5",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+										className: "flex justify-end",
+										children: /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+											type: "button",
+											onClick: () => void handleLockFeatures(),
+											className: `inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[11px] font-bold uppercase tracking-wider ${theme.darkBtn}`,
+											children: [/* @__PURE__ */ import_jsx_runtime.jsx(Lock, { className: "h-3 w-3" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "KUNCI TAB" })]
+										})
+									}), /* @__PURE__ */ import_jsx_runtime.jsx(GuardView, {
+										theme,
+										guard: snapshot.guard,
+										onNotify: notify
+									})]
+								}) : /* @__PURE__ */ import_jsx_runtime.jsx(PinLockCard, {
+									theme,
+									tabLabel: "GUARD",
+									onUnlocked: handleFeaturesUnlocked,
+									onNotify: notify
+								})
+							})
+						}),
+						!isLocalMode && /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+							className: activeTab === "flat" ? "" : "hidden",
+							"aria-hidden": activeTab !== "flat",
+							children: /* @__PURE__ */ import_jsx_runtime.jsx(TabFreezeGate, {
+								active: activeTab === "flat",
+								children: /* @__PURE__ */ import_jsx_runtime.jsx(FlatView, {
+									theme,
+									bank: snapshot.bank,
+									flatRun: snapshot.flatRun,
+									accounts: snapshot.accounts,
+									slots,
+									onNotify: notify
+								})
 							})
 						})
-					}),
-					/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-						className: activeTab === "flood" ? "" : "hidden",
-						"aria-hidden": activeTab !== "flood",
-						children: /* @__PURE__ */ import_jsx_runtime.jsx(TabFreezeGate, {
-							active: activeTab === "flood",
-							children: /* @__PURE__ */ import_jsx_runtime.jsx(FloodView, {
-								theme,
-								accounts: snapshot.accounts,
-								floodRun: snapshot.floodRun,
-								roomInput,
-								onChangeRoomInput: setRoomInput,
-								onNotify: notify
-							})
-						})
-					}),
-					/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-						className: activeTab === "guard" ? "" : "hidden",
-						"aria-hidden": activeTab !== "guard",
-						children: /* @__PURE__ */ import_jsx_runtime.jsx(TabFreezeGate, {
-							active: activeTab === "guard",
-							children: /* @__PURE__ */ import_jsx_runtime.jsx(GuardView, {
-								theme,
-								guard: snapshot.guard,
-								onNotify: notify
-							})
-						})
-					}),
-					/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-						className: activeTab === "flat" ? "" : "hidden",
-						"aria-hidden": activeTab !== "flat",
-						children: /* @__PURE__ */ import_jsx_runtime.jsx(TabFreezeGate, {
-							active: activeTab === "flat",
-							children: /* @__PURE__ */ import_jsx_runtime.jsx(FlatView, {
-								theme,
-								bank: snapshot.bank,
-								flatRun: snapshot.flatRun,
-								accounts: snapshot.accounts,
-								slots,
-								onNotify: notify
-							})
-						})
-					})
-				] })]
+					] })
+				]
 			}),
-			toast && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-				role: "status",
-				className: `fixed bottom-4 right-4 z-50 flex max-w-sm items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-sm ${toast.type === "success" ? "border-emerald-500/40 bg-emerald-950/95 text-emerald-200" : "border-rose-500/40 bg-rose-950/95 text-rose-200"}`,
-				children: [toast.type === "success" ? /* @__PURE__ */ import_jsx_runtime.jsx(CircleCheck, { className: "h-4 w-4 shrink-0 text-emerald-400" }) : /* @__PURE__ */ import_jsx_runtime.jsx(CircleAlert, { className: "h-4 w-4 shrink-0 text-rose-400" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
-					className: "break-words",
-					children: toast.message
-				})]
+			showModeModal && /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+				className: "fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm",
+				children: /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+					role: "dialog",
+					"aria-modal": "true",
+					"aria-labelledby": "mode-select-title",
+					className: `relative w-full max-w-[392px] overflow-hidden rounded-3xl border p-6 sm:p-7 text-center shadow-2xl ${theme.cardBg} ${theme.cardBorder} ${theme.isDark ? "shadow-black/60" : "shadow-slate-900/20"}`,
+					children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+						"aria-hidden": "true",
+						className: `pointer-events-none absolute -top-20 left-1/2 h-44 w-72 -translate-x-1/2 rounded-full blur-3xl ${theme.isDark ? "bg-sky-500/15" : "bg-sky-400/20"}`
+					}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "relative z-10 space-y-6",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "space-y-4",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+								className: "relative mx-auto w-fit",
+								children: /* @__PURE__ */ import_jsx_runtime.jsx("img", {
+									src: "/assets/migsockpy-logo.png",
+									alt: "MIGSOCKPY",
+									referrerPolicy: "no-referrer",
+									className: `h-24 w-24 rounded-2xl border bg-[#010A1B] object-cover shadow-xl ${theme.isDark ? "border-sky-400/35 shadow-sky-950/60" : "border-sky-500/30 shadow-slate-900/15"}`
+								})
+							}), /* @__PURE__ */ import_jsx_runtime.jsx("h2", {
+								id: "mode-select-title",
+								className: `text-lg font-extrabold uppercase tracking-[0.12em] text-balance ${theme.textPrimary}`,
+								children: "PILIH PENGGUNAAN"
+							})]
+						}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "grid grid-cols-2 items-stretch gap-3.5",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+								type: "button",
+								"aria-pressed": connectionMode === "localhost",
+								onClick: () => handleSelectMode("localhost"),
+								className: `group relative flex min-h-[156px] flex-col items-center justify-center gap-3 rounded-2xl border px-3 py-5 transition-[transform,border-color,background-color,box-shadow] duration-150 hover:-translate-y-0.5 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D6F943] focus-visible:ring-offset-2 ${connectionMode === "localhost" ? theme.isDark ? "border-[#D6F943] bg-[#D6F943] text-[#090D16] shadow-lg shadow-[#D6F943]/20 focus-visible:ring-offset-[#0D1320]" : "border-[#A3CC0E] bg-[#BFE81E] text-slate-950 shadow-lg shadow-[#BFE81E]/30 focus-visible:ring-offset-white" : theme.isDark ? "border-white/10 bg-white/[0.03] text-slate-100 hover:border-amber-400/60 hover:bg-amber-500/[0.07] focus-visible:ring-offset-[#0D1320]" : "border-slate-200 bg-slate-50 text-slate-900 hover:border-amber-400 hover:bg-amber-50/60 focus-visible:ring-offset-white"}`,
+								children: [
+									connectionMode === "localhost" && /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+										"aria-hidden": "true",
+										className: "absolute right-2.5 top-2.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/15",
+										children: /* @__PURE__ */ import_jsx_runtime.jsx(Check, { className: "h-3.5 w-3.5 stroke-[2.75]" })
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+										className: `flex h-14 w-14 items-center justify-center rounded-2xl border transition-transform duration-150 group-hover:scale-105 ${connectionMode === "localhost" ? "border-black/10 bg-black/10 text-[#090D16]" : theme.isDark ? "border-amber-500/25 bg-amber-500/15 text-amber-400" : "border-amber-200 bg-amber-100/80 text-amber-600"}`,
+										children: /* @__PURE__ */ import_jsx_runtime.jsx(Flame, { className: "h-7 w-7 stroke-[2.2]" })
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+										className: "space-y-0.5",
+										children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+											className: "block text-sm font-extrabold uppercase tracking-[0.08em]",
+											children: "FLOOD"
+										}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+											className: `block text-[11px] font-medium ${connectionMode === "localhost" ? "text-[#090D16]/75" : localBackendReady === false ? theme.isDark ? "text-rose-400" : "text-rose-600" : theme.textMuted}`,
+											children: localBackendReady === true ? "Lokal · Siap" : localBackendReady === false ? "Lokal · Belum Aktif" : "Mode Lokal"
+										})]
+									})
+								]
+							}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+								type: "button",
+								"aria-pressed": connectionMode === "server",
+								onClick: () => handleSelectMode("server"),
+								className: `group relative flex min-h-[156px] flex-col items-center justify-center gap-3 rounded-2xl border px-3 py-5 transition-[transform,border-color,background-color,box-shadow] duration-150 hover:-translate-y-0.5 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D6F943] focus-visible:ring-offset-2 ${connectionMode === "server" ? theme.isDark ? "border-[#D6F943] bg-[#D6F943] text-[#090D16] shadow-lg shadow-[#D6F943]/20 focus-visible:ring-offset-[#0D1320]" : "border-[#A3CC0E] bg-[#BFE81E] text-slate-950 shadow-lg shadow-[#BFE81E]/30 focus-visible:ring-offset-white" : theme.isDark ? "border-white/10 bg-white/[0.03] text-slate-100 hover:border-sky-400/60 hover:bg-sky-500/[0.07] focus-visible:ring-offset-[#0D1320]" : "border-slate-200 bg-slate-50 text-slate-900 hover:border-sky-400 hover:bg-sky-50/60 focus-visible:ring-offset-white"}`,
+								children: [
+									connectionMode === "server" && /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+										"aria-hidden": "true",
+										className: "absolute right-2.5 top-2.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/15",
+										children: /* @__PURE__ */ import_jsx_runtime.jsx(Check, { className: "h-3.5 w-3.5 stroke-[2.75]" })
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+										className: `flex h-14 w-14 items-center justify-center rounded-2xl border transition-transform duration-150 group-hover:scale-105 ${connectionMode === "server" ? "border-black/10 bg-black/10 text-[#090D16]" : theme.isDark ? "border-sky-500/25 bg-sky-500/15 text-sky-400" : "border-sky-200 bg-sky-100/80 text-sky-600"}`,
+										children: /* @__PURE__ */ import_jsx_runtime.jsx(Swords, { className: "h-7 w-7 stroke-[2.2]" })
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+										className: "space-y-0.5",
+										children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+											className: "block text-sm font-extrabold uppercase tracking-[0.08em]",
+											children: "DUEL"
+										}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+											className: `block text-[11px] font-medium ${connectionMode === "server" ? "text-[#090D16]/75" : theme.textMuted}`,
+											children: "Mode Server"
+										})]
+									})
+								]
+							})]
+						})]
+					})]
+				})
 			}),
 			/* @__PURE__ */ import_jsx_runtime.jsx(OfflineIndicator, {})
 		]

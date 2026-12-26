@@ -403,6 +403,7 @@ export async function ensureSessionToken(forceRefresh = false): Promise<string> 
   if (!forceRefresh && sessionToken) {
     return sessionToken;
   }
+  const previousToken = sessionToken;
   if (forceRefresh) {
     sessionToken = null;
   }
@@ -417,13 +418,17 @@ export async function ensureSessionToken(forceRefresh = false): Promise<string> 
   const initTask = (async () => {
     let res: Response;
     try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Client-Id': CLIENT_ISOLATION_ID,
+      };
+      if (previousToken) {
+        headers.Authorization = `Bearer ${previousToken}`;
+      }
       res = await fetch(buildApiUrl('/api/session', reqBaseUrl), {
         method: 'POST',
         cache: 'no-store',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Client-Id': CLIENT_ISOLATION_ID,
-        },
+        headers,
         body: JSON.stringify({ clientId: CLIENT_ISOLATION_ID }),
       });
     } catch {
@@ -519,6 +524,12 @@ export async function apiRequest<T = unknown>(
 
   if (!res.ok || (typeof data === 'object' && data && data.ok === false)) {
     throw new Error(data?.error || `Permintaan gagal (${res.status})`);
+  }
+
+  if (url === '/api/lock/unlock') {
+    notifyFeatureUnlock(Boolean((data as { unlocked?: boolean }).unlocked));
+  } else if (url === '/api/lock/lock') {
+    notifyFeatureUnlock(false);
   }
 
   if (data && typeof data === 'object' && data.snapshot && Array.isArray(data.snapshot.accounts)) {

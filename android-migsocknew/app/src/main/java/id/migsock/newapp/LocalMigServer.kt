@@ -453,8 +453,8 @@ class LocalMigServer private constructor(private val assets: AssetManager) {
 
                 method == "POST" && path == "/api/accounts/login-batch" -> {
                     val slots = body.optJSONArray("slots") ?: JSONArray()
-                    // FLOOD / extra slots are always enabled in standalone localhost mode
-                    val maxSlots: Int? = null
+                    val slotMode = body.optString("slotMode", "duel").lowercase(Locale.US)
+                    val maxSlots: Int? = if (slotMode == "flood") null else 10
                     val res = engine.loginSlotsBatch(slots, maxSlots)
                     res.put("ok", true)
                     res.put("snapshot", engine.getSnapshot())

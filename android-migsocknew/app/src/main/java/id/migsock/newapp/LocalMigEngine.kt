@@ -119,6 +119,7 @@ class LocalMigEngine {
         @Volatile var balance: Double = 0.0
         @Volatile var lastError: String? = null
         @Volatile var lastErrorCode: String? = null
+        @Volatile var lastErrorAtMs: Long? = null
         @Volatile var lastPingSentAt: String? = null
         @Volatile var lastPingSentNano: Long? = null
         @Volatile var lastPongAt: String? = null
@@ -1130,11 +1131,11 @@ class LocalMigEngine {
         }
     }
 
-    private fun getOrCreateRoutingToken(acc: InternalAccount, roomId: String): ByteArray {
+    private fun getOrCreateRoutingToken(acc: InternalAccount, roomId: String, forceRefresh: Boolean = false): ByteArray {
         val sk = acc.sessionKey ?: return ByteArray(0)
         val now = System.currentTimeMillis()
         val cached = acc.cachedRoutingToken
-        if (cached != null && cached.isNotEmpty() && acc.cachedRoutingRoomId == roomId && now - acc.cachedRoutingIssuedMs < 240_000L) {
+        if (!forceRefresh && cached != null && cached.isNotEmpty() && acc.cachedRoutingRoomId == roomId && now - acc.cachedRoutingIssuedMs < 240_000L) {
             return cached
         }
         val rt = MigPyProtocol.encodeRoutingToken(acc.udpSessionId, acc.userId, roomId, sk)
@@ -1152,12 +1153,13 @@ class LocalMigEngine {
         reliable: Boolean,
         roomId: String,
         frameType: String,
-        skipLog: Boolean = false
+        skipLog: Boolean = false,
+        forceRefreshRoutingToken: Boolean = false
     ): Boolean {
         val sk = acc.sessionKey ?: return false
         if (acc.udpSocket == null || acc.udpSessionId == 0L) return false
         val seqVal = acc.seq.getAndIncrement()
-        val rt = getOrCreateRoutingToken(acc, roomId)
+        val rt = getOrCreateRoutingToken(acc, roomId, forceRefreshRoutingToken)
         val packet = MigPyProtocol.buildAuthenticatedEnvelopeV4(
             sessionKey = sk,
             opcode = opcode,
@@ -1278,6 +1280,7 @@ class LocalMigEngine {
                         acc.cachedRoutingToken = null
                     }
                     acc.lastError = msg
+                    acc.lastErrorAtMs = System.currentTimeMillis()
                     scheduleEmit(80)
                 }
             }
@@ -1288,60 +1291,121 @@ class LocalMigEngine {
                 val stateMap = if (stateJson == null) MigPyProtocol.parseProtobufMap(stateBuf) else emptyMap()
                 val roomFromState = if (stateJson != null) {
                     val d = stateJson.optJSONObject("data")
-                    d?.optString("roomId")?.ifBlank { d.optString("room_id").ifBlank { d.optString("room") } }
-                        ?.ifBlank { stateJson.optString("roomId") } ?: ""
+                    val rObj = d?.optJSONObject("room")
+                    pickNonBlankString(
+                        d?.optString("roomId"),
+                        d?.optString("room_id"),
+                        d?.optString("room"),
+                        d?.optString("slug"),
+                        rObj?.optString("roomId"),
+                        rObj?.optString("room_id"),
+                        rObj?.optString("slug"),
+                        rObj?.optString("id"),
+                        stateJson.optString("roomId"),
+                        stateJson.optString("room_id"),
+                        stateJson.optString("room"),
+                        stateJson.optString("slug")
+                    )
                 } else {
                     stateMap[1]?.bytes?.let { String(it, StandardCharsets.UTF_8).replace("\u0000", "").trim() } ?: ""
                 }
-                val roomId = roomFromState.ifBlank { acc.pendingJoinRoom ?: acc.activeRoom ?: "unknown" }
-                val leftUntil = acc.leftCooldownUntilByRoom[roomId.lowercase(Locale.US)] ?: 0L
-                val isWanted = acc.desiredRooms.any { roomsLooselyMatch(it, roomId) }
-                if (!isWanted && System.currentTimeMillis() < leftUntil) {
+                val pendingRoomSnapshot = acc.pendingJoinRoom
+                val roomId = roomFromState.ifBlank {
+                    pendingRoomSnapshot
+                        ?: acc.desiredRooms.firstOrNull()
+                        ?: acc.activeRoom
+                        ?: vkRoomId.ifBlank { "unknown" }
+                }
+                val nowStateMs = System.currentTimeMillis()
+                var leftUntil = acc.leftCooldownUntilByRoom[roomId.lowercase(Locale.US)] ?: 0L
+                if (leftUntil <= nowStateMs) {
+                    for ((leftKey, until) in acc.leftCooldownUntilByRoom) {
+                        if (until > nowStateMs && roomsLooselyMatch(leftKey, roomId)) {
+                            leftUntil = until
+                            break
+                        }
+                    }
+                }
+                val isWanted = acc.desiredRooms.any { roomsLooselyMatch(it, roomId) } ||
+                    (pendingRoomSnapshot != null && roomsLooselyMatch(pendingRoomSnapshot, roomId)) ||
+                    (roomFromState.isNotBlank() && acc.desiredRooms.isNotEmpty() && acc.joinedRooms.isEmpty())
+                if (!isWanted && nowStateMs < leftUntil) {
+                    resolvePendingJoin(acc, roomId, false, allowEmptyJoinedMatch = true)
                     sendAuthenticatedFrame(acc, MigPyProtocol.OP_LEAVE, 21, MigPyProtocol.encodeRoomRefBody(roomId), true, roomId, "OP_LEAVE", true)
                     return
                 }
+                val isPendingMatch = pendingRoomSnapshot != null && (
+                    roomsLooselyMatch(pendingRoomSnapshot, roomId) ||
+                        (roomFromState.isNotBlank() && acc.joinedRooms.isEmpty())
+                    )
                 if (roomFromState.isNotBlank()) {
                     canonicalRoomNames[roomFromState.lowercase(Locale.US)] = roomFromState
-                    acc.pendingJoinRoom?.let { canonicalRoomNames[it.lowercase(Locale.US)] = roomFromState }
+                    if (isPendingMatch && pendingRoomSnapshot != null) {
+                        canonicalRoomNames[pendingRoomSnapshot.lowercase(Locale.US)] = roomFromState
+                    }
+                    for (desired in acc.desiredRooms.toList()) {
+                        if (roomsLooselyMatch(desired, roomFromState) || (isPendingMatch && acc.desiredRooms.size == 1)) {
+                            canonicalRoomNames[desired.lowercase(Locale.US)] = roomFromState
+                        }
+                    }
                 }
+                val prevActive = acc.activeRoom?.trim().orEmpty()
                 acc.joinedRooms.removeIf { it != roomId && roomsLooselyMatch(it, roomId) }
                 acc.joinedRooms.add(roomId)
                 acc.desiredRooms.add(roomId)
                 acc.activeRoom = roomId
-                acc.cachedRoutingToken = null
-                resolvePendingJoin(acc, roomId, true)
+                if (prevActive.isEmpty() || prevActive != roomId) {
+                    acc.cachedRoutingToken = null
+                    getOrCreateRoutingToken(acc, roomId, forceRefresh = true)
+                }
+                resolvePendingJoin(acc, roomId, true, allowEmptyJoinedMatch = roomFromState.isNotBlank() && isPendingMatch)
 
                 val members = if (stateJson == null) MigPyProtocol.parseRoomStateMembers(stateBuf) else emptyList()
-                if (members.isNotEmpty()) {
-                    val seen = HashSet<String>()
-                    val usersArr = JSONArray()
-                    for (m in members) {
-                        val lower = m.username.lowercase(Locale.US)
-                        if (seen.add(lower)) {
-                            usersArr.put(JSONObject().apply {
-                                put("username", m.username)
-                                put("role", m.role)
-                                if (m.badge.isNotEmpty()) put("badge", m.badge)
-                            })
-                        }
+                val seen = HashSet<String>()
+                val usersArr = JSONArray()
+                for (m in members) {
+                    val lower = m.username.lowercase(Locale.US)
+                    if (seen.add(lower)) {
+                        usersArr.put(JSONObject().apply {
+                            put("username", m.username)
+                            put("role", m.role)
+                            if (m.badge.isNotEmpty()) put("badge", m.badge)
+                        })
                     }
-                    if (acc === guardAccount) {
-                        val uList = mutableListOf<JSONObject>()
-                        val targetLower = guardTargets.map { it.lowercase(Locale.US) }.toSet()
-                        for (i in 0 until usersArr.length()) {
-                            val obj = usersArr.optJSONObject(i) ?: continue
-                            if (obj.optString("username").lowercase(Locale.US) !in targetLower) uList.add(obj)
-                        }
-                        if (uList.isNotEmpty() && guardRoomUsers.isEmpty()) guardRoomUsers = uList
-                        if (guardTargets.isNotEmpty() && guardAutoKickOnEnter) {
-                            workerExecutor.execute { try { kickGuardTargets(roomId) } catch (_: Throwable) {} }
-                        }
+                }
+                val existingRoom = rooms[roomId]
+                val existingUsersLen = existingRoom?.optJSONArray("users")?.length() ?: 0
+                if (roomId != "unknown" && (existingRoom == null || (!vkRunning && usersArr.length() >= existingUsersLen && usersArr.length() > 0))) {
+                    val roomNameAlias = existingRoom?.optString("roomName")?.ifBlank { null }
+                        ?: pendingRoomSnapshot?.ifBlank { null }
+                        ?: vkRoomId.ifBlank { roomId }
+                    rooms[roomId] = JSONObject().apply {
+                        put("roomId", roomId)
+                        put("roomName", roomNameAlias)
+                        put("owner", existingRoom?.optString("owner", "") ?: "")
+                        put("description", existingRoom?.optString("description", "") ?: "")
+                        put("users", if (usersArr.length() > 0) usersArr else (existingRoom?.optJSONArray("users") ?: JSONArray()))
+                        put("updatedAt", nowIso())
+                        put("queriedBy", acc.username)
+                    }
+                }
+                if (members.isNotEmpty() && acc === guardAccount) {
+                    val uList = mutableListOf<JSONObject>()
+                    val targetLower = guardTargets.map { it.lowercase(Locale.US) }.toSet()
+                    for (i in 0 until usersArr.length()) {
+                        val obj = usersArr.optJSONObject(i) ?: continue
+                        if (obj.optString("username").lowercase(Locale.US) !in targetLower) uList.add(obj)
+                    }
+                    if (uList.isNotEmpty() && guardRoomUsers.isEmpty()) guardRoomUsers = uList
+                    if (guardTargets.isNotEmpty() && guardAutoKickOnEnter) {
+                        workerExecutor.execute { try { kickGuardTargets(roomId) } catch (_: Throwable) {} }
                     }
                 }
                 if (!vkRunning) {
                     addRoomEvent(roomId, "joined", acc.username, "Bergabung ke room $roomId (${members.size} pengguna).", acc.username)
+                    addLog("recv", acc.id, acc.username, "APP_FRAME", "OP_ROOM_STATE", opcode, JSONObject().put("roomId", roomId).put("memberCount", members.size))
                 }
-                scheduleEmit(if (floodRunning || vkRunning) 120L else 40L)
+                scheduleEmit(if (floodRunning || vkRunning) 120L else 25L)
             }
 
             MigPyProtocol.OP_ROOM_EVENT, MigPyProtocol.OP_APP_EVENT, MigPyProtocol.OP_KICK_VOTE_STATUS, MigPyProtocol.OP_KICK_RESULT -> {
@@ -1370,21 +1434,97 @@ class LocalMigEngine {
 
     private fun handleIncomingJsonEvent(acc: InternalAccount, json: JSONObject) {
         val data = json.optJSONObject("data") ?: json
-        val roomId = data.optString("roomId").ifBlank { data.optString("room_id").ifBlank { acc.activeRoom ?: vkRoomId.ifBlank { "system" } } }
-        val text = data.optString("message").ifBlank { data.optString("text").ifBlank { data.optString("content").ifBlank { json.optString("event") } } }
-        val sender = data.optString("username").ifBlank { data.optString("sender").ifBlank { "room" } }
-        handleIncomingTextNotice(acc, roomId, sender, text, "$text ${json}", MigPyProtocol.OP_APP_EVENT)
-    }
+        val eventName = json.optString("event").ifBlank { data.optString("event") }.trim()
+        val eventNameLower = eventName.lowercase(Locale.US)
+        val action = data.optString("action").ifBlank { json.optString("action") }.trim().lowercase(Locale.US)
+        val statusLower = data.optString("status").ifBlank { json.optString("status") }.trim().lowercase(Locale.US)
+        val resultLower = data.optString("result").ifBlank { json.optString("result") }.trim().lowercase(Locale.US)
+        val errCode = json.optString("error").ifBlank { data.optString("error") }.trim()
+        val roomId = data.optString("roomId").ifBlank {
+            data.optString("room_id").ifBlank {
+                json.optString("roomId").ifBlank {
+                    json.optString("room_id").ifBlank { acc.activeRoom ?: vkRoomId.ifBlank { "system" } }
+                }
+            }
+        }.trim()
+        val text = data.optString("message").ifBlank {
+            data.optString("text").ifBlank {
+                data.optString("content").ifBlank {
+                    json.optString("message").ifBlank { json.optString("text").ifBlank { eventName } }
+                }
+            }
+        }.trim()
+        val sender = data.optString("username").ifBlank {
+            data.optString("sender").ifBlank {
+                data.optString("user").ifBlank { json.optString("username").ifBlank { "room" } }
+            }
+        }.trim()
+        val combined = listOf(text, eventName, action, statusLower, errCode, data.optString("reason")).filter { it.isNotBlank() }.joinToString(" ").trim()
+        val lowerCombined = combined.lowercase(Locale.US)
 
-    private fun handleIncomingTextNotice(acc: InternalAccount, roomId: String, sender: String, text: String, combined: String, opcode: Int) {
-        val lower = combined.lowercase(Locale.US)
-        if (opcode == MigPyProtocol.OP_KICK_RESULT || lower.contains("has been kicked") || lower.contains("telah dikeluarkan")) {
-            val matched = extractTargetFromNotice(combined, roomId)
-            if (matched != null) {
-                markTargetKicked(matched, roomId)
+        // Handle user re-enter clearing kicked status
+        val isLeaveAction = Regex("\\b(leave|left|exit|user_left|member_left|member_remove)\\b", RegexOption.IGNORE_CASE).containsMatchIn(action) ||
+            Regex("\\b(leave|left|exit|user_left|member_left|member_remove)\\b", RegexOption.IGNORE_CASE).containsMatchIn(eventNameLower)
+        val isKickRelated = eventNameLower.contains("kick") || action.contains("kick")
+        val isEnterAction = errCode.isEmpty() && !isLeaveAction && !isKickRelated && (
+            Regex("(enter|join|member_add)", RegexOption.IGNORE_CASE).containsMatchIn(eventNameLower) ||
+                Regex("(enter|join|add)", RegexOption.IGNORE_CASE).containsMatchIn(action) ||
+                isRoomEnteredNotice(text, sender)
+            )
+        if (isEnterAction) {
+            val entered = data.optString("username").ifBlank {
+                data.optString("user").ifBlank {
+                    json.optString("username").ifBlank { extractEnteredUsername(text, sender).orEmpty() }
+                }
+            }.trim()
+            if (entered.isNotEmpty()) {
+                clearKickedForReenteredUser(entered, roomId)
+            }
+        }
+
+        val isRejectedOrPending =
+            (data.has("success") && !data.optBoolean("success", true)) ||
+                (json.has("success") && !json.optBoolean("success", true)) ||
+                (data.has("kicked") && !data.optBoolean("kicked", true)) ||
+                (json.has("kicked") && !json.optBoolean("kicked", true)) ||
+                statusLower in setOf("failed", "fail", "error", "rejected", "denied", "cancelled", "expired", "not_in_room", "voting", "started", "pending") ||
+                isVoteKickNoticeText(combined) ||
+                isNegativeOrNonKickText(combined)
+
+        val isPlainChatEvent =
+            Regex("(^|\\.|_)(chat|message|msg|room_message|say)$").containsMatchIn(eventNameLower) ||
+                action in setOf("message", "chat", "msg", "say")
+
+        val dataReasonLower = data.optString("reason").lowercase(Locale.US)
+        val hasPositiveKickSignal =
+            (eventNameLower == "room" && action in setOf("kicked", "user_kicked", "member_kicked")) ||
+                Regex("(^|\\.|_)(kicked|user_kicked|member_kicked|room_kick|kick_confirmed|kick_success)$").containsMatchIn(eventNameLower) ||
+                (data.has("kicked") && data.optBoolean("kicked", false)) ||
+                (json.has("kicked") && json.optBoolean("kicked", false)) ||
+                statusLower == "kicked" || statusLower == "passed" ||
+                resultLower == "kicked" || resultLower == "passed" ||
+                (!isPlainChatEvent && Regex("\\bkicked\\b").containsMatchIn(dataReasonLower) &&
+                    !Regex("\\b(not|no|cannot|fail|failed|belum|gagal|tidak)\\b").containsMatchIn(dataReasonLower)) ||
+                (!isPlainChatEvent && isRoomKickedNotice(text))
+
+        val confirmedKick = errCode.isEmpty() && !isRejectedOrPending && hasPositiveKickSignal
+        if (confirmedKick) {
+            val guardLower = guardAccount?.username?.trim()?.lowercase(Locale.US).orEmpty()
+            val explicitTarget = listOf(
+                data.optString("kickedUser"),
+                data.optString("victim"),
+                data.optString("target"),
+                data.optString("username"),
+                data.optString("user"),
+                json.optString("target"),
+                json.optString("username")
+            ).map { it.trim() }.firstOrNull { it.isNotEmpty() && it.lowercase(Locale.US) != guardLower }.orEmpty()
+            val matched = explicitTarget.ifBlank { extractKickedTargetFromNotice(text, roomId).orEmpty() }
+            if (matched.isNotEmpty()) {
+                markTargetKicked(matched, roomId, confirmed = true)
             }
             if (vtRunning) resetVoteTimerInternal()
-        } else if (lower.contains("vote") && lower.contains("kick")) {
+        } else if (errCode.isEmpty() && isVoteKickNoticeText(combined) && !isNegativeOrNonKickText(combined)) {
             val target = extractTargetFromNotice(combined, roomId)
             val secMatch = Regex("(\\d{1,3})\\s*(?:s|sec|second|detik)", RegexOption.IGNORE_CASE).find(combined)
             val durationMs = (secMatch?.groupValues?.get(1)?.toLongOrNull() ?: 60L).coerceIn(10L, 180L) * 1000L
@@ -1397,11 +1537,58 @@ class LocalMigEngine {
                 }
             }
         }
-        val action = when {
-            opcode == MigPyProtocol.OP_KICK_RESULT -> "kicked"
-            lower.contains("joined") || lower.contains("entered") -> "joined"
-            lower.contains("left") -> "left"
+
+        val logAction = when {
+            confirmedKick -> "kicked"
+            isEnterAction -> "joined"
+            isLeaveAction || lowerCombined.contains("left") -> "left"
             else -> "message"
+        }
+        if (logAction == "joined" && acc === guardAccount && guardAutoKickOnEnter && sender.isNotBlank()) {
+            val isTarget = guardTargets.any { it.equals(sender, true) } || guardFilters.any { sender.contains(it, true) }
+            if (isTarget) {
+                workerExecutor.execute { sendGuardKick(roomId, sender) }
+            }
+        }
+        if (!vkRunning && !floodRunning && text.isNotBlank()) {
+            addRoomEvent(roomId, logAction, sender, text, acc.username)
+            scheduleEmit(120L)
+        }
+    }
+
+    private fun handleIncomingTextNotice(acc: InternalAccount, roomId: String, sender: String, text: String, combined: String, opcode: Int) {
+        val lower = combined.lowercase(Locale.US)
+        val confirmedKick = isRoomKickedNotice(combined)
+        if (confirmedKick) {
+            val matched = extractKickedTargetFromNotice(combined, roomId)
+                ?: findKickedTargetMatch(sender, roomId)
+            if (matched != null) {
+                markTargetKicked(matched, roomId, confirmed = true)
+            }
+            if (vtRunning) resetVoteTimerInternal()
+        } else if (isVoteKickNoticeText(combined) && !isNegativeOrNonKickText(combined)) {
+            val target = extractTargetFromNotice(combined, roomId)
+            val secMatch = Regex("(\\d{1,3})\\s*(?:s|sec|second|detik)", RegexOption.IGNORE_CASE).find(combined)
+            val durationMs = (secMatch?.groupValues?.get(1)?.toLongOrNull() ?: 60L).coerceIn(10L, 180L) * 1000L
+            startDetectedVoteTimer(roomId, target, durationMs, text)
+            if (target != null && vkSuicideEnabled) {
+                val selfMatch = accounts.values.any { it.phase == "ready" && it.username.equals(target, true) }
+                if (selfMatch) {
+                    suicideTargetByRoom[roomId.lowercase(Locale.US)] = target
+                    workerExecutor.execute { try { runSuicideVote(roomId, vkSuicideCount) } catch (_: Throwable) {} }
+                }
+            }
+        } else if (isRoomEnteredNotice(combined, sender)) {
+            val entered = extractEnteredUsername(combined, sender)
+            if (entered != null) {
+                clearKickedForReenteredUser(entered, roomId)
+            }
+        }
+        val action = when {
+            confirmedKick -> "kicked"
+            isRoomEnteredNotice(combined, sender) -> "joined"
+            lower.contains("left") || lower.contains("has exited") || lower.contains("telah keluar") -> "left"
+            else -> if (opcode == MigPyProtocol.OP_KICK_RESULT) "system" else "message"
         }
         if (action == "joined" && acc === guardAccount && guardAutoKickOnEnter && sender.isNotBlank()) {
             val isTarget = guardTargets.any { it.equals(sender, true) } || guardFilters.any { sender.contains(it, true) }
@@ -1415,15 +1602,185 @@ class LocalMigEngine {
         }
     }
 
-    private fun extractTargetFromNotice(text: String, roomId: String): String? {
-        val candidates = mutableListOf<String>()
-        candidates.addAll(vkTargets)
-        for (acc in accounts.values) candidates.add(acc.username)
-        rooms[roomId]?.optJSONArray("users")?.let { arr ->
-            for (i in 0 until arr.length()) arr.optJSONObject(i)?.optString("username")?.let { candidates.add(it) }
+    private fun isVoteKickNoticeText(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        return Regex("\\b(kicked\\s+off|vote\\s+to\\s+kick|voted?\\s+(?:to\\s+)?kick|voting\\s+(?:to\\s+)?kick|being\\s+voted\\s+off|is\\s+being\\s+voted|vote[\\s_-]*kick|kick[\\s_-]*vote|votekick|kickvote|sedang\\s+divote|divote\\s*kick)\\b", RegexOption.IGNORE_CASE)
+            .containsMatchIn(clean) ||
+            (Regex("\\b(vote[sd]?|voting)\\b", RegexOption.IGNORE_CASE).containsMatchIn(clean) &&
+                Regex("\\bkick(?:ed|ing)?\\b", RegexOption.IGNORE_CASE).containsMatchIn(clean))
+    }
+
+    private fun isNegativeOrNonKickText(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        if (clean.contains("?")) return true
+        return Regex("KICK_TARGET_NOT_IN_ROOM|TARGET_NOT_IN_ROOM|USER_NOT_IN_ROOM|NOT_IN_ROOM|NOT_IN_CHANNEL", RegexOption.IGNORE_CASE)
+            .containsMatchIn(clean) ||
+            Regex("\\b(fail|failed|gagal|cannot|unable|denied|permission|forbidden|unauthorized|not\\s+allowed|not\\s+in\\s+room|immune|cooldown|rate\\s*limit|reject|rejected|error|invalid|not\\s+kicked|not\\s+been\\s+kicked|wasn'?t\\s+kicked|hasn'?t\\s+been\\s+kicked|isn'?t\\s+kicked|never\\s+kicked|almost\\s+kicked|nearly\\s+kicked|will\\s+be\\s+kicked|would\\s+be\\s+kicked|might\\s+be\\s+kicked|could\\s+be\\s+kicked|about\\s+to\\s+be\\s+kicked|soon\\s+kicked|nobody\\s+kicked|no\\s+one\\s+kicked|0\\s+kicked|not\\s+yet\\s+kicked|belum\\s+terkick|belum\\s+dikick|tidak\\s+dikick|gagal\\s+dikick|batal|cancel|cancelled|expired|pending|started|dimulai|needed|kurang|wait|in\\s*progress)\\b", RegexOption.IGNORE_CASE)
+                .containsMatchIn(clean)
+    }
+
+    private fun normalizeKickNoticeText(text: String): String {
+        return text.replace(Regex("\\u001B\\[[0-9;?]*[A-Za-z]"), " ")
+            .replace("\u0000", "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .replace(
+                Regex("\\s*[\\[(][^\\])\\n]{1,16}[\\])]\\s*(?=(?:has\\s+been\\s+kicked|was\\s+kicked|is\\s+kicked|kicked|has\\s+been\\s+booted|was\\s+booted|booted|voted\\s+off|telah\\s+dikick|telah\\s+dikeluarkan|terkick)\\b)", RegexOption.IGNORE_CASE),
+                " "
+            )
+    }
+
+    private fun isRoomKickedNotice(text: String): Boolean {
+        val clean = normalizeKickNoticeText(text)
+        if (clean.isEmpty()) return false
+        if (isVoteKickNoticeText(clean) || isNegativeOrNonKickText(clean)) return false
+        return Regex("\\b(has\\s+been\\s+kicked|was\\s+kicked|is\\s+kicked|kicked\\s+from|kicked\\s+by|kicked\\s+out|has\\s+been\\s+booted|was\\s+booted|booted\\s+from|booted\\s+by|booted\\s+out|voted\\s+off|telah\\s+dikick|berhasil\\s+dikick|telah\\s+dikeluarkan|terkick)\\b", RegexOption.IGNORE_CASE)
+            .containsMatchIn(clean) ||
+            Regex("(?:^|\\s)(?!(?:not|never|be|been|get|getting|got|already|will|would|could|should|may|might|can|to|if|when|vote|votes|voting|being|just|someone|anyone|everyone|nobody|user|target|member|player|account|akun|room|channel|who|almost|nearly|soon|belum|tidak|tak|bukan|gagal|mau|akan|bisa)\\b)[a-z0-9_.-]{2,32}\\s+kicked\\b", RegexOption.IGNORE_CASE)
+                .containsMatchIn(clean)
+    }
+
+    private fun findKickedTargetMatch(candidate: String, roomId: String?): String? {
+        val clean = candidate.trim()
+        if (clean.isEmpty()) return null
+        val lower = clean.lowercase(Locale.US)
+        val guardLower = guardAccount?.username?.trim()?.lowercase(Locale.US).orEmpty()
+        if (guardLower.isNotEmpty() && lower == guardLower) return null
+        guardTargets.firstOrNull { it.equals(clean, true) }?.let { return it }
+        vkTargets.firstOrNull { it.equals(clean, true) }?.let { return it }
+        if (!roomId.isNullOrBlank()) {
+            val matchedRoom = rooms.values.firstOrNull {
+                roomsLooselyMatch(it.optString("roomId"), roomId) ||
+                    (it.optString("roomName").isNotBlank() && roomsLooselyMatch(it.optString("roomName"), roomId))
+            }
+            matchedRoom?.optJSONArray("users")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val u = arr.optJSONObject(i)?.optString("username").orEmpty().trim()
+                    if (u.equals(clean, true)) return u
+                }
+            }
         }
-        val lower = text.lowercase(Locale.US)
-        return candidates.firstOrNull { it.length >= 2 && lower.contains(it.lowercase(Locale.US)) }
+        return null
+    }
+
+    private fun findWithWordBoundary(text: String, candidates: List<String>): String? {
+        val lowerText = text.lowercase(Locale.US)
+        val sorted = candidates.distinctBy { it.lowercase(Locale.US) }.sortedByDescending { it.length }
+        for (name in sorted) {
+            val cleanName = name.trim()
+            if (cleanName.length < 2) continue
+            val lowerName = cleanName.lowercase(Locale.US)
+            var idx = lowerText.indexOf(lowerName)
+            while (idx != -1) {
+                val beforeOk = idx == 0 || !isUsernameChar(lowerText[idx - 1])
+                val endIdx = idx + lowerName.length
+                val afterOk = endIdx >= lowerText.length || !isUsernameChar(lowerText[endIdx])
+                if (beforeOk && afterOk) return cleanName
+                idx = lowerText.indexOf(lowerName, idx + 1)
+            }
+        }
+        return null
+    }
+
+    private fun isUsernameChar(c: Char): Boolean {
+        return (c in 'a'..'z') || (c in '0'..'9') || c == '_' || c == '.' || c == '-'
+    }
+
+    private fun extractKickedTargetFromNotice(text: String, roomId: String?): String? {
+        val clean = normalizeKickNoticeText(text)
+        if (clean.isEmpty()) return null
+        val mTargetFirst = Regex(
+            "(?:^|\\s|\\]|\\*)([a-z0-9_.-]{2,32})\\s+(?:has\\s+been\\s+kicked|was\\s+kicked|is\\s+kicked|kicked\\s+from|kicked\\s+by|kicked\\s+out|has\\s+been\\s+booted|was\\s+booted|booted\\s+from|booted\\s+by|booted\\s+out|voted\\s+off|telah\\s+dikick|berhasil\\s+dikick|telah\\s+dikeluarkan|terkick)\\b",
+            RegexOption.IGNORE_CASE
+        ).find(clean)
+        val firstCand = mTargetFirst?.groupValues?.get(1)?.trim().orEmpty()
+        if (firstCand.isNotEmpty()) {
+            findKickedTargetMatch(firstCand, roomId)?.let { return it }
+        }
+        val mActorKicked = Regex("\\bkicked\\s+([a-z0-9_.-]{2,32})\\b", RegexOption.IGNORE_CASE).find(clean)
+        val secondCand = mActorKicked?.groupValues?.get(1)?.trim().orEmpty()
+        if (secondCand.isNotEmpty() && !Regex("^(?:from|by|out|the|a|an|room|user|target|member|player|account|akun|oleh)$", RegexOption.IGNORE_CASE).matches(secondCand)) {
+            findKickedTargetMatch(secondCand, roomId)?.let { return it }
+        }
+        // Strip kicker ("by <user>" / "oleh <user>") and room ("from <room>") clauses before fallback scan
+        val sanitized = clean
+            .replace(Regex("\\b(?:by|oleh)\\s+[\"'`*]*[@a-z0-9_.-]{2,34}(?:\\[\\d+\\])?[\"'`*]*", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\b(?:from|dari)\\s+[\"'`*]*[@a-z0-9_.-]{2,64}[\"'`*]*", RegexOption.IGNORE_CASE), " ")
+            .trim()
+        if (sanitized.isEmpty()) return null
+        val guardLower = guardAccount?.username?.trim()?.lowercase(Locale.US).orEmpty()
+        val priority = mutableListOf<String>()
+        for (t in guardTargets) if (!t.equals(guardLower, true)) priority.add(t)
+        for (t in vkTargets) if (!t.equals(guardLower, true)) priority.add(t)
+        findWithWordBoundary(sanitized, priority)?.let { return it }
+        val fallback = mutableListOf<String>()
+        if (!roomId.isNullOrBlank()) {
+            val matchedRoom = rooms.values.firstOrNull {
+                roomsLooselyMatch(it.optString("roomId"), roomId) ||
+                    (it.optString("roomName").isNotBlank() && roomsLooselyMatch(it.optString("roomName"), roomId))
+            }
+            matchedRoom?.optJSONArray("users")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val u = arr.optJSONObject(i)?.optString("username").orEmpty().trim()
+                    if (u.isNotEmpty() && !u.equals(guardLower, true)) fallback.add(u)
+                }
+            }
+        }
+        return findWithWordBoundary(sanitized, fallback)
+    }
+
+    private fun isRoomEnteredNotice(text: String, sender: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        if (Regex("\\b(has\\s+been\\s+kicked|was\\s+kicked|is\\s+kicked|kicked\\s+from|telah\\s+dikick)\\b", RegexOption.IGNORE_CASE).containsMatchIn(clean)) {
+            return false
+        }
+        if (Regex("\\b(has\\s+entered|entered\\s+(?:the\\s+)?room|has\\s+joined|joined\\s+(?:the\\s+)?room|masuk\\s+(?:ke\\s+)?room|telah\\s+masuk|user_joined|member_joined|room_join)\\b", RegexOption.IGNORE_CASE).containsMatchIn(clean)) {
+            return true
+        }
+        if (Regex("(?:^|\\s|\\]|\\*)[a-z0-9_.-]{2,32}(?:\\s*[\\[(][^\\])]{1,16}[\\])])?\\s+(?:has\\s+)?(?:entered|joined)\\b", RegexOption.IGNORE_CASE).containsMatchIn(clean)) {
+            return true
+        }
+        val sl = sender.trim().lowercase(Locale.US)
+        return (sl == "room" || sl == "system" || sl == "server") &&
+            Regex("\\b(entered|joined|masuk)\\b", RegexOption.IGNORE_CASE).containsMatchIn(clean)
+    }
+
+    private fun extractEnteredUsername(text: String, sender: String): String? {
+        val clean = text.replace(
+            Regex("\\s*[\\[(][^\\])\\n]{1,16}[\\])]\\s*(?=(?:has\\s+entered|entered(?:\\s+(?:the\\s+)?room)?|has\\s+joined|joined(?:\\s+(?:the\\s+)?room)?|masuk\\s+(?:ke\\s+)?room|telah\\s+masuk)\\b)", RegexOption.IGNORE_CASE),
+            " "
+        )
+        val m = Regex("(?:^|\\s|\\]|\\*)([a-z0-9_.-]{2,32})\\s+(?:has\\s+entered|entered(?:\\s+(?:the\\s+)?room)?|has\\s+joined|joined(?:\\s+(?:the\\s+)?room)?|masuk\\s+(?:ke\\s+)?room|telah\\s+masuk)\\b", RegexOption.IGNORE_CASE)
+            .find(clean)
+        m?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        val sc = sender.trim()
+        if (sc.isNotEmpty() && sc.lowercase(Locale.US) !in setOf("room", "system", "server") &&
+            Regex("^[a-z0-9_.-]{2,32}$", RegexOption.IGNORE_CASE).matches(sc)
+        ) {
+            return sc
+        }
+        return null
+    }
+
+    private fun extractTargetFromNotice(text: String, roomId: String): String? {
+        val priority = mutableListOf<String>()
+        priority.addAll(vkTargets)
+        for (acc in accounts.values) priority.add(acc.username)
+        findWithWordBoundary(text, priority)?.let { return it }
+        val fallback = mutableListOf<String>()
+        val matchedRoom = rooms.values.firstOrNull {
+            roomsLooselyMatch(it.optString("roomId"), roomId) ||
+                (it.optString("roomName").isNotBlank() && roomsLooselyMatch(it.optString("roomName"), roomId))
+        }
+        matchedRoom?.optJSONArray("users")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.optString("username")?.trim()?.takeIf { it.isNotEmpty() }?.let { fallback.add(it) }
+            }
+        }
+        return findWithWordBoundary(text, fallback)
     }
 
     private fun startDetectedVoteTimer(roomId: String, target: String?, durationMs: Long, text: String) {
@@ -1454,7 +1811,7 @@ class LocalMigEngine {
                 vtTriggeredKickAll = true
                 emitNow()
                 workerExecutor.execute {
-                    try { runVoteKick(JSONObject().put("roomId", roomId)) } catch (_: Throwable) {}
+                    try { runVoteKick(JSONObject().put("roomId", roomId), skipStartDelay = true) } catch (_: Throwable) {}
                 }
             }
         }, triggerInMs, TimeUnit.MILLISECONDS)
@@ -1524,21 +1881,178 @@ class LocalMigEngine {
 
     // ==================== ROOMS ====================
 
+    private fun pickNonBlankString(vararg vals: String?): String {
+        for (v in vals) {
+            if (!v.isNullOrBlank()) return v.trim()
+        }
+        return ""
+    }
+
     private fun roomsLooselyMatch(a: String, b: String): Boolean {
         val na = a.trim().lowercase(Locale.US)
         val nb = b.trim().lowercase(Locale.US)
         if (na.isEmpty() || nb.isEmpty()) return false
         if (na == nb) return true
-        return na.replace(Regex("[^a-z0-9]"), "") == nb.replace(Regex("[^a-z0-9]"), "")
+        val ca = na.replace(Regex("[^a-z0-9]"), "")
+        val cb = nb.replace(Regex("[^a-z0-9]"), "")
+        if (ca.isEmpty() || cb.isEmpty()) return false
+        return ca == cb
     }
 
     private fun findMatchingJoinedRoom(acc: InternalAccount, roomId: String): String? {
-        return acc.joinedRooms.firstOrNull { roomsLooselyMatch(it, roomId) }
+        val req = roomId.trim()
+        if (req.isEmpty()) return null
+        val reqLower = req.lowercase(Locale.US)
+        val canonical = canonicalRoomNames[reqLower]
+        val candidates = ArrayList<String>()
+        val active = acc.activeRoom?.trim()
+        if (!active.isNullOrEmpty()) candidates.add(active)
+        for (r in acc.joinedRooms) {
+            val clean = r.trim()
+            if (clean.isNotEmpty()) candidates.add(clean)
+        }
+        for (c in candidates) {
+            if (c.lowercase(Locale.US) == reqLower) return c
+            if (canonical != null && c.lowercase(Locale.US) == canonical.lowercase(Locale.US)) return c
+        }
+        for (c in candidates) {
+            if (roomsLooselyMatch(c, req)) return c
+            if (canonical != null && roomsLooselyMatch(c, canonical)) return c
+        }
+        return null
     }
 
     private fun resolveCanonicalRoom(roomId: String): String {
         val clean = roomId.trim()
         return canonicalRoomNames[clean.lowercase(Locale.US)] ?: clean
+    }
+
+    private fun buildRoomIdWireCandidates(roomIdRaw: String, extraAliasRoomId: String = ""): List<String> {
+        val requested = roomIdRaw.trim()
+        val alias = extraAliasRoomId.trim()
+        if (requested.isEmpty() && alias.isEmpty()) return emptyList()
+        val candidates = ArrayList<String>()
+        fun pushUnique(valRaw: String) {
+            val clean = valRaw.trim()
+            if (clean.isNotEmpty() && !candidates.contains(clean)) {
+                candidates.add(clean)
+            }
+        }
+        fun pushVariants(seedRaw: String) {
+            val clean = seedRaw.trim()
+            if (clean.isEmpty()) return
+            pushUnique(clean)
+            val lower = clean.lowercase(Locale.US)
+            if (lower != clean) pushUnique(lower)
+            if (lower.any { it.isWhitespace() }) {
+                pushUnique(lower.replace(Regex("\\s+"), "-"))
+                pushUnique(lower.replace(Regex("\\s+"), "_"))
+                pushUnique(lower.replace(Regex("\\s+"), ""))
+            }
+        }
+        if (requested.isNotEmpty()) {
+            canonicalRoomNames[requested.lowercase(Locale.US)]?.let { pushVariants(it) }
+        }
+        if (alias.isNotEmpty()) {
+            canonicalRoomNames[alias.lowercase(Locale.US)]?.let { pushVariants(it) }
+        }
+        if (requested.isNotEmpty()) pushVariants(requested)
+        if (alias.isNotEmpty() && alias != requested) pushVariants(alias)
+        return candidates
+    }
+
+    private fun extractCanonicalRoomFromRest(body: JSONObject, fallbackRoomId: String): Pair<String, String> {
+        val dataObj = body.optJSONObject("data")
+        val roomObj = dataObj?.optJSONObject("room")
+        val serverRoomId = pickNonBlankString(
+            dataObj?.optString("roomId"),
+            dataObj?.optString("room_id"),
+            dataObj?.optString("slug"),
+            roomObj?.optString("roomId"),
+            roomObj?.optString("room_id"),
+            roomObj?.optString("slug"),
+            roomObj?.optString("id"),
+            body.optString("roomId"),
+            body.optString("room_id"),
+            body.optString("slug")
+        )
+        val serverRoomName = pickNonBlankString(
+            dataObj?.optString("roomName"),
+            dataObj?.optString("room_name"),
+            dataObj?.optString("name"),
+            roomObj?.optString("roomName"),
+            roomObj?.optString("room_name"),
+            roomObj?.optString("name"),
+            fallbackRoomId
+        )
+        return Pair(
+            serverRoomId.ifBlank { fallbackRoomId },
+            serverRoomName.ifBlank { fallbackRoomId }
+        )
+    }
+
+    private fun recordAccountJoinedRoom(
+        acc: InternalAccount,
+        roomIdRaw: String,
+        aliasRoomId: String = "",
+        resolvePending: Boolean = false,
+        checkLeaveCooldown: Boolean = true
+    ): Boolean {
+        val roomId = roomIdRaw.trim()
+        if (roomId.isEmpty()) return false
+        if (checkLeaveCooldown) {
+            val nowMs = System.currentTimeMillis()
+            var leftUntil = acc.leftCooldownUntilByRoom[roomId.lowercase(Locale.US)] ?: 0L
+            if (leftUntil <= nowMs) {
+                for ((leftKey, until) in acc.leftCooldownUntilByRoom) {
+                    if (until > nowMs && roomsLooselyMatch(leftKey, roomId)) {
+                        leftUntil = until
+                        break
+                    }
+                }
+            }
+            if (nowMs < leftUntil) return false
+        }
+        val pendingSnapshot = acc.pendingJoinRoom
+        val isPendingMatch = pendingSnapshot != null && (
+            roomsLooselyMatch(pendingSnapshot, roomId) ||
+                (aliasRoomId.isNotBlank() && roomsLooselyMatch(pendingSnapshot, aliasRoomId)) ||
+                acc.joinedRooms.isEmpty()
+            )
+        canonicalRoomNames[roomId.lowercase(Locale.US)] = roomId
+        if (aliasRoomId.isNotBlank()) {
+            canonicalRoomNames[aliasRoomId.trim().lowercase(Locale.US)] = roomId
+        }
+        if (isPendingMatch && pendingSnapshot != null) {
+            canonicalRoomNames[pendingSnapshot.lowercase(Locale.US)] = roomId
+        }
+        for (desired in acc.desiredRooms.toList()) {
+            if (roomsLooselyMatch(desired, roomId) || (aliasRoomId.isNotBlank() && roomsLooselyMatch(desired, aliasRoomId))) {
+                canonicalRoomNames[desired.lowercase(Locale.US)] = roomId
+            }
+        }
+        acc.joinedRooms.removeIf { it != roomId && roomsLooselyMatch(it, roomId) }
+        val prevActive = acc.activeRoom?.trim().orEmpty()
+        acc.joinedRooms.add(roomId)
+        acc.desiredRooms.add(roomId)
+        if (prevActive.isEmpty() || prevActive != roomId) {
+            acc.activeRoom = roomId
+            acc.cachedRoutingToken = null
+            if (acc.udpSessionId != 0L && acc.sessionKey != null) {
+                getOrCreateRoutingToken(acc, roomId, forceRefresh = true)
+            }
+        }
+        if (resolvePending && isPendingMatch) {
+            resolvePendingJoin(acc, roomId, true, allowEmptyJoinedMatch = true)
+        }
+        return true
+    }
+
+    private fun isAccPresentInRoster(acc: InternalAccount, users: Set<String>?): Boolean {
+        if (users == null || users.isEmpty()) return false
+        if (acc.username.lowercase(Locale.US) in users) return true
+        val uid = acc.userId.trim().lowercase(Locale.US)
+        return uid.isNotEmpty() && uid in users
     }
 
     private fun cancelAccountPendingJoin(acc: InternalAccount, ok: Boolean = false) {
@@ -1553,12 +2067,12 @@ class LocalMigEngine {
         cb?.invoke(ok)
     }
 
-    private fun resolvePendingJoin(acc: InternalAccount, roomId: String, ok: Boolean) {
+    private fun resolvePendingJoin(acc: InternalAccount, roomId: String, ok: Boolean, allowEmptyJoinedMatch: Boolean = false) {
         val cb: (Boolean) -> Unit
         synchronized(acc.joinLock) {
             val currentCb = acc.pendingJoinCallback ?: return
             val pending = acc.pendingJoinRoom ?: ""
-            if (pending.isEmpty() || roomsLooselyMatch(pending, roomId)) {
+            if (pending.isEmpty() || roomsLooselyMatch(pending, roomId) || allowEmptyJoinedMatch) {
                 acc.pendingJoinTimer?.cancel(false)
                 acc.pendingJoinTimer = null
                 acc.pendingJoinCallback = null
@@ -1583,14 +2097,25 @@ class LocalMigEngine {
         if (abortOnFloodCancel && (destroyed.get() || cancelFlood.get() || (floodRunCheckId != null && floodRunId.get() != floodRunCheckId))) {
             return false
         }
-        acc.joinGeneration.incrementAndGet()
         acc.leaveDelayTimer?.cancel(false)
         acc.leaveDelayTimer = null
         acc.desiredRooms.add(roomId)
-        acc.leftCooldownUntilByRoom.remove(roomId.lowercase(Locale.US))
+        acc.leftCooldownUntilByRoom.keys.filter { roomsLooselyMatch(it, roomId) }
+            .forEach { acc.leftCooldownUntilByRoom.remove(it) }
         val body = MigPyProtocol.encodeRoomRefBody(roomId)
         if (waitMs <= 0L) {
-            return sendAuthenticatedFrame(acc, MigPyProtocol.OP_JOIN, 21, body, true, roomId, "OP_JOIN", floodRunning)
+            acc.joinGeneration.incrementAndGet()
+            return sendAuthenticatedFrame(
+                acc,
+                MigPyProtocol.OP_JOIN,
+                21,
+                body,
+                true,
+                roomId,
+                "OP_JOIN",
+                floodRunning,
+                forceRefreshRoutingToken = true
+            )
         }
         val done = java.util.concurrent.CountDownLatch(1)
         val okRef = AtomicBoolean(false)
@@ -1606,7 +2131,7 @@ class LocalMigEngine {
                 done.countDown()
             }
             acc.pendingJoinTimer = scheduler.schedule(Runnable {
-                resolvePendingJoin(acc, roomId, false)
+                resolvePendingJoin(acc, roomId, false, allowEmptyJoinedMatch = true)
             }, waitMs, TimeUnit.MILLISECONDS)
         }
         if (abortOnFloodCancel) {
@@ -1617,7 +2142,17 @@ class LocalMigEngine {
                 cancelAccountPendingJoin(acc, false)
                 return false
             }
-            sendAuthenticatedFrame(acc, MigPyProtocol.OP_JOIN, 21, body, true, roomId, "OP_JOIN", floodRunning)
+            sendAuthenticatedFrame(
+                acc,
+                MigPyProtocol.OP_JOIN,
+                21,
+                body,
+                true,
+                roomId,
+                "OP_JOIN",
+                floodRunning,
+                forceRefreshRoutingToken = true
+            )
             try {
                 done.await(waitMs + 200L, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
@@ -1636,7 +2171,7 @@ class LocalMigEngine {
                 }
             }
         }
-        return okRef.get()
+        return okRef.get() || findMatchingJoinedRoom(acc, roomId) != null
     }
 
     fun joinRoom(roomId: String, accountId: String) {
@@ -1712,11 +2247,13 @@ class LocalMigEngine {
         }
 
         val cooldownUntil = System.currentTimeMillis() + 10_000L
-        var sent = 0
-        for ((idx, acc) in ready.withIndex()) {
+        val expectedGenByAcc = ConcurrentHashMap<String, Long>()
+        var sentAnyOldLeave = false
+        for (acc in ready) {
             acc.leaveDelayTimer?.cancel(false)
             acc.leaveDelayTimer = null
-            acc.joinGeneration.incrementAndGet()
+            val gen = acc.joinGeneration.incrementAndGet()
+            expectedGenByAcc[acc.id] = gen
             cancelAccountPendingJoin(acc, false)
 
             // Leave old non-matching rooms when switching rooms
@@ -1726,6 +2263,7 @@ class LocalMigEngine {
                 .distinctBy { it.lowercase(Locale.US) }
             for (oldRoom in oldRooms) {
                 acc.leftCooldownUntilByRoom[oldRoom.lowercase(Locale.US)] = cooldownUntil
+                sentAnyOldLeave = true
                 try {
                     sendAuthenticatedFrame(
                         acc,
@@ -1741,22 +2279,162 @@ class LocalMigEngine {
             }
             acc.joinedRooms.removeIf { !roomsLooselyMatch(it, clean) }
             acc.desiredRooms.removeIf { !roomsLooselyMatch(it, clean) }
-            if (acc.activeRoom != null && !roomsLooselyMatch(acc.activeRoom!!, clean)) {
+            val currentActive = acc.activeRoom
+            if (currentActive != null && !roomsLooselyMatch(currentActive, clean)) {
                 acc.activeRoom = acc.joinedRooms.firstOrNull()
                 acc.cachedRoutingToken = null
             }
             acc.leftCooldownUntilByRoom.keys.filter { roomsLooselyMatch(it, clean) }
                 .forEach { acc.leftCooldownUntilByRoom.remove(it) }
+            acc.desiredRooms.add(clean)
+        }
+        emitNow()
+        if (sentAnyOldLeave) {
+            sleepQuiet(60L)
+        }
 
-            if (joinRoomInternal(acc, clean)) sent++
-            if (idx < ready.size - 1 && ready.size > 10) sleepQuiet(20L)
+        val joinStartMs = System.currentTimeMillis()
+        val joinCandidatesBase = buildRoomIdWireCandidates(clean)
+        val joinPaceMs = if (ready.size > 1) 60L else 0L
+
+        // Wave 1: Gently paced OP_JOIN across ready sockets with OP_ROOM_STATE wait + retry
+        val wave1Latch = java.util.concurrent.CountDownLatch(ready.size)
+        for ((idx, acc) in ready.withIndex()) {
+            val expectedGen = expectedGenByAcc[acc.id]
+            if (expectedGen == null) {
+                wave1Latch.countDown()
+                continue
+            }
+            val staggerMs = idx * joinPaceMs
+            workerExecutor.execute {
+                try {
+                    if (staggerMs > 0L) sleepQuiet(staggerMs)
+                    var firstAttemptRoom = ""
+                    for (attempt in 1..2) {
+                        if (destroyed.get() || acc.joinGeneration.get() != expectedGen || acc.phase != "ready") break
+                        if (acc.desiredRooms.none { roomsLooselyMatch(it, clean) }) break
+                        if (findMatchingJoinedRoom(acc, clean) != null) break
+                        val resolvedNow = resolveCanonicalRoom(clean)
+                        val attemptRoom = if (attempt == 1) {
+                            resolvedNow.ifBlank { joinCandidatesBase.firstOrNull() ?: clean }
+                        } else {
+                            joinCandidatesBase.firstOrNull { it != firstAttemptRoom && it != resolvedNow }
+                                ?: joinCandidatesBase.firstOrNull { it != firstAttemptRoom }
+                                ?: resolvedNow.ifBlank { clean }
+                        }
+                        if (attempt == 1) firstAttemptRoom = attemptRoom
+                        val ok = joinRoomInternal(acc, attemptRoom, if (attempt == 1) 2200L else 2600L)
+                        if (ok || findMatchingJoinedRoom(acc, clean) != null) break
+                        if (attempt < 2) {
+                            val errText = acc.lastError.orEmpty()
+                            val isRateErr = (acc.lastErrorAtMs ?: 0L) >= joinStartMs &&
+                                Regex("rate|too many|slow down|cooldown|429", RegexOption.IGNORE_CASE).containsMatchIn(errText)
+                            val retryWait = if (isRateErr) 700L + (idx % 5) * 60L else 200L + (idx % 5) * 40L
+                            sleepQuiet(retryWait)
+                        }
+                    }
+                } finally {
+                    wave1Latch.countDown()
+                }
+            }
+        }
+        try { wave1Latch.await(8500L, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
+
+        // Wave 2: Verify via REST roster & retry unconfirmed sockets
+        val missingAfterWave1 = ready.filter { acc ->
+            acc.joinGeneration.get() == expectedGenByAcc[acc.id] &&
+                acc.phase == "ready" &&
+                findMatchingJoinedRoom(acc, clean) == null
+        }
+        if (!destroyed.get() && missingAfterWave1.isNotEmpty()) {
+            for (pass in 0 until 2) {
+                val verifyRoomId = resolveCanonicalRoom(clean)
+                val verifyRes = fetchRoomUsersSilent(verifyRoomId, clean)
+                val canonicalVerifyRoom = verifyRes.roomId.ifBlank { verifyRoomId }
+                if (canonicalVerifyRoom.isNotBlank()) {
+                    canonicalRoomNames[clean.lowercase(Locale.US)] = canonicalVerifyRoom
+                    canonicalRoomNames[canonicalVerifyRoom.lowercase(Locale.US)] = canonicalVerifyRoom
+                }
+                val currentReady = getSortedReadyAccounts().filter { acc ->
+                    acc.desiredRooms.any { roomsLooselyMatch(it, canonicalVerifyRoom) || roomsLooselyMatch(it, clean) }
+                }
+                val presentUsers = verifyRes.users
+                if (presentUsers != null) {
+                    for (acc in currentReady) {
+                        if (isAccPresentInRoster(acc, presentUsers)) {
+                            recordAccountJoinedRoom(acc, canonicalVerifyRoom, aliasRoomId = clean, resolvePending = true)
+                        }
+                    }
+                }
+                val missing = currentReady.filter { acc ->
+                    findMatchingJoinedRoom(acc, clean) == null && !isAccPresentInRoster(acc, presentUsers)
+                }
+                if (missing.isEmpty()) break
+
+                val retryCandidates = buildRoomIdWireCandidates(canonicalVerifyRoom.ifBlank { clean }, clean)
+                val retryRoom = if (pass == 0) {
+                    canonicalVerifyRoom.ifBlank { retryCandidates.firstOrNull() ?: clean }
+                } else {
+                    retryCandidates.firstOrNull { it != canonicalVerifyRoom }
+                        ?: joinCandidatesBase.firstOrNull { it != canonicalVerifyRoom }
+                        ?: canonicalVerifyRoom.ifBlank { clean }
+                }
+                val retryLatch = java.util.concurrent.CountDownLatch(missing.size)
+                for ((i, acc) in missing.withIndex()) {
+                    val gen = acc.joinGeneration.get()
+                    val staggerMs = i * 100L
+                    workerExecutor.execute {
+                        try {
+                            if (staggerMs > 0L) sleepQuiet(staggerMs)
+                            if (destroyed.get() || acc.joinGeneration.get() != gen) return@execute
+                            if (findMatchingJoinedRoom(acc, clean) == null) {
+                                joinRoomInternal(acc, retryRoom, 2400L)
+                            }
+                        } finally {
+                            retryLatch.countDown()
+                        }
+                    }
+                }
+                try { retryLatch.await(5500L, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
+            }
+
+            if (!destroyed.get()) {
+                sleepQuiet(200L)
+                val finalVerifyRoom = resolveCanonicalRoom(clean)
+                val finalVerifyRes = fetchRoomUsersSilent(finalVerifyRoom, clean)
+                val finalUsers = finalVerifyRes.users
+                if (finalUsers != null) {
+                    val canonicalFinalRoom = finalVerifyRes.roomId.ifBlank { finalVerifyRoom }
+                    for (acc in getSortedReadyAccounts()) {
+                        val wants = acc.desiredRooms.any { roomsLooselyMatch(it, canonicalFinalRoom) || roomsLooselyMatch(it, clean) }
+                        if (wants && isAccPresentInRoster(acc, finalUsers)) {
+                            recordAccountJoinedRoom(acc, canonicalFinalRoom, aliasRoomId = clean, resolvePending = true)
+                        }
+                    }
+                }
+            }
+        }
+
+        val finalReady = getSortedReadyAccounts()
+        var joined = 0
+        for (acc in finalReady) {
+            val matchedJoined = findMatchingJoinedRoom(acc, clean)
+            if (matchedJoined != null) {
+                joined++
+                val active = acc.activeRoom
+                if (active.isNullOrEmpty() || active != matchedJoined) {
+                    acc.activeRoom = matchedJoined
+                    acc.cachedRoutingToken = null
+                    getOrCreateRoutingToken(acc, matchedJoined, forceRefresh = true)
+                }
+            }
         }
         emitNow()
         return JSONObject()
-            .put("joined", sent)
-            .put("joinedCount", sent)
-            .put("totalReady", ready.size)
-            .put("total", ready.size)
+            .put("joined", joined)
+            .put("joinedCount", joined)
+            .put("totalReady", finalReady.size)
+            .put("total", finalReady.size)
     }
 
     fun leaveRoom(roomId: String, accountId: String, skipEmit: Boolean = false) {
@@ -1875,19 +2553,32 @@ class LocalMigEngine {
             .put("total", readyCount)
     }
 
-    fun fetchRoomUsers(rawRoomId: String): JSONObject {
+    private data class RestRoomVerifyResult(
+        val users: Set<String>?,
+        val roomId: String,
+        val roomName: String,
+        val details: JSONObject?,
+        val error: String?,
+        val status: String
+    )
+
+    private fun fetchRoomUsersSilent(rawRoomId: String, extraAliasRoomId: String = ""): RestRoomVerifyResult {
         val requested = rawRoomId.trim()
-        if (requested.isEmpty()) throw IllegalArgumentException("Nama ROOM wajib diisi.")
+        if (requested.isEmpty()) {
+            return RestRoomVerifyResult(null, "", "", null, "Nama ROOM wajib diisi.", "invalid")
+        }
         val authAcc = accounts.values.firstOrNull { !it.token.isNullOrBlank() }
             ?: guardAccount?.takeIf { !it.token.isNullOrBlank() }
-            ?: throw IllegalStateException("Login minimal 1 akun terlebih dahulu untuk mengambil LIST USER.")
+            ?: return RestRoomVerifyResult(null, requested, requested, null, "Login minimal 1 akun terlebih dahulu untuk mengambil LIST USER.", "no_auth")
+        val authToken = authAcc.token ?: return RestRoomVerifyResult(null, requested, requested, null, "Token akun tidak tersedia.", "no_auth")
 
-        val candidates = listOf(resolveCanonicalRoom(requested), requested).distinct()
+        val candidates = buildRoomIdWireCandidates(requested, extraAliasRoomId)
         var lastError = "Gagal mengambil daftar user room \"$requested\"."
+        var lastStatus = "error"
         for (wire in candidates) {
             val encoded = URLEncoder.encode(wire, "UTF-8").replace("+", "%20")
             val rb = Request.Builder().url("$restBaseUrl/v1/rooms/$encoded/users").get()
-            applyAuthHeaders(rb, authAcc.token, authAcc.tokenType, authAcc.loginCookies, authAcc.loginHeaders)
+            applyAuthHeaders(rb, authToken, authAcc.tokenType, authAcc.loginCookies, authAcc.loginHeaders)
             try {
                 httpClient.newCall(rb.build()).execute().use { resp ->
                     val raw = resp.body?.string().orEmpty()
@@ -1895,13 +2586,21 @@ class LocalMigEngine {
                     if (!resp.isSuccessful) {
                         val d = body.optJSONObject("data")
                         lastError = d?.optString("message")?.ifBlank { null } ?: "Gagal mengambil daftar user (${resp.code})"
+                        lastStatus = "http_${resp.code}"
                         return@use
                     }
                     val dataObj = body.optJSONObject("data")
-                    val serverRoomId = dataObj?.optString("roomId")?.ifBlank { dataObj.optString("room_id").ifBlank { wire } } ?: wire
-                    val serverRoomName = dataObj?.optString("roomName")?.ifBlank { dataObj.optString("name").ifBlank { requested } } ?: requested
+                    val canonicalPair = extractCanonicalRoomFromRest(body, wire)
+                    val serverRoomId = canonicalPair.first
+                    val serverRoomName = canonicalPair.second.ifBlank { requested }
                     canonicalRoomNames[requested.lowercase(Locale.US)] = serverRoomId
+                    if (extraAliasRoomId.isNotBlank()) {
+                        canonicalRoomNames[extraAliasRoomId.trim().lowercase(Locale.US)] = serverRoomId
+                    }
                     canonicalRoomNames[serverRoomId.lowercase(Locale.US)] = serverRoomId
+                    if (serverRoomName.isNotBlank()) {
+                        canonicalRoomNames[serverRoomName.lowercase(Locale.US)] = serverRoomId
+                    }
                     val rawUsers = extractUsersArray(body)
                     val seen = HashSet<String>()
                     val list = mutableListOf<JSONObject>()
@@ -1935,16 +2634,33 @@ class LocalMigEngine {
                         put("updatedAt", nowIso())
                         put("queriedBy", authAcc.username)
                     }
-                    rooms.keys.filter { it != serverRoomId && roomsLooselyMatch(it, serverRoomId) }.forEach { rooms.remove(it) }
+                    rooms.keys.filter { it != serverRoomId && (roomsLooselyMatch(it, serverRoomId) || roomsLooselyMatch(it, requested)) }
+                        .forEach { rooms.remove(it) }
                     rooms[serverRoomId] = details
-                    emitNow()
-                    return details
+                    // Sync joined state for accounts already confirmed present in the room roster
+                    for (acc in getSortedReadyAccounts()) {
+                        val wants = acc.desiredRooms.any {
+                            roomsLooselyMatch(it, serverRoomId) || roomsLooselyMatch(it, serverRoomName) || roomsLooselyMatch(it, requested)
+                        }
+                        if (wants && isAccPresentInRoster(acc, seen)) {
+                            recordAccountJoinedRoom(acc, serverRoomId, aliasRoomId = requested, resolvePending = true)
+                        }
+                    }
+                    return RestRoomVerifyResult(seen, serverRoomId, serverRoomName, details, null, "ok")
                 }
             } catch (err: Throwable) {
                 lastError = err.message ?: lastError
+                lastStatus = "network_error"
             }
         }
-        throw IllegalStateException(lastError)
+        return RestRoomVerifyResult(null, requested, requested, null, lastError, lastStatus)
+    }
+
+    fun fetchRoomUsers(rawRoomId: String): JSONObject {
+        val res = fetchRoomUsersSilent(rawRoomId)
+        val details = res.details ?: throw IllegalStateException(res.error ?: "Gagal mengambil daftar user room \"$rawRoomId\".")
+        emitNow()
+        return details
     }
 
     private fun extractUsersArray(body: JSONObject): JSONArray {
@@ -2035,8 +2751,12 @@ class LocalMigEngine {
     }
 
     private fun sendKickCommand(acc: InternalAccount, roomId: String, target: String, reason: String?, skipLog: Boolean = false): Boolean {
+        val cleanTarget = target.trim()
+        if (cleanTarget.isEmpty() || isTargetKicked(cleanTarget)) {
+            return false
+        }
         val resolvedRoom = findMatchingJoinedRoom(acc, roomId) ?: resolveCanonicalRoom(roomId)
-        val body = MigPyProtocol.encodeKickCommandBody(resolvedRoom, target, acc.username, reason)
+        val body = MigPyProtocol.encodeKickCommandBody(resolvedRoom, cleanTarget, acc.username, reason)
         val ok = sendAuthenticatedFrame(acc, MigPyProtocol.OP_KICK, 20, body, true, resolvedRoom, "OP_KICK", skipLog)
         if (ok) acc.kicksSent.incrementAndGet()
         return ok
@@ -2078,7 +2798,16 @@ class LocalMigEngine {
                 if (m == "paralel" || m == "wave" || m == "rotary") vkKickMethod = m
             }
             if (patch.has("targets")) {
-                vkTargets = jsonStringArrayToList(patch.optJSONArray("targets"))
+                val rawList = jsonStringArrayToList(patch.optJSONArray("targets"))
+                val seen = HashSet<String>()
+                val filtered = mutableListOf<String>()
+                for (t in rawList) {
+                    val clean = t.trim()
+                    val lower = clean.lowercase(Locale.US)
+                    if (clean.isEmpty() || !seen.add(lower) || lower in kickedTargets) continue
+                    filtered.add(clean)
+                }
+                vkTargets = filtered
             }
             if (patch.has("whitelist")) {
                 vkWhitelist = jsonStringArrayToList(patch.optJSONArray("whitelist"))
@@ -2104,17 +2833,83 @@ class LocalMigEngine {
             .sortedWith(compareBy({ it.slotIndex ?: Int.MAX_VALUE }, { it.username.lowercase(Locale.US) }))
     }
 
-    fun markTargetKicked(username: String, roomId: String? = null) {
+    fun markTargetKicked(username: String, roomId: String? = null, confirmed: Boolean = true) {
+        if (!confirmed) return
         val clean = username.trim()
         if (clean.isEmpty()) return
         val lower = clean.lowercase(Locale.US)
-        if (kickedTargets.add(lower)) {
-            kickedTargetsOrdered.add(clean)
+        val guardLower = guardAccount?.username?.trim()?.lowercase(Locale.US).orEmpty()
+        if (guardLower.isNotEmpty() && lower == guardLower) return
+        val isOwnTroop = accounts.values.any { it.username.equals(clean, true) }
+
+        val incomingLower = (roomId ?: "").trim().lowercase(Locale.US)
+        val isGenericRoom = incomingLower.isEmpty() || incomingLower in setOf("unknown", "system", "room")
+        val duelRoomLower = vkRoomId.trim().lowercase(Locale.US)
+        val roomMatchesDuel = isGenericRoom || duelRoomLower.isEmpty() || roomsLooselyMatch(incomingLower, duelRoomLower)
+        val guardRoomLower = (guardAccount?.activeRoom ?: guardRoomId).trim().lowercase(Locale.US)
+        val roomMatchesGuard = isGenericRoom || guardRoomLower.isEmpty() || roomsLooselyMatch(incomingLower, guardRoomLower)
+
+        var movedToGuardFilter = false
+        if (guardAccount != null && roomMatchesGuard) {
+            val gMatch = guardTargets.firstOrNull { it.equals(clean, true) }
+            if (gMatch != null) {
+                guardTargets = guardTargets.filterNot { it.equals(gMatch, true) }
+                if (guardFilters.none { it.equals(gMatch, true) }) {
+                    guardFilters = guardFilters + gMatch
+                }
+                movedToGuardFilter = true
+            }
         }
-        if (!roomId.isNullOrBlank()) {
+
+        var changed = movedToGuardFilter
+        if (!isOwnTroop && (roomMatchesDuel || movedToGuardFilter)) {
+            if (kickedTargets.add(lower)) {
+                kickedTargetsOrdered.add(clean)
+                changed = true
+            }
+            val nextTargets = vkTargets.filterNot { it.trim().equals(clean, true) }
+            if (nextTargets.size != vkTargets.size) {
+                vkTargets = nextTargets
+                changed = true
+            }
+            if (!roomId.isNullOrBlank()) {
+                for (details in rooms.values) {
+                    val rid = details.optString("roomId")
+                    val rname = details.optString("roomName")
+                    if (roomsLooselyMatch(rid, roomId) || (rname.isNotBlank() && roomsLooselyMatch(rname, roomId))) {
+                        val arr = details.optJSONArray("users") ?: continue
+                        val kept = JSONArray()
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            if (!obj.optString("username").equals(clean, true)) kept.put(obj)
+                        }
+                        if (kept.length() != arr.length()) details.put("users", kept)
+                    }
+                }
+            }
+        }
+        if (changed && !roomId.isNullOrBlank()) {
             addRoomEvent(roomId, "kicked", clean, "$clean telah dikeluarkan.", "system")
         }
-        scheduleEmit(60L)
+        if (changed) {
+            scheduleEmit(25L)
+        }
+    }
+
+    private fun clearKickedForReenteredUser(usernameRaw: String, roomId: String?): Boolean {
+        val clean = usernameRaw.trim()
+        if (clean.isEmpty()) return false
+        val lower = clean.lowercase(Locale.US)
+        val incomingLower = (roomId ?: "").trim().lowercase(Locale.US)
+        val duelRoomLower = vkRoomId.trim().lowercase(Locale.US)
+        val roomMatchesDuel = incomingLower.isEmpty() || duelRoomLower.isEmpty() ||
+            incomingLower in setOf("unknown", "system", "room") ||
+            roomsLooselyMatch(incomingLower, duelRoomLower)
+        if (!roomMatchesDuel) return false
+        val removed = kickedTargets.remove(lower)
+        kickedTargetsOrdered.removeIf { it.lowercase(Locale.US) == lower }
+        if (removed) scheduleEmit(25L)
+        return removed
     }
 
     fun clearKickedTargets(username: String?): JSONArray {
@@ -2132,10 +2927,42 @@ class LocalMigEngine {
         return buildKickedTargetsArray()
     }
 
+    private fun compareNaturalUsername(a: String, b: String): Int {
+        val la = a.lowercase(Locale.US)
+        val lb = b.lowercase(Locale.US)
+        var ia = 0
+        var ib = 0
+        while (ia < la.length && ib < lb.length) {
+            val ca = la[ia]
+            val cb = lb[ib]
+            if (ca.isDigit() && cb.isDigit()) {
+                val sa = ia
+                while (ia < la.length && la[ia].isDigit()) ia++
+                val sb = ib
+                while (ib < lb.length && lb[ib].isDigit()) ib++
+                val na = la.substring(sa, ia).trimStart('0')
+                val nb = lb.substring(sb, ib).trimStart('0')
+                if (na.length != nb.length) return na.length - nb.length
+                val cmp = na.compareTo(nb)
+                if (cmp != 0) return cmp
+                // Tie-break by raw digit length if equal numeric value
+                val rawCmp = (ia - sa) - (ib - sb)
+                if (rawCmp != 0) return rawCmp
+            } else {
+                if (ca != cb) return ca - cb
+                ia++
+                ib++
+            }
+        }
+        val lenCmp = la.length - lb.length
+        if (lenCmp != 0) return lenCmp
+        return a.compareTo(b)
+    }
+
     private fun orderTargets(list: List<String>, order: String): List<String> = when (order) {
-        "descending" -> list.sortedByDescending { it.lowercase(Locale.US) }
+        "descending" -> list.sortedWith { a, b -> compareNaturalUsername(b, a) }
         "random" -> list.shuffled()
-        else -> list.sortedBy { it.lowercase(Locale.US) }
+        else -> list.sortedWith { a, b -> compareNaturalUsername(a, b) }
     }
 
     private fun collectEligibleKickTargets(roomId: String): List<String> {
@@ -2146,9 +2973,12 @@ class LocalMigEngine {
         for (rawT in vkTargets) {
             val clean = rawT.trim()
             val lower = clean.lowercase(Locale.US)
-            if (clean.isEmpty() || lower in whitelistSet || lower in selfSet || !seen.add(lower)) continue
+            if (clean.isEmpty() || lower in whitelistSet || !seen.add(lower)) continue
+            if (lower in selfSet) {
+                if (vkSuicideEnabled) out.add(clean)
+                continue
+            }
             out.add(clean)
-            if (out.size >= 10) break
         }
         if (vkSuicideEnabled) {
             val roomKey = roomId.lowercase(Locale.US)
@@ -2162,10 +2992,30 @@ class LocalMigEngine {
         return out
     }
 
+    private fun splitKickAccountsForRoom(roomId: String): Pair<MutableList<InternalAccount>, MutableList<InternalAccount>> {
+        val ready = getSortedReadyAccounts()
+        val inRoom = mutableListOf<InternalAccount>()
+        val fallback = mutableListOf<InternalAccount>()
+        for (acc in ready) {
+            if (findMatchingJoinedRoom(acc, roomId) != null) {
+                inRoom.add(acc)
+            } else {
+                fallback.add(acc)
+            }
+        }
+        return Pair(inRoom, fallback)
+    }
+
+    private fun isTargetKicked(target: String): Boolean {
+        val clean = target.trim().lowercase(Locale.US)
+        return clean.isNotEmpty() && clean in kickedTargets
+    }
+
     private fun executeVoteKickInternal(
         roomId: String,
         myRunId: Long,
-        skipWhenEmpty: Boolean = false
+        skipWhenEmpty: Boolean = false,
+        skipStartDelay: Boolean = false
     ): Int {
         val ready = getSortedReadyAccounts()
         if (ready.isEmpty()) {
@@ -2180,7 +3030,7 @@ class LocalMigEngine {
             }
             throw IllegalStateException("Daftar TARGET kosong (tap user di daftar USER atau aktifkan Suicide).")
         }
-        val rawInitial = eligibleInitial.filter { it.lowercase(Locale.US) !in kickedTargets }
+        val rawInitial = eligibleInitial.filter { !isTargetKicked(it) }
         if (rawInitial.isEmpty()) {
             if (skipWhenEmpty) {
                 vkLastResult = "Auto KickAll dilewati: semua target yang dipilih sudah ditandai KICKED."
@@ -2190,108 +3040,331 @@ class LocalMigEngine {
             throw IllegalStateException("Semua target yang dipilih sudah ditandai KICKED.")
         }
 
+        val startDelayMs = if (skipStartDelay) 0L else vkTimerKickAllMs.coerceAtLeast(0L)
+        if (startDelayMs > 0L) {
+            vkCurrentLoop = 0
+            vkLastResult = "Menunggu timer ${startDelayMs}ms sebelum ${vkKickMethod.uppercase(Locale.US)} (${if (vkAutoKickLoop) "AUTO" else "$vkLoopCount loop"})..."
+            scheduleEmit(25L)
+            val endWait = System.currentTimeMillis() + startDelayMs
+            while (!destroyed.get() && !cancelVoteKick.get() && voteKickRunId.get() == myRunId) {
+                val left = endWait - System.currentTimeMillis()
+                if (left <= 0L) break
+                sleepQuiet(min(left, 25L))
+            }
+        }
+
         var localSent = 0
+        var allCompletedByKick = false
+        var abortedNoSockets = false
+        val suicidedInRun = HashSet<String>()
+        val roomKey = roomId.lowercase(Locale.US)
+
+        fun isCancelled(): Boolean = destroyed.get() || cancelVoteKick.get() || voteKickRunId.get() != myRunId
+
         try {
             var loop = 1
-            var rotaryIdx = 0
-            while (!destroyed.get() && !cancelVoteKick.get() && voteKickRunId.get() == myRunId) {
-                if (!vkAutoKickLoop && loop > vkLoopCount) break
-                val eligible = collectEligibleKickTargets(roomId)
-                    .filter { it.lowercase(Locale.US) !in kickedTargets }
+            var rotarySocketCursor = 0
+            while (!isCancelled()) {
+                val isAuto = vkAutoKickLoop
+                val maxLoops = max(1, vkLoopCount)
+                if (!isAuto && loop > maxLoops) break
+
+                val liveSelfSet = accounts.values.map { it.username.lowercase(Locale.US) }.toSet()
+                val eligible = collectEligibleKickTargets(roomId).filter { !isTargetKicked(it) }
                 if (eligible.isEmpty()) {
-                    vkLastResult = "Semua target selesai."
-                    break
-                }
-                val ordered = orderTargets(eligible, vkTargetOrder)
-                val activeReady = getSortedReadyAccounts()
-                if (activeReady.isEmpty()) {
-                    vkLastResult = "Berhenti: tidak ada socket ready."
+                    allCompletedByKick = true
                     break
                 }
 
-                vkCurrentLoop = loop
-                vkTotalLoops = if (vkAutoKickLoop) 0 else vkLoopCount
-                vkLastResult = if (vkAutoKickLoop) {
-                    "Auto Loop putaran #$loop ($vkKickMethod)..."
-                } else {
-                    "Putaran $loop/$vkLoopCount ($vkKickMethod)..."
+                val split = splitKickAccountsForRoom(roomId)
+                val loopInRoom = split.first
+                val loopFallback = split.second
+                val totalInRoom = loopInRoom.size
+                val totalFallback = loopFallback.size
+                val totalSockets = totalInRoom + totalFallback
+                if (totalSockets == 0) {
+                    abortedNoSockets = true
+                    break
                 }
-                scheduleEmit(80L)
+
+                val method = vkKickMethod
+                val baseOrdered = orderTargets(eligible, vkTargetOrder)
+                val suicidePriorityTargets = baseOrdered.filter { it.trim().lowercase(Locale.US) in liveSelfSet }
+                val enemyOrderedTargets = baseOrdered.filter { it.trim().lowercase(Locale.US) !in liveSelfSet }
+                val orderedTargets = if (suicidePriorityTargets.isNotEmpty()) {
+                    suicidePriorityTargets + enemyOrderedTargets
+                } else {
+                    baseOrdered
+                }
 
                 val sockDelay = vkDelaySocketMs
                 val targetDelay = vkDelayTargetMs
 
-                when (vkKickMethod) {
-                    "rotary" -> {
-                        for (tIdx in ordered.indices) {
-                            if (destroyed.get() || cancelVoteKick.get() || voteKickRunId.get() != myRunId) break
-                            val target = ordered[tIdx]
-                            val acc = activeReady[rotaryIdx % activeReady.size]
-                            rotaryIdx++
-                            if (acc.username.equals(target, true)) continue
-                            val ok = sendKickCommand(acc, roomId, target, "kicked by migsockteam", true)
-                            vkSent++
-                            localSent++
-                            if (ok) vkSucceeded++ else vkFailed++
-                            if (targetDelay > 0.0 && tIdx < ordered.size - 1) sleepPreciseMs(targetDelay)
-                            if (sockDelay > 0.0) sleepPreciseMs(sockDelay)
+                // Slowest sockets (highest RTT) leave first in paralel/wave so packets converge on server
+                val leadByAccId = HashMap<String, Int>()
+                var maxLead = 0
+                var minLead = Int.MAX_VALUE
+                for (a in loopInRoom) {
+                    val l = max(0, (a.rttAvgMs ?: a.latencyMs ?: 0) / 2 + (a.jitterMs ?: 0))
+                    leadByAccId[a.id] = l
+                    if (l > maxLead) maxLead = l
+                    if (l < minLead) minLead = l
+                }
+                for (a in loopFallback) {
+                    val l = max(0, (a.rttAvgMs ?: a.latencyMs ?: 0) / 2 + (a.jitterMs ?: 0))
+                    leadByAccId[a.id] = l
+                    if (l > maxLead) maxLead = l
+                    if (l < minLead) minLead = l
+                }
+                if (minLead == Int.MAX_VALUE) minLead = 0
+                val hasLatencySpread = (maxLead - minLead) >= 2
+                if (hasLatencySpread && method != "rotary") {
+                    loopInRoom.sortByDescending { leadByAccId[it.id] ?: 0 }
+                    loopFallback.sortByDescending { leadByAccId[it.id] ?: 0 }
+                }
+
+                fun rotatedSockets(shiftBase: Int): List<InternalAccount> {
+                    val out = ArrayList<InternalAccount>(totalSockets)
+                    if (hasLatencySpread || totalInRoom == 0) {
+                        out.addAll(loopInRoom)
+                    } else {
+                        val inShift = shiftBase % totalInRoom
+                        for (i in 0 until totalInRoom) {
+                            out.add(loopInRoom[(i + inShift) % totalInRoom])
                         }
                     }
+                    if (hasLatencySpread || totalFallback == 0) {
+                        out.addAll(loopFallback)
+                    } else {
+                        val fbShift = shiftBase % totalFallback
+                        for (i in 0 until totalFallback) {
+                            out.add(loopFallback[(i + fbShift) % totalFallback])
+                        }
+                    }
+                    return out
+                }
+
+                fun dispatchBurstKick(acc: InternalAccount, target: String): Boolean {
+                    val cleanTarget = target.trim()
+                    val lowerTarget = cleanTarget.lowercase(Locale.US)
+                    if (cleanTarget.isEmpty() || isTargetKicked(cleanTarget)) return false
+                    if (acc.username.equals(cleanTarget, true)) return false
+                    if (acc.phase != "ready" || acc.udpSocket == null || acc.sessionKey == null) return false
+                    val isSuicideTarget = lowerTarget in liveSelfSet
+                    var votedSet: MutableSet<String>? = null
+                    if (isSuicideTarget) {
+                        if (findMatchingJoinedRoom(acc, roomId) == null) return false
+                        votedSet = suicideVotedByKey.getOrPut("$roomKey|$lowerTarget") { ConcurrentHashMap.newKeySet() }
+                        if (acc.id in votedSet) return false
+                    }
+                    val ok = sendKickCommand(acc, roomId, cleanTarget, "kicked by migsockteam", true)
+                    if (isSuicideTarget && ok) {
+                        votedSet?.add(acc.id)
+                        autoSuicidedByRoom.getOrPut(roomKey) { ConcurrentHashMap.newKeySet() }.add(lowerTarget)
+                        suicidedInRun.add(lowerTarget)
+                    }
+                    vkSent++
+                    localSent++
+                    if (ok) vkSucceeded++ else vkFailed++
+                    return true
+                }
+
+                fun areAllTargetsDone(): Boolean {
+                    val refreshed = collectEligibleKickTargets(roomId).filter { !isTargetKicked(it) }
+                    val enemies = refreshed.filter { it.lowercase(Locale.US) !in liveSelfSet }
+                    if (enemies.isNotEmpty()) return false
+                    if (!vkSuicideEnabled || totalInRoom < 2) return true
+                    val hasPendingSuicide = refreshed.any { t ->
+                        val tl = t.lowercase(Locale.US)
+                        if (tl !in liveSelfSet) return@any false
+                        val voted = suicideVotedByKey["$roomKey|$tl"]
+                        tl !in suicidedInRun || (voted?.size ?: 0) < totalInRoom - 1
+                    }
+                    return !hasPendingSuicide
+                }
+
+                fun fireTargetBurst(target: String, shiftBase: Int): Boolean {
+                    if (isCancelled() || isTargetKicked(target)) return false
+                    val orderedSocks = rotatedSockets(shiftBase)
+                    var sentAny = false
+                    for ((i, acc) in orderedSocks.withIndex()) {
+                        if (isCancelled() || isTargetKicked(target)) break
+                        val dispatched = dispatchBurstKick(acc, target)
+                        if (dispatched) sentAny = true
+                        if (dispatched && sockDelay > 0.0 && i < orderedSocks.size - 1 && !isCancelled()) {
+                            sleepPreciseMs(sockDelay)
+                        }
+                    }
+                    return sentAny
+                }
+
+                vkCurrentLoop = loop
+                vkTotalLoops = if (isAuto) 0 else maxLoops
+                vkLastResult = if (isAuto) {
+                    "Auto Loop putaran #$loop ($method)..."
+                } else {
+                    "Putaran $loop/$maxLoops ($method)..."
+                }
+                scheduleEmit(if (loop == 1) 25L else 80L)
+
+                when (method) {
                     "wave" -> {
-                        val chunks = ordered.chunked(10)
-                        for (chunk in chunks) {
-                            if (destroyed.get() || cancelVoteKick.get() || voteKickRunId.get() != myRunId) break
-                            for ((sIdx, acc) in activeReady.withIndex()) {
-                                if (destroyed.get() || cancelVoteKick.get() || voteKickRunId.get() != myRunId) break
-                                for ((tIdx, target) in chunk.withIndex()) {
-                                    if (acc.username.equals(target, true)) continue
-                                    val ok = sendKickCommand(acc, roomId, target, "kicked by migsockteam", true)
-                                    vkSent++
-                                    localSent++
-                                    if (ok) vkSucceeded++ else vkFailed++
-                                    if (targetDelay > 0.0 && tIdx < chunk.size - 1) sleepPreciseMs(targetDelay)
+                        val chunks = orderedTargets.chunked(10)
+                        for ((waveIdx, chunk) in chunks.withIndex()) {
+                            if (isCancelled()) break
+                            val pendingWave = chunk.filter { !isTargetKicked(it) }
+                            if (pendingWave.isEmpty()) continue
+                            var sentAnyInWave = false
+                            for ((tIdx, target) in pendingWave.withIndex()) {
+                                if (isCancelled()) break
+                                if (isTargetKicked(target)) continue
+                                val sentAny = fireTargetBurst(target, loop + waveIdx - 1)
+                                if (sentAny) sentAnyInWave = true
+                                if (areAllTargetsDone()) {
+                                    allCompletedByKick = true
+                                    break
                                 }
-                                if (sockDelay > 0.0 && sIdx < activeReady.size - 1) sleepPreciseMs(sockDelay)
+                                val hasLaterInWave = pendingWave.drop(tIdx + 1).any { !isTargetKicked(it) }
+                                val hasLaterWave = chunks.drop(waveIdx + 1).any { ch -> ch.any { !isTargetKicked(it) } }
+                                val isLastAction = !isAuto && loop == maxLoops && !hasLaterInWave && !hasLaterWave
+                                if (sentAny && targetDelay > 0.0 && !isLastAction && !isCancelled()) {
+                                    sleepPreciseMs(targetDelay)
+                                }
                             }
+                            scheduleEmit(80L)
+                            if (!sentAnyInWave && getSortedReadyAccounts().isEmpty()) {
+                                abortedNoSockets = true
+                                break
+                            }
+                            if (allCompletedByKick || abortedNoSockets) break
+                        }
+                    }
+                    "rotary" -> {
+                        val rotarySockets = ArrayList<InternalAccount>(totalSockets).apply {
+                            addAll(loopInRoom)
+                            addAll(loopFallback)
+                        }
+                        val rotaryCount = rotarySockets.size
+                        var sentAnyInLoop = false
+
+                        // Priority own-squad Suicide targets first in round-robin order
+                        for (target in suicidePriorityTargets) {
+                            if (isCancelled()) break
+                            if (isTargetKicked(target)) continue
+                            for (pass in 0 until rotaryCount) {
+                                if (isCancelled() || isTargetKicked(target)) break
+                                val acc = rotarySockets[(rotarySocketCursor + pass) % rotaryCount]
+                                val dispatched = dispatchBurstKick(acc, target)
+                                if (dispatched) sentAnyInLoop = true
+                                if (dispatched && sockDelay > 0.0 && pass < rotaryCount - 1 && !isCancelled()) {
+                                    sleepPreciseMs(sockDelay)
+                                }
+                            }
+                            if (areAllTargetsDone()) {
+                                allCompletedByKick = true
+                                break
+                            }
+                        }
+
+                        // Full round-robin over all (socket, enemyTarget) pairs
+                        if (!allCompletedByKick && !isCancelled() && enemyOrderedTargets.isNotEmpty()) {
+                            val enemyCount = enemyOrderedTargets.size
+                            val baseCursor = rotarySocketCursor
+                            val totalSlots = rotaryCount * enemyCount
+                            val stepDelayMs = max(sockDelay, targetDelay)
+                            var slotIndex = 0
+                            for (pass in 0 until rotaryCount) {
+                                if (isCancelled() || allCompletedByKick) break
+                                for (tIdx in 0 until enemyCount) {
+                                    slotIndex++
+                                    if (isCancelled()) break
+                                    val target = enemyOrderedTargets[tIdx]
+                                    if (isTargetKicked(target)) continue
+                                    val acc = rotarySockets[(baseCursor + pass + tIdx) % rotaryCount]
+                                    val dispatched = dispatchBurstKick(acc, target)
+                                    if (dispatched) sentAnyInLoop = true
+                                    if (areAllTargetsDone()) {
+                                        allCompletedByKick = true
+                                        break
+                                    }
+                                    val hasPendingEnemies = enemyOrderedTargets.any { !isTargetKicked(it) }
+                                    val isLastAction = !isAuto && loop == maxLoops && slotIndex >= totalSlots
+                                    if (dispatched && hasPendingEnemies && !isLastAction && !isCancelled()) {
+                                        if (stepDelayMs > 0.0) {
+                                            sleepPreciseMs(stepDelayMs)
+                                        } else {
+                                            sleepQuiet(1L)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (rotaryCount > 0) {
+                            rotarySocketCursor = (rotarySocketCursor + 1) % rotaryCount
+                        }
+                        scheduleEmit(80L)
+                        if (!sentAnyInLoop && getSortedReadyAccounts().isEmpty()) {
+                            abortedNoSockets = true
+                            break
                         }
                     }
                     else -> {
-                        for ((tIdx, target) in ordered.withIndex()) {
-                            if (destroyed.get() || cancelVoteKick.get() || voteKickRunId.get() != myRunId) break
-                            for ((sIdx, acc) in activeReady.withIndex()) {
-                                if (destroyed.get() || cancelVoteKick.get() || voteKickRunId.get() != myRunId) break
-                                if (acc.username.equals(target, true)) continue
-                                val ok = sendKickCommand(acc, roomId, target, "kicked by migsockteam", true)
-                                vkSent++
-                                localSent++
-                                if (ok) vkSucceeded++ else vkFailed++
-                                if (sockDelay > 0.0 && sIdx < activeReady.size - 1) sleepPreciseMs(sockDelay)
+                        // paralel: burst all sockets onto one target at a time with optional delaySocketMs / delayTargetMs
+                        for ((tIdx, target) in orderedTargets.withIndex()) {
+                            if (isCancelled()) break
+                            if (isTargetKicked(target)) continue
+                            val sentAny = fireTargetBurst(target, loop + tIdx - 1)
+                            scheduleEmit(80L)
+                            if (!sentAny && getSortedReadyAccounts().isEmpty()) {
+                                abortedNoSockets = true
+                                break
                             }
-                            if (targetDelay > 0.0 && tIdx < ordered.size - 1) sleepPreciseMs(targetDelay)
+                            if (areAllTargetsDone()) {
+                                allCompletedByKick = true
+                                break
+                            }
+                            val hasRemaining = orderedTargets.drop(tIdx + 1).any { !isTargetKicked(it) }
+                            val isLastAction = !isAuto && loop == maxLoops && !hasRemaining
+                            if (sentAny && targetDelay > 0.0 && !isLastAction && !isCancelled()) {
+                                sleepPreciseMs(targetDelay)
+                            }
                         }
                     }
                 }
 
-                if (!cancelVoteKick.get() && voteKickRunId.get() == myRunId) {
+                if (allCompletedByKick || abortedNoSockets) break
+                if (!isCancelled()) {
                     if (vkDelayMs > 0L) {
                         sleepQuiet(vkDelayMs)
-                    } else if (vkAutoKickLoop) {
+                    } else if (isAuto || loop < maxLoops) {
                         sleepQuiet(1L)
                     }
                 }
                 loop++
             }
+
+            if (voteKickRunId.get() == myRunId) {
+                vkLastResult = when {
+                    cancelVoteKick.get() -> "Dihentikan ($vkSent kick terkirim, loop $vkCurrentLoop/${if (vkAutoKickLoop) "∞" else max(1, vkLoopCount)})."
+                    abortedNoSockets -> "Dihentikan: semua socket terputus ($vkSent kick terkirim)."
+                    allCompletedByKick -> "Selesai lebih cepat: semua target selesai / sudah ditandai KICKED ($vkSent kick terkirim)."
+                    else -> "Selesai ${max(1, vkLoopCount)} putaran ($vkSent kick terkirim)."
+                }
+            }
         } finally {
             if (voteKickRunId.get() == myRunId) {
                 vkRunning = false
-                if (cancelVoteKick.get()) vkLastResult = "Dihentikan oleh pengguna."
+                if (cancelVoteKick.get() && vkLastResult.isNullOrBlank()) {
+                    vkLastResult = "Dihentikan oleh pengguna."
+                }
                 emitNow()
             }
         }
         return localSent
     }
 
-    fun runVoteKick(overridePatch: JSONObject?): JSONObject {
+    fun runVoteKick(overridePatch: JSONObject?, skipStartDelay: Boolean = false): JSONObject {
         if (vkRunning) throw IllegalStateException("Proses KICK ALL masih berjalan.")
         if (overridePatch != null) updateVoteKickConfig(overridePatch)
         val roomId = resolveCanonicalRoom(vkRoomId)
@@ -2303,7 +3376,7 @@ class LocalMigEngine {
         if (eligibleInitial.isEmpty()) {
             throw IllegalStateException("Daftar TARGET kosong (tap user di daftar USER atau aktifkan Suicide).")
         }
-        val rawInitial = eligibleInitial.filter { it.lowercase(Locale.US) !in kickedTargets }
+        val rawInitial = eligibleInitial.filter { !isTargetKicked(it) }
         if (rawInitial.isEmpty()) {
             throw IllegalStateException("Semua target yang dipilih sudah ditandai KICKED.")
         }
@@ -2314,7 +3387,7 @@ class LocalMigEngine {
         vkSent = 0
         vkSucceeded = 0
         vkFailed = 0
-        vkCurrentLoop = 1
+        vkCurrentLoop = if (!skipStartDelay && vkTimerKickAllMs > 0L) 0 else 1
         vkTotalLoops = if (vkAutoKickLoop) 0 else vkLoopCount
         vkStartedAt = nowIso()
         vkLastResult = "Menjalankan ${vkKickMethod.uppercase(Locale.US)} OP_KICK..."
@@ -2322,7 +3395,7 @@ class LocalMigEngine {
 
         workerExecutor.execute {
             try {
-                executeVoteKickInternal(roomId, myRunId, skipWhenEmpty = false)
+                executeVoteKickInternal(roomId, myRunId, skipWhenEmpty = false, skipStartDelay = skipStartDelay)
             } catch (err: Throwable) {
                 if (voteKickRunId.get() == myRunId) {
                     vkLastResult = err.message ?: "VoteKick gagal."

@@ -1013,6 +1013,7 @@ function isUrgentSnapshot(prev: MigPyEngineSnapshot, next: MigPyEngineSnapshot):
     prev.voteTimer.awaitingReset !== next.voteTimer.awaitingReset ||
     prev.voteTimer.triggeredKickAll !== next.voteTimer.triggeredKickAll ||
     prev.voteKickRun.running !== next.voteKickRun.running ||
+    (prev.voteKickRun.sent === 0 && next.voteKickRun.sent > 0) ||
     prev.floodRun.running !== next.floodRun.running ||
     prev.flatRun.running !== next.flatRun.running ||
     prev.bank.loggedIn !== next.bank.loggedIn ||

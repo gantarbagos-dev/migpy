@@ -165,12 +165,17 @@ async function waitPreciseMs(
 
   while (!shouldCancel()) {
     const remainingNs = targetNs - process.hrtime.bigint();
-    if (remainingNs < 1_000_000n) break;
-    // Always yield via libuv timer phase (no busy-spin or setImmediate CPU saturation)
+    if (remainingNs <= 0n) break;
     const remainingMs = Number(remainingNs) / 1_000_000;
-    const coarseMs = Math.min(50, Math.max(1, Math.floor(remainingMs)));
+    if (remainingMs <= 2.5) {
+      // Short bounded micro-wait only for final <=2.5ms so timer wakeups stay sub-millisecond tight
+      while (!shouldCancel() && process.hrtime.bigint() < targetNs) {
+        // bounded <=2.5ms precision spin
+      }
+      break;
+    }
+    const coarseMs = Math.min(25, Math.max(1, Math.floor(remainingMs - 2)));
     await sleep(coarseMs);
-    if (remainingMs <= 1.2) break;
   }
 }
 
@@ -3745,11 +3750,11 @@ export class MigPyEngine {
     const effectiveOneWayBase = minRttMs ?? rttMs;
     const oneWayMs =
       effectiveOneWayBase !== null
-        ? Math.min(250, Math.max(0, Math.round(effectiveOneWayBase / 2)))
+        ? Math.min(140, Math.max(0, Math.round(effectiveOneWayBase * 0.5)))
         : 0;
     const jitterLeadMs =
-      jitterMs !== null && jitterMs > 0 ? Math.min(80, Math.round(jitterMs * 0.5)) : 0;
-    const leadMs = Math.min(300, oneWayMs + jitterLeadMs);
+      jitterMs !== null && jitterMs > 0 ? Math.min(35, Math.round(jitterMs * 0.25)) : 0;
+    const leadMs = Math.min(150, oneWayMs + jitterLeadMs);
 
     const freshSamples = this.clockSkewSamples.filter((s) => nowMs - s.atMs < 180_000);
     this.clockSkewSamples = freshSamples;
@@ -3794,8 +3799,8 @@ export class MigPyEngine {
     if (baseRtt === null || !Number.isFinite(baseRtt) || baseRtt <= 0) return 0;
     const jitter = acc.jitterMs ?? fallback.jitterMs ?? 0;
     const oneWay = baseRtt * 0.5;
-    const jitterBuf = jitter > 0 ? Math.min(80, jitter * 0.5) : 0;
-    return Math.min(300, Math.max(0, Math.round(oneWay + jitterBuf)));
+    const jitterBuf = jitter > 0 ? Math.min(35, jitter * 0.25) : 0;
+    return Math.min(150, Math.max(0, Math.round(oneWay + jitterBuf)));
   }
 
   private applyLiveClockSkewToVoteTimer(): void {
@@ -6851,7 +6856,10 @@ export class MigPyEngine {
     } else if (!this.voteTimer.triggeredKickAll) {
       const triggerPerfMs = deadlinePerfMs - initial.effective;
       const waitMs = Math.max(0, triggerPerfMs - getPerfNow());
-      const coarseWaitMs = waitMs > 12 ? waitMs - 6 : 0;
+      if (isServerVote && waitMs > 200) {
+        this.maybeAutoPingRoom(this.voteTimer.detectedRoomId || this.voteKickConfig.roomId, 3_000);
+      }
+      const coarseWaitMs = waitMs > 10 ? Math.floor(waitMs - 4) : 0;
       this.voteTimerTriggerTimer = setTimeout(() => {
         this.voteTimerTriggerTimer = null;
         if (this.destroyed || this.voteTimerEpoch !== myEpoch || !this.voteTimer.running) return;
@@ -6860,12 +6868,21 @@ export class MigPyEngine {
           const rem = Math.max(0, deadlinePerfMs - getPerfNow());
           const cur = computeEffectiveThresholdMs();
           this.voteTimer.oneWayLeadMs = cur.leadMs;
-          if (rem <= cur.effective) {
+          const diffMs = rem - cur.effective;
+          if (diffMs <= 0) {
             this.triggerAutoKickAllFromVoteTimer(Math.round(rem), cur.baseThreshold);
+          } else if (diffMs <= 2.5) {
+            const targetNs = process.hrtime.bigint() + BigInt(Math.round(diffMs * 1_000_000));
+            while (!this.destroyed && this.voteTimerEpoch === myEpoch && process.hrtime.bigint() < targetNs) {
+              // bounded <=2.5ms final precision window
+            }
+            if (this.destroyed || this.voteTimerEpoch !== myEpoch || !this.voteTimer.running) return;
+            const finalRem = Math.max(0, deadlinePerfMs - getPerfNow());
+            this.triggerAutoKickAllFromVoteTimer(Math.round(finalRem), cur.baseThreshold);
           } else {
             this.voteTimerTriggerTimer = setTimeout(
               finishCheck,
-              Math.max(1, Math.min(5, Math.ceil(rem - cur.effective)))
+              Math.max(1, Math.min(3, Math.floor(diffMs - 1.5)))
             );
           }
         };
@@ -8596,7 +8613,11 @@ export class MigPyEngine {
     const isAutoLoop = () => Boolean(this.voteKickConfig.autoKickLoop);
     const startDelayMs = options?.skipStartDelay ? 0 : Math.max(0, this.voteKickConfig.timerKickAllMs);
     const kickSyncAtStart = this.getKickSyncMetrics(roomId);
-    const effectiveStartLeadMs = kickSyncAtStart.leadMs ?? kickSyncAtStart.oneWayMs;
+    const rawStartLeadMs = kickSyncAtStart.oneWayMs;
+    const effectiveStartLeadMs =
+      startDelayMs > 0
+        ? Math.min(rawStartLeadMs, 120, Math.round(startDelayMs * 0.2))
+        : 0;
     const effectiveStartDelayMs =
       startDelayMs > 0 ? Math.max(0, startDelayMs - effectiveStartLeadMs) : 0;
 
@@ -8842,22 +8863,27 @@ export class MigPyEngine {
             return sentAny;
           }
 
-          const topLead = orderedSockets.reduce(
-            (m, a) => Math.max(m, leadByAccId.get(a.id) ?? 0),
-            0
-          );
-          const lowLead = orderedSockets.reduce(
-            (m, a) => Math.min(m, leadByAccId.get(a.id) ?? 0),
-            topLead
-          );
-          const cappedSpread = Math.min(80, Math.max(0, topLead - lowLead));
+          // Outlier-resistant adaptive anchor: use p75 lead (not max) when >=3 sockets so
+          // one momentary lag spike never delays the rest of the healthy burst.
+          const sortedLeads = orderedSockets
+            .map((a) => leadByAccId.get(a.id) ?? 0)
+            .sort((a, b) => a - b);
+          const anchorLead =
+            sortedLeads.length >= 3
+              ? sortedLeads[Math.min(sortedLeads.length - 1, Math.floor((sortedLeads.length - 1) * 0.75))]
+              : sortedLeads[sortedLeads.length - 1] ?? 0;
+          const lowLead = sortedLeads[0] ?? anchorLead;
+          const adaptiveMaxAlignMs = Math.min(40, Math.max(12, Math.round(Math.max(0, anchorLead - lowLead) * 0.85)));
+          const cappedSpread = Math.min(adaptiveMaxAlignMs, Math.max(0, anchorLead - lowLead));
           const useAlignWaits = alignEnabled && cappedSpread >= 2 && orderedSockets.length > 1;
           const delayedTasks: Array<Promise<void>> = [];
 
           for (const acc of orderedSockets) {
             if (stopCheck()) break;
             const accLead = leadByAccId.get(acc.id) ?? 0;
-            const offsetMs = useAlignWaits ? Math.min(80, Math.max(0, topLead - accLead)) : 0;
+            const offsetMs = useAlignWaits
+              ? Math.min(adaptiveMaxAlignMs, Math.max(0, anchorLead - accLead))
+              : 0;
             if (offsetMs >= 2) {
               delayedTasks.push(
                 (async () => {
@@ -8953,15 +8979,19 @@ export class MigPyEngine {
                 orderedSockets.push(acc);
               }
               if (orderedSockets.length > 0) {
-                const topLead = orderedSockets.reduce(
-                  (m, a) => Math.max(m, leadByAccId.get(a.id) ?? 0),
-                  0
+                const sortedLeads = orderedSockets
+                  .map((a) => leadByAccId.get(a.id) ?? 0)
+                  .sort((a, b) => a - b);
+                const anchorLead =
+                  sortedLeads.length >= 3
+                    ? sortedLeads[Math.min(sortedLeads.length - 1, Math.floor((sortedLeads.length - 1) * 0.75))]
+                    : sortedLeads[sortedLeads.length - 1] ?? 0;
+                const lowLead = sortedLeads[0] ?? anchorLead;
+                const adaptiveMaxAlignMs = Math.min(
+                  40,
+                  Math.max(12, Math.round(Math.max(0, anchorLead - lowLead) * 0.85))
                 );
-                const lowLead = orderedSockets.reduce(
-                  (m, a) => Math.min(m, leadByAccId.get(a.id) ?? 0),
-                  topLead
-                );
-                const cappedSpread = Math.min(80, Math.max(0, topLead - lowLead));
+                const cappedSpread = Math.min(adaptiveMaxAlignMs, Math.max(0, anchorLead - lowLead));
                 const useAlignWaits = cappedSpread >= 2 && orderedSockets.length > 1;
                 const delayedSocketTasks: Array<Promise<void>> = [];
 
@@ -8985,7 +9015,9 @@ export class MigPyEngine {
                 for (const acc of orderedSockets) {
                   if (stopWave()) break;
                   const accLead = leadByAccId.get(acc.id) ?? 0;
-                  const offsetMs = useAlignWaits ? Math.min(80, Math.max(0, topLead - accLead)) : 0;
+                  const offsetMs = useAlignWaits
+                    ? Math.min(adaptiveMaxAlignMs, Math.max(0, anchorLead - accLead))
+                    : 0;
                   if (offsetMs >= 2) {
                     delayedSocketTasks.push(
                       (async () => {
@@ -9015,7 +9047,7 @@ export class MigPyEngine {
                 const alignThisTarget =
                   delaySocketMs <= 0 &&
                   (effectiveWaveTargetDelayMs <= 0 ||
-                    effectiveWaveTargetDelayMs >= Math.min(80, leadSpreadMs) ||
+                    effectiveWaveTargetDelayMs >= Math.min(40, leadSpreadMs) ||
                     tIdx === 0);
                 const sentAnyForTarget = await fireAlignedTargetBurst(
                   target,
@@ -9037,7 +9069,18 @@ export class MigPyEngine {
             }
 
             sentTargetSlots += waveTargetSentFlags.size;
-            this.scheduleFastEmit(120);
+            this.scheduleFastEmit(loop === 1 && waveIdx === 0 ? 16 : 65);
+
+            // Tighten adaptive pacing per wave so recovery is faster without over-braking
+            if (this.adaptiveThrottleHitsInLoop > 0) {
+              this.adaptiveWavePenaltyMs = Math.min(
+                80,
+                this.adaptiveWavePenaltyMs + Math.min(18, this.adaptiveThrottleHitsInLoop * 6)
+              );
+              this.adaptiveThrottleHitsInLoop = 0;
+            } else if (this.adaptiveWavePenaltyMs > 0) {
+              this.adaptiveWavePenaltyMs = Math.max(0, this.adaptiveWavePenaltyMs - 3);
+            }
 
             if (
               !sentAnyInWave &&
@@ -9069,16 +9112,6 @@ export class MigPyEngine {
             }
           }
           if (allCompletedByKick || abortedNoSockets) break;
-        }
-        // Adjust adaptive wave pacing from throttle/rate-limit signals observed in this loop
-        if (this.adaptiveThrottleHitsInLoop > 0) {
-          this.adaptiveWavePenaltyMs = Math.min(
-            120,
-            this.adaptiveWavePenaltyMs + Math.min(24, this.adaptiveThrottleHitsInLoop * 8)
-          );
-          this.adaptiveThrottleHitsInLoop = 0;
-        } else if (this.adaptiveWavePenaltyMs > 0) {
-          this.adaptiveWavePenaltyMs = Math.max(0, this.adaptiveWavePenaltyMs - 2);
         }
         const finalLoopSentCount = this.voteKickRun.sent - loopSentStart;
         const finalLoopFailedCount = this.voteKickRun.failed - loopFailedStart;

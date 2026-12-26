@@ -130,6 +130,18 @@ function readStoredCustomUrl(mode: ConnectionMode): string | null {
   }
 }
 
+function isEmbeddedApkPage(): boolean {
+  try {
+    if (getAndroidModeBridge()?.isLocalApk?.() === true) return true;
+  } catch {
+    // ignore
+  }
+  if (typeof window !== 'undefined' && typeof window.location?.search === 'string') {
+    return window.location.search.includes('apk_local=1');
+  }
+  return false;
+}
+
 function resolveEndpointUrl(mode: ConnectionMode, customOverride?: string | null): string {
   const custom = customOverride !== undefined ? normalizeEndpointOrigin(customOverride) : readStoredCustomUrl(mode);
   if (custom) return custom;
@@ -139,7 +151,7 @@ function resolveEndpointUrl(mode: ConnectionMode, customOverride?: string | null
   const pageIsLocal = hasWindow ? isLocalHostname(window.location.hostname) : false;
 
   if (mode === 'localhost') {
-    return pageIsLocal && pageOrigin ? pageOrigin : DEFAULT_LOCALHOST_URL;
+    return pageIsLocal && pageOrigin && !isEmbeddedApkPage() ? pageOrigin : DEFAULT_LOCALHOST_URL;
   }
   return !pageIsLocal && pageOrigin ? pageOrigin : DEFAULT_VPS_URL;
 }
@@ -313,6 +325,34 @@ export function setConnectionMode(mode: ConnectionMode, customUrl?: string | nul
   }
 
   notifyConnectionMode();
+}
+
+export function retryConnectionNow(): void {
+  connectionEpoch += 1;
+  sessionToken = null;
+  sessionInitPromise = null;
+  resetClockCalibration();
+  notifyConnectionMode();
+}
+
+export async function probeLocalBackend(timeoutMs = 1800): Promise<boolean> {
+  const targetUrl = resolveEndpointUrl('localhost');
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(buildApiUrl('/api/health', targetUrl), {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller?.signal,
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { ok?: boolean; mode?: string };
+    return data?.ok === true && data?.mode !== 'apk-embedded';
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export function pushSnapshot(snapshot: MigPyEngineSnapshot): void {
@@ -1247,5 +1287,6 @@ export function useMigPyEngine() {
     connectionUrl: connectionState.url,
     connectionError,
     setConnectionMode,
+    retryConnectionNow,
   };
 }

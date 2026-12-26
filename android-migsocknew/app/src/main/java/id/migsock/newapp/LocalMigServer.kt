@@ -81,11 +81,8 @@ class LocalMigServer private constructor(private val assets: AssetManager) {
     fun start() {
         if (running.get()) return
         val loopback = InetAddress.getByName("127.0.0.1")
-        val bound = try {
-            ServerSocket(3000, 64, loopback)
-        } catch (_: IOException) {
-            ServerSocket(0, 64, loopback)
-        }
+        // Bind to an ephemeral port so port 3000 stays free for a real local Node.js backend (server.ts)
+        val bound = ServerSocket(0, 64, loopback)
         serverSocket = bound
         port = bound.localPort
         running.set(true)

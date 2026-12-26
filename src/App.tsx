@@ -11,7 +11,13 @@ import {
 } from 'lucide-react';
 import type { UiThemeId } from './types';
 import { UI_THEMES, type UiThemeTokens } from './lib/themes';
-import { apiRequest, subscribeFeatureUnlock, useMigPyEngine, type ConnectionMode } from './lib/api';
+import {
+  apiRequest,
+  probeLocalBackend,
+  subscribeFeatureUnlock,
+  useMigPyEngine,
+  type ConnectionMode,
+} from './lib/api';
 import { SettingView, type AccountSlotDraft } from './components/SettingView';
 import { DuelView } from './components/DuelView';
 import { FloodView } from './components/FloodView';
@@ -166,7 +172,9 @@ export default function App() {
     snapshot,
     bridgeConnected,
     connectionMode,
+    connectionError,
     setConnectionMode,
+    retryConnectionNow,
   } = useMigPyEngine();
   const [activeTab, setActiveTab] = useState<MainTab>('setting');
   const [themeId, setThemeId] = useState<UiThemeId>(() => {
@@ -178,8 +186,21 @@ export default function App() {
   const [floodRoomInput, setFloodRoomInput] = useState<string>('');
   const [featureUnlocked, setFeatureUnlocked] = useState<boolean>(false);
   const [showModeModal, setShowModeModal] = useState<boolean>(true);
+  const [localBackendReady, setLocalBackendReady] = useState<boolean | null>(null);
 
   const theme = UI_THEMES[themeId];
+
+  useEffect(() => {
+    if (!showModeModal) return;
+    let alive = true;
+    setLocalBackendReady(null);
+    void probeLocalBackend().then((ok) => {
+      if (alive) setLocalBackendReady(ok);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [showModeModal]);
 
   const handleSelectMode = useCallback(
     (mode: ConnectionMode) => {
@@ -313,6 +334,33 @@ export default function App() {
             })}
           </nav>
         </header>
+
+        {connectionMode === 'localhost' && !bridgeConnected && connectionError && (
+          <div
+            role="status"
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs ${theme.textPrimary}`}
+          >
+            <span className="font-medium text-amber-300">
+              Mode LOCALHOST belum terhubung. Pastikan server lokal perangkat aktif.
+            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => retryConnectionNow()}
+                className={`h-7 rounded-lg px-2.5 text-[10px] font-extrabold uppercase tracking-wider ${theme.darkBtn}`}
+              >
+                COBA LAGI
+              </button>
+              <button
+                type="button"
+                onClick={() => setConnectionMode('server')}
+                className={`h-7 rounded-lg px-2.5 text-[10px] font-extrabold uppercase tracking-wider ${theme.limeBtn}`}
+              >
+                KE SERVER
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Keep all tab panels mounted so switching tabs preserves all typed inputs and local drafts */}
         <main>
@@ -476,11 +524,24 @@ export default function App() {
                   LOCALHOST
                 </span>
                 <span
-                  className={`text-[10px] font-medium ${
+                  className={`inline-flex items-center gap-1 text-[10px] font-medium ${
                     connectionMode === 'localhost' ? 'text-slate-900/80' : theme.textMuted
                   }`}
                 >
-                  Koneksi Perangkat
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      localBackendReady === true
+                        ? 'bg-emerald-500'
+                        : localBackendReady === false
+                          ? 'bg-rose-500'
+                          : 'bg-slate-400'
+                    }`}
+                  />
+                  {localBackendReady === true
+                    ? 'Lokal Siap'
+                    : localBackendReady === false
+                      ? 'Belum Aktif'
+                      : 'Koneksi Perangkat'}
                 </span>
               </button>
               <button

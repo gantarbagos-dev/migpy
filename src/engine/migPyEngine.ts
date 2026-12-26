@@ -3,7 +3,6 @@ import crypto from 'node:crypto';
 import dns from 'node:dns';
 import net from 'node:net';
 import type {
-  AutoLoopState,
   BankAccountState,
   FlatRunState,
   FlatTransferRow,
@@ -482,16 +481,6 @@ export class MigPyEngine {
   private cancelVoteKick = false;
   private voteKickRunId = 0;
   private voteKickRunServerError: string | null = null;
-  private autoLoop: AutoLoopState = {
-    running: false,
-    intervalMs: 1000,
-    maxCycles: 0,
-    cycle: 0,
-    totalSent: 0,
-    statusText: 'Siap',
-  };
-  private autoLoopCancel = false;
-  private autoLoopRunId = 0;
   private kickedTargets = new Map<string, string>();
   private kickAttemptedByRoom = new Map<string, Set<string>>();
   private targetAbsentSocketsByRoom = new Map<string, Set<string>>();
@@ -803,7 +792,6 @@ export class MigPyEngine {
         whitelist: [...this.voteKickConfig.whitelist],
       },
       voteKickRun: { ...this.voteKickRun },
-      autoLoop: { ...this.autoLoop },
       voteTimer: this.getVoteTimerSnapshot(snapshotNowMs),
       kickSync: this.getKickSyncMetrics(this.voteKickConfig.roomId),
       kickedTargets: Array.from(this.kickedTargets.values()),
@@ -9294,155 +9282,7 @@ export class MigPyEngine {
     }
     this.voteKickRun.running = false;
     this.voteKickRun.lastResult = 'Dihentikan oleh pengguna.';
-    if (this.autoLoop.running) {
-      this.autoLoopCancel = true;
-      this.autoLoopRunId += 1;
-      this.autoLoop.running = false;
-      this.autoLoop.statusText = `Dihentikan (${this.autoLoop.cycle} siklus · ${this.autoLoop.totalSent} kick)`;
-    }
     this.emitNow();
-  }
-
-  public startAutoLoop(opts?: {
-    intervalMs?: number;
-    maxCycles?: number;
-    config?: Partial<VoteKickConfig>;
-  }): AutoLoopState {
-    if (this.autoLoop.running) {
-      throw new Error('AUTOLOOP masih berjalan.');
-    }
-    if (opts?.config) {
-      this.updateVoteKickConfig(opts.config);
-    }
-    const rawRoomId = this.voteKickConfig.roomId.trim();
-    if (!rawRoomId) {
-      throw new Error('Nama ROOM wajib diisi.');
-    }
-    const roomId = this.resolveRoomIdFromActiveSockets(rawRoomId);
-    if (this.getActiveKickAccountsForRoom(roomId).length === 0) {
-      throw new Error('Socket Ready: 0. Login dan pastikan koneksi UDP berhasil.');
-    }
-
-    const intervalMs =
-      typeof opts?.intervalMs === 'number' && Number.isFinite(opts.intervalMs)
-        ? Math.max(0, Math.min(600_000, Math.floor(opts.intervalMs)))
-        : 1000;
-    const maxCycles =
-      typeof opts?.maxCycles === 'number' && Number.isFinite(opts.maxCycles)
-        ? Math.max(0, Math.min(10_000, Math.floor(opts.maxCycles)))
-        : 0;
-
-    const myRunId = ++this.autoLoopRunId;
-    this.autoLoopCancel = false;
-    this.autoLoop = {
-      running: true,
-      intervalMs,
-      maxCycles,
-      cycle: 0,
-      totalSent: 0,
-      statusText: 'Memulai...',
-    };
-    this.emitNow();
-
-    void this.executeAutoLoop(myRunId, intervalMs, maxCycles);
-    return { ...this.autoLoop };
-  }
-
-  public stopAutoLoop(): AutoLoopState {
-    this.autoLoopCancel = true;
-    this.autoLoopRunId += 1;
-    if (this.autoLoop.running) {
-      this.autoLoop.running = false;
-      this.autoLoop.statusText = `Dihentikan (${this.autoLoop.cycle} siklus · ${this.autoLoop.totalSent} kick)`;
-    }
-    if (this.voteKickRun.running) {
-      this.cancelVoteKick = true;
-      for (const acc of this.accounts.values()) {
-        this.clearPendingKickRetry(acc);
-      }
-      this.voteKickRun.running = false;
-      this.voteKickRun.lastResult = 'Dihentikan oleh AUTOLOOP.';
-    }
-    this.emitNow();
-    return { ...this.autoLoop };
-  }
-
-  private async executeAutoLoop(
-    myRunId: number,
-    intervalMs: number,
-    maxCycles: number
-  ): Promise<void> {
-    const isCancelled = () =>
-      this.destroyed || this.autoLoopCancel || this.autoLoopRunId !== myRunId;
-
-    try {
-      let cycle = 0;
-      while (!isCancelled()) {
-        if (this.voteKickRun.running) {
-          await sleep(50);
-          continue;
-        }
-        if (isCancelled()) break;
-
-        const rawRoomId = this.voteKickConfig.roomId.trim();
-        if (!rawRoomId) {
-          this.autoLoop.statusText = 'Dihentikan: ROOM kosong.';
-          break;
-        }
-        const roomId = this.resolveRoomIdFromActiveSockets(rawRoomId);
-        if (this.getActiveKickAccountsForRoom(roomId).length === 0) {
-          this.autoLoop.statusText = 'Dihentikan: tidak ada socket ready.';
-          break;
-        }
-
-        cycle += 1;
-        this.autoLoop.cycle = cycle;
-        this.autoLoop.statusText =
-          maxCycles > 0
-            ? `Siklus ${cycle}/${maxCycles} berjalan...`
-            : `Siklus #${cycle} berjalan...`;
-        this.scheduleFastEmit(16);
-
-        let sent = 0;
-        try {
-          const res = await this.runVoteKick(undefined, {
-            skipStartDelay: true,
-            skipWhenEmpty: true,
-          });
-          sent = res.sent;
-          this.autoLoop.totalSent += sent;
-        } catch (err) {
-          this.autoLoop.statusText = `Error: ${(err as Error).message}`;
-          break;
-        }
-
-        if (isCancelled()) break;
-        if (maxCycles > 0 && cycle >= maxCycles) {
-          this.autoLoop.statusText = `Selesai ${cycle} siklus (${this.autoLoop.totalSent} kick)`;
-          break;
-        }
-
-        const waitMs = sent === 0 ? Math.max(intervalMs, 500) : intervalMs;
-        this.autoLoop.statusText =
-          sent === 0
-            ? `Menunggu target aktif... (${this.autoLoop.totalSent} kick)`
-            : maxCycles > 0
-              ? `Siklus ${cycle}/${maxCycles} · jeda ${waitMs}ms`
-              : `Siklus #${cycle} · ${this.autoLoop.totalSent} kick`;
-        this.scheduleFastEmit(16);
-
-        if (waitMs > 0) {
-          await waitPreciseMs(waitMs, isCancelled);
-        } else {
-          await sleep(1);
-        }
-      }
-    } finally {
-      if (this.autoLoopRunId === myRunId) {
-        this.autoLoop.running = false;
-        this.emitNow();
-      }
-    }
   }
 
   private parseFloodDelay(val: number | undefined, fallback: number): number {
@@ -12907,9 +12747,6 @@ export class MigPyEngine {
     this.destroyed = true;
     this.cancelVoteKick = true;
     this.voteKickRun.running = false;
-    this.autoLoopCancel = true;
-    this.autoLoopRunId += 1;
-    this.autoLoop.running = false;
     this.duelVerifyEpoch += 1;
     if (this.duelPostRunVerifyTimer) {
       clearTimeout(this.duelPostRunVerifyTimer);

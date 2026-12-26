@@ -189,17 +189,6 @@ class LocalMigEngine {
     @Volatile private var vkLastResult: String? = null
     private val cancelVoteKick = AtomicBoolean(false)
 
-    // AutoLoop state
-    private val autoLoopRunId = AtomicLong(0L)
-    private val cancelAutoLoop = AtomicBoolean(false)
-    @Volatile private var autoLoopRunning: Boolean = false
-    @Volatile private var autoLoopIntervalMs: Long = 1000L
-    @Volatile private var autoLoopMaxCycles: Int = 0
-    @Volatile private var autoLoopCycle: Int = 0
-    @Volatile private var autoLoopTotalSent: Int = 0
-    @Volatile private var autoLoopStatusText: String = "Siap."
-    @Volatile private var autoLoopWorkerThread: Thread? = null
-
     // Vote timer state
     @Volatile private var vtAwaitingReset: Boolean = false
     @Volatile private var vtRunning: Boolean = false
@@ -956,7 +945,6 @@ class LocalMigEngine {
         cancelVoteKick.set(true)
         voteKickRunId.incrementAndGet()
         vkRunning = false
-        abortAutoLoopInternal(updateStatus = true)
         resetVoteTimerInternal()
         kickedTargets.clear()
         kickedTargetsOrdered.clear()
@@ -1709,7 +1697,6 @@ class LocalMigEngine {
             cancelVoteKick.set(true)
             voteKickRunId.incrementAndGet()
             vkRunning = false
-            abortAutoLoopInternal(updateStatus = true)
             synchronized(vkLock) { vkTargets = emptyList() }
             kickedTargets.clear()
             kickedTargetsOrdered.clear()
@@ -1798,7 +1785,6 @@ class LocalMigEngine {
         val roomLower = clean.lowercase(Locale.US)
         cancelVoteKick.set(true)
         voteKickRunId.incrementAndGet()
-        abortAutoLoopInternal(updateStatus = true)
 
         val targets = accounts.values.sortedWith(
             compareBy({ it.slotIndex ?: Int.MAX_VALUE }, { it.username.lowercase(Locale.US) })
@@ -2286,7 +2272,13 @@ class LocalMigEngine {
                     }
                 }
 
-                if (vkDelayMs > 0L && !cancelVoteKick.get() && voteKickRunId.get() == myRunId) sleepQuiet(vkDelayMs)
+                if (!cancelVoteKick.get() && voteKickRunId.get() == myRunId) {
+                    if (vkDelayMs > 0L) {
+                        sleepQuiet(vkDelayMs)
+                    } else if (vkAutoKickLoop) {
+                        sleepQuiet(1L)
+                    }
+                }
                 loop++
             }
         } finally {
@@ -2342,155 +2334,12 @@ class LocalMigEngine {
         return JSONObject().put("started", true).put("sent", vkSent)
     }
 
-    private fun abortAutoLoopInternal(updateStatus: Boolean) {
-        cancelAutoLoop.set(true)
-        autoLoopRunId.incrementAndGet()
-        if (autoLoopRunning) {
-            autoLoopRunning = false
-            if (updateStatus) {
-                autoLoopStatusText = "Dihentikan ($autoLoopCycle siklus · $autoLoopTotalSent kick)"
-            }
-        }
-        try { autoLoopWorkerThread?.interrupt() } catch (_: Throwable) {}
-    }
-
     fun stopVoteKick() {
         cancelVoteKick.set(true)
         voteKickRunId.incrementAndGet()
         vkRunning = false
         vkLastResult = "Dihentikan oleh pengguna."
-        if (autoLoopRunning) {
-            abortAutoLoopInternal(updateStatus = true)
-        }
         emitNow()
-    }
-
-    fun startAutoLoop(body: JSONObject?): JSONObject {
-        if (autoLoopRunning) throw IllegalStateException("AUTOLOOP masih berjalan.")
-        body?.optJSONObject("config")?.let { updateVoteKickConfig(it) }
-        val rawRoomId = vkRoomId.trim()
-        if (rawRoomId.isEmpty()) throw IllegalArgumentException("Nama ROOM wajib diisi.")
-        if (getSortedReadyAccounts().isEmpty()) {
-            throw IllegalStateException("Socket Ready: 0. Login dan pastikan koneksi UDP berhasil.")
-        }
-        val intervalMs = if (body != null && body.has("intervalMs") && !body.isNull("intervalMs")) {
-            body.optLong("intervalMs", 1000L).coerceIn(0L, 600_000L)
-        } else 1000L
-        val maxCycles = if (body != null && body.has("maxCycles") && !body.isNull("maxCycles")) {
-            body.optInt("maxCycles", 0).coerceIn(0, 10_000)
-        } else 0
-
-        val myRunId = autoLoopRunId.incrementAndGet()
-        cancelAutoLoop.set(false)
-        autoLoopRunning = true
-        autoLoopIntervalMs = intervalMs
-        autoLoopMaxCycles = maxCycles
-        autoLoopCycle = 0
-        autoLoopTotalSent = 0
-        autoLoopStatusText = "Memulai..."
-        emitNow()
-
-        workerExecutor.execute {
-            val currentThread = Thread.currentThread()
-            autoLoopWorkerThread = currentThread
-            try {
-                executeAutoLoop(myRunId, intervalMs, maxCycles)
-            } finally {
-                if (autoLoopWorkerThread === currentThread) autoLoopWorkerThread = null
-                Thread.interrupted()
-                if (autoLoopRunId.get() == myRunId) {
-                    autoLoopRunning = false
-                    emitNow()
-                }
-            }
-        }
-        return buildAutoLoopJson()
-    }
-
-    fun stopAutoLoop(): JSONObject {
-        abortAutoLoopInternal(updateStatus = true)
-        if (vkRunning) {
-            cancelVoteKick.set(true)
-            voteKickRunId.incrementAndGet()
-            vkRunning = false
-            vkLastResult = "Dihentikan oleh AUTOLOOP."
-        }
-        emitNow()
-        return buildAutoLoopJson()
-    }
-
-    private fun executeAutoLoop(myRunId: Long, intervalMs: Long, maxCycles: Int) {
-        fun isCancelled(): Boolean = destroyed.get() || cancelAutoLoop.get() || autoLoopRunId.get() != myRunId
-        var cycle = 0
-        while (!isCancelled()) {
-            if (vkRunning) {
-                try { Thread.sleep(50L) } catch (_: InterruptedException) { break }
-                continue
-            }
-            if (isCancelled()) break
-            val rawRoomId = vkRoomId.trim()
-            if (rawRoomId.isEmpty()) {
-                autoLoopStatusText = "Dihentikan: ROOM kosong."
-                break
-            }
-            val roomId = resolveCanonicalRoom(rawRoomId)
-            if (getSortedReadyAccounts().isEmpty()) {
-                autoLoopStatusText = "Dihentikan: tidak ada socket ready."
-                break
-            }
-
-            cycle++
-            autoLoopCycle = cycle
-            autoLoopStatusText = if (maxCycles > 0) {
-                "Siklus $cycle/$maxCycles berjalan..."
-            } else {
-                "Siklus #$cycle berjalan..."
-            }
-            scheduleEmit(25L)
-
-            var sent = 0
-            try {
-                val vkId = voteKickRunId.incrementAndGet()
-                cancelVoteKick.set(false)
-                vkRunning = true
-                vkSent = 0
-                vkSucceeded = 0
-                vkFailed = 0
-                vkCurrentLoop = 1
-                vkTotalLoops = if (vkAutoKickLoop) 0 else vkLoopCount
-                vkStartedAt = nowIso()
-                vkLastResult = "Menjalankan ${vkKickMethod.uppercase(Locale.US)} OP_KICK..."
-                emitNow()
-                sent = executeVoteKickInternal(roomId, vkId, skipWhenEmpty = true)
-                autoLoopTotalSent += sent
-            } catch (err: Throwable) {
-                autoLoopStatusText = "Error: ${err.message ?: "AutoLoop gagal."}"
-                break
-            }
-
-            if (isCancelled()) break
-            if (maxCycles > 0 && cycle >= maxCycles) {
-                autoLoopStatusText = "Selesai $cycle siklus ($autoLoopTotalSent kick)"
-                break
-            }
-            val waitMs = if (sent == 0) max(intervalMs, 500L) else intervalMs
-            autoLoopStatusText = when {
-                sent == 0 -> "Menunggu target aktif... ($autoLoopTotalSent kick)"
-                maxCycles > 0 -> "Siklus $cycle/$maxCycles · jeda ${waitMs}ms"
-                else -> "Siklus #$cycle · $autoLoopTotalSent kick"
-            }
-            scheduleEmit(25L)
-            if (waitMs > 0L) {
-                val end = System.currentTimeMillis() + waitMs
-                while (!isCancelled()) {
-                    val left = end - System.currentTimeMillis()
-                    if (left <= 0L) break
-                    try { Thread.sleep(min(left, 30L)) } catch (_: InterruptedException) { break }
-                }
-            } else {
-                try { Thread.sleep(1L) } catch (_: InterruptedException) { break }
-            }
-        }
     }
 
     fun runSuicideVote(rawRoomId: String?, countOverride: Int?): JSONObject {
@@ -3480,15 +3329,6 @@ class LocalMigEngine {
         put("connectedAt", acc.connectedAt ?: JSONObject.NULL)
     }
 
-    private fun buildAutoLoopJson(): JSONObject = JSONObject().apply {
-        put("running", autoLoopRunning)
-        put("intervalMs", autoLoopIntervalMs)
-        put("maxCycles", autoLoopMaxCycles)
-        put("cycle", autoLoopCycle)
-        put("totalSent", autoLoopTotalSent)
-        put("statusText", autoLoopStatusText)
-    }
-
     private fun buildVoteKickConfigJson(): JSONObject = JSONObject().apply {
         put("roomId", vkRoomId)
         put("timerKickAllMs", vkTimerKickAllMs)
@@ -3633,7 +3473,6 @@ class LocalMigEngine {
                     put("startedAt", vkStartedAt ?: JSONObject.NULL)
                     put("lastResult", vkLastResult ?: JSONObject.NULL)
                 })
-                put("autoLoop", buildAutoLoopJson())
                 put("voteTimer", buildVoteTimerJson())
                 put("kickedTargets", buildKickedTargetsArray())
                 put("bank", buildBankJson())
@@ -3648,7 +3487,6 @@ class LocalMigEngine {
     fun destroy() {
         if (!destroyed.compareAndSet(false, true)) return
         cancelVoteKick.set(true)
-        abortAutoLoopInternal(updateStatus = false)
         abortPendingFloodRuns()
         cancelGuardBan.set(true)
         vtKickAllTimer?.cancel(false)

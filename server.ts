@@ -100,19 +100,38 @@ async function startServer(): Promise<void> {
   app.use('/api', (req, res, next) => {
     const reqOrigin = req.headers.origin;
     if (typeof reqOrigin === 'string' && reqOrigin.length > 0) {
+      const fwdHost = req.headers['x-forwarded-host'];
+      const reqHost = (
+        typeof fwdHost === 'string' && fwdHost.trim()
+          ? fwdHost.split(',')[0].trim()
+          : typeof req.headers.host === 'string'
+            ? req.headers.host.trim()
+            : ''
+      ).toLowerCase();
+      let isSameHostOrigin = false;
+      if (reqHost) {
+        try {
+          isSameHostOrigin = new URL(reqOrigin).host.toLowerCase() === reqHost;
+        } catch {
+          isSameHostOrigin = false;
+        }
+      }
       res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      if (isSameHostOrigin) {
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+      }
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, X-Client-Id, X-Access-Token, X-Device-Id'
+        'Content-Type, Authorization, X-Client-Id, X-Access-Token, X-Device-Id, X-Requested-With'
       );
       res.setHeader('Access-Control-Max-Age', '600');
       if (req.headers['access-control-request-private-network'] === 'true') {
         res.setHeader('Access-Control-Allow-Private-Network', 'true');
       }
-      res.setHeader('Vary', 'Origin, Authorization, X-Client-Id');
+      res.setHeader('Vary', 'Origin, Authorization, X-Client-Id, Cookie');
     } else {
-      res.setHeader('Vary', 'Authorization, X-Client-Id');
+      res.setHeader('Vary', 'Authorization, X-Client-Id, Cookie');
     }
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.setHeader('Pragma', 'no-cache');

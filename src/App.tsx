@@ -35,6 +35,7 @@ import {
   getClientDeviceInfo,
   getInMemoryAccessToken,
   logoutAccessSession,
+  restoreAccessSession,
   verifyAccessSession,
 } from './lib/accessClient';
 
@@ -188,6 +189,7 @@ const PinLockCard: React.FC<PinLockCardProps> = memo(({ theme, tabLabel, onUnloc
 
 export default function App() {
   const [accessUser, setAccessUser] = useState<{ username: string; deviceId: string } | null>(null);
+  const [restoringSession, setRestoringSession] = useState<boolean>(true);
   const [accessNotice, setAccessNotice] = useState<BlockedAccessNotice | null>(null);
   const [showAdminModal, setShowAdminModal] = useState<boolean>(false);
   const {
@@ -249,7 +251,56 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let alive = true;
+    void restoreAccessSession()
+      .then((info) => {
+        if (!alive) return;
+        setAccessUser({ username: info.username, deviceId: info.deviceId });
+        setAccessNotice(null);
+      })
+      .catch((err) => {
+        if (!alive) return;
+        if (
+          err instanceof AccessApiError &&
+          (err.status === 401 || err.status === 403) &&
+          (err.code === 'DEVICE_PENDING' ||
+            err.code === 'DEVICE_BLOCKED' ||
+            err.code === 'DEVICE_BOUND_OTHER' ||
+            err.code === 'USER_BOUND_OTHER_DEVICE' ||
+            err.code === 'USER_DISABLED' ||
+            err.code === 'USER_REMOVED')
+        ) {
+          setAccessNotice({
+            code: err.code,
+            message: err.message,
+            deviceId: err.deviceId || getClientDeviceInfo().deviceId,
+          });
+        }
+      })
+      .finally(() => {
+        if (alive) setRestoringSession(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
     return subscribeAccessRevoked(({ code, message, deviceId }) => {
+      if (code === 'TOKEN_EXPIRED' || code === 'ACCESS_TOKEN_REQUIRED') {
+        void restoreAccessSession()
+          .then((info) => {
+            setAccessUser({ username: info.username, deviceId: info.deviceId });
+            setAccessNotice(null);
+          })
+          .catch(() => {
+            void logoutAccessSession();
+            setAccessUser(null);
+            setShowAdminModal(false);
+            setAccessNotice(null);
+          });
+        return;
+      }
       void logoutAccessSession();
       setAccessUser(null);
       setShowAdminModal(false);
@@ -442,6 +493,19 @@ export default function App() {
   }, [isLocalMode, activeTab]);
 
   if (!accessUser) {
+    if (restoringSession) {
+      return (
+        <div className={`min-h-screen flex flex-col items-center justify-center p-4 ${theme.pageBg}`}>
+          <div className={`flex flex-col items-center gap-3 rounded-2xl border px-6 py-5 ${theme.cardBg} ${theme.cardBorder}`}>
+            <div className="h-7 w-7 animate-spin rounded-full border-2 border-current border-t-transparent opacity-75" />
+            <p className={`text-xs font-bold uppercase tracking-wider ${theme.textMuted}`}>
+              Memeriksa sesi login...
+            </p>
+          </div>
+          <OfflineIndicator />
+        </div>
+      );
+    }
     return (
       <>
         <AccessGateScreen

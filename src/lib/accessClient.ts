@@ -219,7 +219,9 @@ async function requestAccessJson<T>(
   token?: string | null,
   includeAccessHeaders = false
 ): Promise<T> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+  };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
@@ -231,13 +233,17 @@ async function requestAccessJson<T>(
     headers['X-Device-Id'] = getClientDeviceInfo().deviceId;
   }
 
+  const targetUrl = buildUrl(path);
+  const isSameOrigin = targetUrl.startsWith('/');
+
   let res: Response;
   try {
-    res = await fetch(buildUrl(path), {
+    res = await fetch(targetUrl, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
       cache: 'no-store',
+      credentials: isSameOrigin ? 'include' : 'omit',
     });
   } catch {
     throw new AccessApiError(
@@ -307,26 +313,35 @@ export async function loginWithAccessCredentials(
   };
 }
 
-export async function verifyAccessSession(): Promise<{
+export async function restoreAccessSession(): Promise<{
   username: string;
   deviceId: string;
   deviceLockEnabled: boolean;
 }> {
-  if (!inMemoryAccessToken) {
-    throw new AccessApiError('Sesi login tidak ditemukan.', 401, 'TOKEN_EXPIRED');
-  }
   const info = getClientDeviceInfo();
   const data = await requestAccessJson<{
     ok: true;
+    accessToken?: string;
     username: string;
     deviceId: string;
     deviceLockEnabled: boolean;
   }>('/api/access/verify', 'POST', { deviceId: info.deviceId }, inMemoryAccessToken);
+  if (typeof data.accessToken === 'string' && data.accessToken.length > 0) {
+    inMemoryAccessToken = data.accessToken;
+  }
   return {
     username: data.username,
     deviceId: data.deviceId,
     deviceLockEnabled: data.deviceLockEnabled,
   };
+}
+
+export async function verifyAccessSession(): Promise<{
+  username: string;
+  deviceId: string;
+  deviceLockEnabled: boolean;
+}> {
+  return restoreAccessSession();
 }
 
 export async function logoutAccessSession(): Promise<void> {
@@ -341,7 +356,6 @@ export async function logoutAccessSession(): Promise<void> {
       // ignore
     }
   }
-  if (!token) return;
   try {
     await requestAccessJson('/api/access/logout', 'POST', undefined, token);
   } catch {

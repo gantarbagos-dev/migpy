@@ -11552,6 +11552,24 @@ var Clock = createLucideIcon("clock", [["path", {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var Copy = createLucideIcon("copy", [["rect", {
+	width: "14",
+	height: "14",
+	x: "8",
+	y: "8",
+	rx: "2",
+	ry: "2",
+	key: "17jyea"
+}], ["path", {
+	d: "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2",
+	key: "zix9uf"
+}]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var Crosshair = createLucideIcon("crosshair", [
 	["circle", {
 		cx: "12",
@@ -11990,6 +12008,46 @@ var Send = createLucideIcon("send", [["path", {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var Server = createLucideIcon("server", [
+	["rect", {
+		width: "20",
+		height: "8",
+		x: "2",
+		y: "2",
+		rx: "2",
+		ry: "2",
+		key: "ngkwjq"
+	}],
+	["rect", {
+		width: "20",
+		height: "8",
+		x: "2",
+		y: "14",
+		rx: "2",
+		ry: "2",
+		key: "iecqi9"
+	}],
+	["line", {
+		x1: "6",
+		x2: "6.01",
+		y1: "6",
+		y2: "6",
+		key: "16zg32"
+	}],
+	["line", {
+		x1: "6",
+		x2: "6.01",
+		y1: "18",
+		y2: "18",
+		key: "nzw8ys"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var Settings = createLucideIcon("settings", [["path", {
 	d: "M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915",
 	key: "1i5ecw"
@@ -11999,6 +12057,26 @@ var Settings = createLucideIcon("settings", [["path", {
 	r: "3",
 	key: "1v7zrd"
 }]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var ShieldAlert = createLucideIcon("shield-alert", [
+	["path", {
+		d: "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z",
+		key: "oel41y"
+	}],
+	["path", {
+		d: "M12 8v4",
+		key: "1got3b"
+	}],
+	["path", {
+		d: "M12 16h.01",
+		key: "1drbdi"
+	}]
+]);
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -12050,6 +12128,24 @@ var Shuffle = createLucideIcon("shuffle", [
 		key: "os18l9"
 	}]
 ]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var Smartphone = createLucideIcon("smartphone", [["rect", {
+	width: "14",
+	height: "20",
+	x: "5",
+	y: "2",
+	rx: "2",
+	ry: "2",
+	key: "1yt0o3"
+}], ["path", {
+	d: "M12 18h.01",
+	key: "mhygvu"
+}]]);
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -12241,6 +12337,38 @@ var TrendingUp = createLucideIcon("trending-up", [["path", {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var UserPlus = createLucideIcon("user-plus", [
+	["path", {
+		d: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2",
+		key: "1yyitq"
+	}],
+	["circle", {
+		cx: "9",
+		cy: "7",
+		r: "4",
+		key: "nufk8"
+	}],
+	["line", {
+		x1: "19",
+		x2: "19",
+		y1: "8",
+		y2: "14",
+		key: "1bvyxn"
+	}],
+	["line", {
+		x1: "22",
+		x2: "16",
+		y1: "11",
+		y2: "11",
+		key: "1shjgl"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var UserX = createLucideIcon("user-x", [
 	["path", {
 		d: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2",
@@ -12349,6 +12477,19 @@ var WifiOff = createLucideIcon("wifi-off", [
 		key: "1ooewy"
 	}]
 ]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var X = createLucideIcon("x", [["path", {
+	d: "M18 6 6 18",
+	key: "1bl5f8"
+}], ["path", {
+	d: "m6 6 12 12",
+	key: "d8bk6v"
+}]]);
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -13435,7 +13576,7 @@ function readSavedPresets() {
 		return [];
 	}
 }
-var SettingView = import_react.memo(({ theme, themeId, onChangeTheme, accounts, bridgeConnected, connectionMode, onOpenModePicker, slots, onChangeSlots, allowExtraSlots = false, slotMode = "duel", onChangeSlotMode, onNotify }) => {
+var SettingView = import_react.memo(({ theme, themeId, onChangeTheme, accounts, bridgeConnected, connectionMode, onOpenModePicker, slots, onChangeSlots, allowExtraSlots = false, slotMode = "duel", onChangeSlotMode, accessUsername, onOpenAdminPanel, onLogoutAccess, onNotify }) => {
 	const canExpandSlots = slotMode === "flood" || allowExtraSlots;
 	const [prefix, setPrefix] = import_react.useState("");
 	const [suffix, setSuffix] = import_react.useState("");
@@ -13900,6 +14041,35 @@ var SettingView = import_react.memo(({ theme, themeId, onChangeTheme, accounts, 
 							})]
 						})
 					]
+				}),
+				(onOpenAdminPanel || onLogoutAccess) && /* @__PURE__ */ import_jsx_runtime.jsx("section", {
+					className: `rounded-xl border p-3 ${theme.cardBg} ${theme.cardBorder}`,
+					children: /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "flex flex-wrap items-center justify-between gap-2",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "min-w-0",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+								className: `text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`,
+								children: "AKSES & DEVICE"
+							}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+								className: `truncate text-xs font-bold ${theme.textPrimary}`,
+								children: accessUsername || "Aktif"
+							})]
+						}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "flex shrink-0 items-center gap-1.5",
+							children: [onOpenAdminPanel && /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+								type: "button",
+								onClick: onOpenAdminPanel,
+								className: `inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-extrabold uppercase tracking-wider ${theme.darkBtn}`,
+								children: [/* @__PURE__ */ import_jsx_runtime.jsx(Shield, { className: "h-3.5 w-3.5 text-[#D6F943]" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "ADMIN" })]
+							}), onLogoutAccess && /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+								type: "button",
+								onClick: onLogoutAccess,
+								className: `inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-bold uppercase tracking-wider ${theme.darkBtn}`,
+								children: [/* @__PURE__ */ import_jsx_runtime.jsx(LogOut, { className: "h-3.5 w-3.5 text-rose-400" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "KELUAR" })]
+							})]
+						})]
+					})
 				})
 			]
 		}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
@@ -17762,6 +17932,1121 @@ var OfflineIndicator = () => {
 		children: [/* @__PURE__ */ import_jsx_runtime.jsx(WifiOff, { className: "h-3.5 w-3.5 shrink-0 text-amber-400" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Mode Offline — Koneksi jaringan terputus" })]
 	});
 };
+// src/lib/accessClient.ts
+var AccessApiError = class extends Error {
+	constructor(message, status, code, deviceId) {
+		super(message);
+		this.name = "AccessApiError";
+		this.status = status;
+		this.code = code;
+		this.deviceId = deviceId;
+	}
+};
+var DEVICE_ID_STORAGE_KEY = "migpy_web_device_id_v1";
+var LICENSE_URL_STORAGE_KEY = "migpy_license_server_url_v1";
+var VPS_URL_STORAGE_KEY = "migpy_vps_url_v1";
+var inMemoryAccessToken = null;
+var inMemoryAdminToken = null;
+function getAndroidBridge() {
+	if (typeof window === "undefined") return void 0;
+	return window.MigSockAndroidBridge;
+}
+function normalizeOrigin(raw) {
+	if (!raw || typeof raw !== "string") return null;
+	const trimmed = raw.trim().replace(/\/+$/, "");
+	if (!trimmed) return null;
+	try {
+		const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+		const parsed = new URL(withScheme);
+		if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+		return parsed.origin;
+	} catch {
+		return null;
+	}
+}
+function generateWebDeviceId() {
+	const bytes = /* @__PURE__ */ new Uint8Array(12);
+	if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") crypto.getRandomValues(bytes);
+	else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+	return `web-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+function getClientDeviceInfo() {
+	const bridge = getAndroidBridge();
+	try {
+		const androidId = bridge?.getDeviceId?.()?.trim().toLowerCase() ?? "";
+		if (/^[a-z0-9_-]{8,64}$/.test(androidId)) return {
+			deviceId: androidId,
+			deviceLabel: bridge?.getDeviceLabel?.()?.trim().slice(0, 120) || "Android APK",
+			platform: "android-apk"
+		};
+	} catch {}
+	let webId = "";
+	try {
+		const saved = localStorage.getItem(DEVICE_ID_STORAGE_KEY)?.trim().toLowerCase() ?? "";
+		if (/^[a-z0-9_-]{8,64}$/.test(saved)) webId = saved;
+	} catch {}
+	if (!webId) {
+		webId = generateWebDeviceId();
+		try {
+			localStorage.setItem(DEVICE_ID_STORAGE_KEY, webId);
+		} catch {}
+	}
+	const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+	let label = "Web Browser";
+	if (/Android/i.test(ua)) label = "Web · Android";
+	else if (/iPhone|iPad|iPod/i.test(ua)) label = "Web · iOS";
+	else if (/Windows/i.test(ua)) label = "Web · Windows";
+	else if (/Mac OS X|Macintosh/i.test(ua)) label = "Web · macOS";
+	else if (/Linux/i.test(ua)) label = "Web · Linux";
+	return {
+		deviceId: webId,
+		deviceLabel: label,
+		platform: "web"
+	};
+}
+function getCustomLicenseServerUrl() {
+	try {
+		return normalizeOrigin(localStorage.getItem(LICENSE_URL_STORAGE_KEY)) ?? "";
+	} catch {
+		return "";
+	}
+}
+function setCustomLicenseServerUrl(raw) {
+	const trimmed = raw.trim();
+	if (!trimmed) {
+		try {
+			localStorage.removeItem(LICENSE_URL_STORAGE_KEY);
+		} catch {}
+		return "";
+	}
+	const normalized = normalizeOrigin(trimmed);
+	if (!normalized) throw new Error("URL server lisensi tidak valid. Contoh: http://43.128.92.248:3005");
+	try {
+		localStorage.setItem(LICENSE_URL_STORAGE_KEY, normalized);
+	} catch {}
+	return normalized;
+}
+function resolveLicenseServerUrl() {
+	const custom = getCustomLicenseServerUrl();
+	if (custom) return custom;
+	if (getAndroidBridge()?.isLocalApk?.() === true || typeof window !== "undefined" && window.location.search.includes("apk_local=1")) {
+		try {
+			const savedVps = normalizeOrigin(localStorage.getItem(VPS_URL_STORAGE_KEY));
+			if (savedVps) return savedVps;
+		} catch {}
+		return DEFAULT_VPS_URL;
+	}
+	if (typeof window !== "undefined" && window.location?.origin) return window.location.origin;
+	return DEFAULT_VPS_URL;
+}
+function buildUrl(path) {
+	const base = resolveLicenseServerUrl();
+	if (typeof window !== "undefined" && base === window.location.origin) return path;
+	return `${base}${path}`;
+}
+async function requestAccessJson(path, method, body, token) {
+	const headers = {};
+	if (body !== void 0) headers["Content-Type"] = "application/json";
+	if (token) headers.Authorization = `Bearer ${token}`;
+	let res;
+	try {
+		res = await fetch(buildUrl(path), {
+			method,
+			headers,
+			body: body !== void 0 ? JSON.stringify(body) : void 0,
+			cache: "no-store"
+		});
+	} catch {
+		throw new AccessApiError("Tidak dapat terhubung ke server lisensi. Pastikan server aktif dan URL benar.", 0, "NETWORK_ERROR");
+	}
+	let data = {};
+	try {
+		data = await res.json();
+	} catch {}
+	if (!res.ok || data.ok === false) throw new AccessApiError(typeof data.error === "string" && data.error.trim().length > 0 ? data.error : `Permintaan gagal (HTTP ${res.status})`, res.status, typeof data.code === "string" ? data.code : void 0, typeof data.deviceId === "string" ? data.deviceId : void 0);
+	return data;
+}
+function getInMemoryAdminToken() {
+	return inMemoryAdminToken;
+}
+async function fetchAccessStatus() {
+	return requestAccessJson("/api/access/status", "GET");
+}
+async function loginWithAccessCredentials(username, password) {
+	const info = getClientDeviceInfo();
+	const data = await requestAccessJson("/api/access/login", "POST", {
+		username,
+		password,
+		deviceId: info.deviceId,
+		deviceLabel: info.deviceLabel,
+		platform: info.platform
+	});
+	inMemoryAccessToken = data.accessToken;
+	return {
+		username: data.username,
+		deviceId: data.deviceId,
+		deviceLockEnabled: data.deviceLockEnabled
+	};
+}
+async function verifyAccessSession() {
+	if (!inMemoryAccessToken) throw new AccessApiError("Sesi login tidak ditemukan.", 401, "TOKEN_EXPIRED");
+	const data = await requestAccessJson("/api/access/verify", "POST", { deviceId: getClientDeviceInfo().deviceId }, inMemoryAccessToken);
+	return {
+		username: data.username,
+		deviceId: data.deviceId,
+		deviceLockEnabled: data.deviceLockEnabled
+	};
+}
+async function logoutAccessSession() {
+	const token = inMemoryAccessToken;
+	inMemoryAccessToken = null;
+	if (!token) return;
+	try {
+		await requestAccessJson("/api/access/logout", "POST", void 0, token);
+	} catch {}
+}
+async function setupFirstAdminPassword(password) {
+	inMemoryAdminToken = (await requestAccessJson("/api/access/admin/setup", "POST", { password })).adminToken;
+}
+async function loginAdminPanel(password) {
+	inMemoryAdminToken = (await requestAccessJson("/api/access/admin/login", "POST", { password })).adminToken;
+}
+async function logoutAdminPanel() {
+	const token = inMemoryAdminToken;
+	inMemoryAdminToken = null;
+	if (!token) return;
+	try {
+		await requestAccessJson("/api/access/admin/logout", "POST", void 0, token);
+	} catch {}
+}
+async function fetchAdminOverview() {
+	return requestAccessJson("/api/access/admin/overview", "GET", void 0, inMemoryAdminToken);
+}
+async function updateDeviceLockEnabled(enabled) {
+	return (await requestAccessJson("/api/access/admin/config", "PATCH", { deviceLockEnabled: enabled }, inMemoryAdminToken)).deviceLockEnabled;
+}
+async function createAccessUser(payload) {
+	return (await requestAccessJson("/api/access/admin/users", "POST", payload, inMemoryAdminToken)).user;
+}
+async function updateAccessUser(username, payload) {
+	return (await requestAccessJson(`/api/access/admin/users/${encodeURIComponent(username)}`, "PATCH", payload, inMemoryAdminToken)).user;
+}
+async function deleteAccessUser(username) {
+	await requestAccessJson(`/api/access/admin/users/${encodeURIComponent(username)}`, "DELETE", void 0, inMemoryAdminToken);
+}
+async function updateAccessDevice(deviceId, payload) {
+	return (await requestAccessJson(`/api/access/admin/devices/${encodeURIComponent(deviceId)}`, "PATCH", payload, inMemoryAdminToken)).device;
+}
+async function deleteAccessDevice(deviceId) {
+	await requestAccessJson(`/api/access/admin/devices/${encodeURIComponent(deviceId)}`, "DELETE", void 0, inMemoryAdminToken);
+}
+// src/components/AccessGate.tsx
+async function copyTextSafe(text) {
+	try {
+		if (navigator.clipboard?.writeText) {
+			await navigator.clipboard.writeText(text);
+			return true;
+		}
+	} catch {}
+	try {
+		const area = document.createElement("textarea");
+		area.value = text;
+		area.style.position = "fixed";
+		area.style.opacity = "0";
+		document.body.appendChild(area);
+		area.focus();
+		area.select();
+		const ok = document.execCommand("copy");
+		document.body.removeChild(area);
+		return ok;
+	} catch {
+		return false;
+	}
+}
+var AdminPanelModal = import_react.memo(({ theme, onClose, onNotify }) => {
+	const [loadingStatus, setLoadingStatus] = import_react.useState(true);
+	const [adminConfigured, setAdminConfigured] = import_react.useState(true);
+	const [isAdminAuthed, setIsAdminAuthed] = import_react.useState(() => Boolean(getInMemoryAdminToken()));
+	const [adminPassword, setAdminPassword] = import_react.useState("");
+	const [adminConfirmPassword, setAdminConfirmPassword] = import_react.useState("");
+	const [authError, setAuthError] = import_react.useState(null);
+	const [authBusy, setAuthBusy] = import_react.useState(false);
+	const [activeSection, setActiveSection] = import_react.useState("users");
+	const [adminSource, setAdminSource] = import_react.useState("store");
+	const [deviceLockEnabled, setDeviceLockEnabled] = import_react.useState(true);
+	const [users, setUsers] = import_react.useState([]);
+	const [devices, setDevices] = import_react.useState([]);
+	const [loadingData, setLoadingData] = import_react.useState(false);
+	const [panelMessage, setPanelMessage] = import_react.useState(null);
+	const [newUsername, setNewUsername] = import_react.useState("");
+	const [newPassword, setNewPassword] = import_react.useState("");
+	const [newBypassDevice, setNewBypassDevice] = import_react.useState(false);
+	const [creatingUser, setCreatingUser] = import_react.useState(false);
+	const [editingPassUser, setEditingPassUser] = import_react.useState(null);
+	const [replacementPass, setReplacementPass] = import_react.useState("");
+	const [confirmDeleteUser, setConfirmDeleteUser] = import_react.useState(null);
+	const [confirmDeleteDevice, setConfirmDeleteDevice] = import_react.useState(null);
+	const [boundDrafts, setBoundDrafts] = import_react.useState({});
+	const flash = import_react.useCallback((type, text) => {
+		setPanelMessage({
+			type,
+			text
+		});
+		onNotify?.(type, text);
+	}, [onNotify]);
+	const loadOverview = import_react.useCallback(async () => {
+		setLoadingData(true);
+		try {
+			const overview = await fetchAdminOverview();
+			setAdminSource(overview.adminSource);
+			setDeviceLockEnabled(overview.deviceLockEnabled);
+			setUsers(overview.users);
+			setDevices(overview.devices);
+			setBoundDrafts(() => {
+				const next = {};
+				for (const d of overview.devices) next[d.deviceId] = d.boundUsername;
+				return next;
+			});
+		} catch (err) {
+			if (err instanceof AccessApiError && err.status === 401) {
+				setIsAdminAuthed(false);
+				setAuthError("Sesi admin berakhir. Silakan masuk ulang.");
+			} else flash("error", err.message || "Gagal memuat data admin.");
+		} finally {
+			setLoadingData(false);
+		}
+	}, [flash]);
+	import_react.useEffect(() => {
+		let alive = true;
+		setLoadingStatus(true);
+		fetchAccessStatus().then((status) => {
+			if (!alive) return;
+			setAdminConfigured(status.adminConfigured);
+			setDeviceLockEnabled(status.deviceLockEnabled);
+			if (getInMemoryAdminToken()) {
+				setIsAdminAuthed(true);
+				loadOverview();
+			}
+		}).catch((err) => {
+			if (!alive) return;
+			setAuthError(err.message || "Tidak dapat terhubung ke server.");
+		}).finally(() => {
+			if (alive) setLoadingStatus(false);
+		});
+		return () => {
+			alive = false;
+		};
+	}, [loadOverview]);
+	const handleAdminSetup = async (e) => {
+		e.preventDefault();
+		if (adminPassword.length < 6) {
+			setAuthError("Password admin minimal 6 karakter.");
+			return;
+		}
+		if (adminPassword !== adminConfirmPassword) {
+			setAuthError("Konfirmasi password admin tidak sama.");
+			return;
+		}
+		setAuthBusy(true);
+		setAuthError(null);
+		try {
+			await setupFirstAdminPassword(adminPassword);
+			setAdminPassword("");
+			setAdminConfirmPassword("");
+			setAdminConfigured(true);
+			setIsAdminAuthed(true);
+			await loadOverview();
+			flash("success", "Password admin berhasil dibuat.");
+		} catch (err) {
+			setAuthError(err.message || "Gagal membuat password admin.");
+		} finally {
+			setAuthBusy(false);
+		}
+	};
+	const handleAdminLogin = async (e) => {
+		e.preventDefault();
+		if (!adminPassword) {
+			setAuthError("Masukkan password admin.");
+			return;
+		}
+		setAuthBusy(true);
+		setAuthError(null);
+		try {
+			await loginAdminPanel(adminPassword);
+			setAdminPassword("");
+			setIsAdminAuthed(true);
+			await loadOverview();
+		} catch (err) {
+			if (err instanceof AccessApiError && err.code === "ADMIN_NOT_CONFIGURED") setAdminConfigured(false);
+			setAuthError(err.message || "Password admin salah.");
+		} finally {
+			setAuthBusy(false);
+		}
+	};
+	const handleAdminLogout = async () => {
+		await logoutAdminPanel();
+		setIsAdminAuthed(false);
+		setUsers([]);
+		setDevices([]);
+		setPanelMessage(null);
+	};
+	const handleToggleDeviceLock = async () => {
+		try {
+			const next = await updateDeviceLockEnabled(!deviceLockEnabled);
+			setDeviceLockEnabled(next);
+			flash("success", next ? "Lock Device diaktifkan." : "Lock Device dinonaktifkan.");
+		} catch (err) {
+			flash("error", err.message || "Gagal mengubah pengaturan.");
+		}
+	};
+	const handleCreateUser = async (e) => {
+		e.preventDefault();
+		const uname = newUsername.trim().toLowerCase();
+		if (!/^[a-z0-9._-]{2,32}$/.test(uname)) {
+			flash("error", "Username hanya boleh huruf kecil, angka, titik, _, atau - (2-32 karakter).");
+			return;
+		}
+		if (newPassword.length < 4) {
+			flash("error", "Password user minimal 4 karakter.");
+			return;
+		}
+		setCreatingUser(true);
+		try {
+			const created = await createAccessUser({
+				username: uname,
+				password: newPassword,
+				enabled: true,
+				bypassDeviceLock: newBypassDevice
+			});
+			setUsers((prev) => [...prev, created].sort((a, b) => a.username.localeCompare(b.username)));
+			setNewUsername("");
+			setNewPassword("");
+			setNewBypassDevice(false);
+			flash("success", `User "${created.username}" berhasil ditambahkan.`);
+		} catch (err) {
+			flash("error", err.message || "Gagal menambah user.");
+		} finally {
+			setCreatingUser(false);
+		}
+	};
+	const handleToggleUserEnabled = async (user) => {
+		try {
+			const updated = await updateAccessUser(user.username, { enabled: !user.enabled });
+			setUsers((prev) => prev.map((u) => u.username === updated.username ? updated : u));
+			flash("success", `User "${updated.username}" ${updated.enabled ? "diaktifkan" : "dinonaktifkan"}.`);
+		} catch (err) {
+			flash("error", err.message || "Gagal mengubah status user.");
+		}
+	};
+	const handleToggleUserBypass = async (user) => {
+		try {
+			const updated = await updateAccessUser(user.username, { bypassDeviceLock: !user.bypassDeviceLock });
+			setUsers((prev) => prev.map((u) => u.username === updated.username ? updated : u));
+			flash("success", `Bypass device "${updated.username}" ${updated.bypassDeviceLock ? "aktif" : "nonaktif"}.`);
+		} catch (err) {
+			flash("error", err.message || "Gagal mengubah bypass device.");
+		}
+	};
+	const handleSaveUserPassword = async (username) => {
+		if (replacementPass.length < 4) {
+			flash("error", "Password baru minimal 4 karakter.");
+			return;
+		}
+		try {
+			const updated = await updateAccessUser(username, { password: replacementPass });
+			setUsers((prev) => prev.map((u) => u.username === updated.username ? updated : u));
+			setEditingPassUser(null);
+			setReplacementPass("");
+			flash("success", `Password "${username}" berhasil diperbarui.`);
+		} catch (err) {
+			flash("error", err.message || "Gagal mengubah password.");
+		}
+	};
+	const handleDeleteUser = async (username) => {
+		if (confirmDeleteUser !== username) {
+			setConfirmDeleteUser(username);
+			return;
+		}
+		try {
+			await deleteAccessUser(username);
+			setUsers((prev) => prev.filter((u) => u.username !== username));
+			setConfirmDeleteUser(null);
+			flash("success", `User "${username}" berhasil dihapus.`);
+		} catch (err) {
+			flash("error", err.message || "Gagal menghapus user.");
+		}
+	};
+	const handleUpdateDevice = async (deviceId, payload) => {
+		try {
+			const updated = await updateAccessDevice(deviceId, payload);
+			setDevices((prev) => prev.map((d) => d.deviceId === updated.deviceId ? updated : d));
+			setBoundDrafts((prev) => ({
+				...prev,
+				[updated.deviceId]: updated.boundUsername
+			}));
+			flash("success", `Perangkat "${updated.label}" diperbarui.`);
+		} catch (err) {
+			flash("error", err.message || "Gagal memperbarui perangkat.");
+		}
+	};
+	const handleDeleteDevice = async (deviceId) => {
+		if (confirmDeleteDevice !== deviceId) {
+			setConfirmDeleteDevice(deviceId);
+			return;
+		}
+		try {
+			await deleteAccessDevice(deviceId);
+			setDevices((prev) => prev.filter((d) => d.deviceId !== deviceId));
+			setConfirmDeleteDevice(null);
+			flash("success", "Data perangkat dihapus.");
+		} catch (err) {
+			flash("error", err.message || "Gagal menghapus perangkat.");
+		}
+	};
+	const pendingCount = import_react.useMemo(() => devices.filter((d) => d.status === "pending").length, [devices]);
+	return /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+		className: "fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-3 sm:p-4 backdrop-blur-sm",
+		children: /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+			role: "dialog",
+			"aria-modal": "true",
+			"aria-labelledby": "admin-panel-title",
+			className: `flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border shadow-2xl ${theme.cardBg} ${theme.cardBorder}`,
+			children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+				className: `flex items-center justify-between gap-2 border-b px-4 py-3 ${theme.cardBorder}`,
+				children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+					className: "flex items-center gap-2 min-w-0",
+					children: [/* @__PURE__ */ import_jsx_runtime.jsx(Shield, { className: "h-4 w-4 shrink-0 text-[#D6F943]" }), /* @__PURE__ */ import_jsx_runtime.jsx("h2", {
+						id: "admin-panel-title",
+						className: `truncate text-sm font-extrabold uppercase tracking-wider ${theme.textPrimary}`,
+						children: "Panel Admin Akses"
+					})]
+				}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+					className: "flex shrink-0 items-center gap-1.5",
+					children: [isAdminAuthed && /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+						type: "button",
+						onClick: () => void loadOverview(),
+						title: "Muat ulang data",
+						className: `inline-flex h-8 w-8 items-center justify-center rounded-lg ${theme.darkBtn}`,
+						children: /* @__PURE__ */ import_jsx_runtime.jsx(RefreshCw, { className: `h-3.5 w-3.5 ${loadingData ? "animate-spin" : ""}` })
+					}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+						type: "button",
+						onClick: () => void handleAdminLogout(),
+						className: `inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[10px] font-bold uppercase tracking-wider ${theme.darkBtn}`,
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx(LogOut, { className: "h-3 w-3" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Keluar" })]
+					})] }), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+						type: "button",
+						onClick: onClose,
+						"aria-label": "Tutup panel admin",
+						className: `inline-flex h-8 w-8 items-center justify-center rounded-lg ${theme.darkBtn}`,
+						children: /* @__PURE__ */ import_jsx_runtime.jsx(X, { className: "h-4 w-4" })
+					})]
+				})]
+			}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+				className: "flex-1 overflow-y-auto p-4 space-y-4",
+				children: loadingStatus ? /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+					className: `py-8 text-center text-xs ${theme.textMuted}`,
+					children: "Memeriksa status server admin..."
+				}) : !isAdminAuthed ? !adminConfigured ? /* @__PURE__ */ import_jsx_runtime.jsxs("form", {
+					onSubmit: (e) => void handleAdminSetup(e),
+					className: "mx-auto max-w-sm space-y-3 py-2",
+					children: [
+						/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "space-y-1 text-center",
+							children: [
+								/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+									className: "mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400",
+									children: /* @__PURE__ */ import_jsx_runtime.jsx(KeyRound, { className: "h-5 w-5" })
+								}),
+								/* @__PURE__ */ import_jsx_runtime.jsx("h3", {
+									className: `text-sm font-extrabold uppercase tracking-wider ${theme.textPrimary}`,
+									children: "Setup Password Admin"
+								}),
+								/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+									className: `text-xs ${theme.textMuted}`,
+									children: "Buat password admin pertama kali untuk mengelola user dan perangkat tanpa update APK."
+								})
+							]
+						}),
+						/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+							type: "password",
+							placeholder: "Password admin (min. 6 karakter)",
+							autoComplete: "new-password",
+							value: adminPassword,
+							onChange: (e) => setAdminPassword(e.target.value),
+							className: `h-10 w-full rounded-xl border px-3 text-sm outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+						}),
+						/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+							type: "password",
+							placeholder: "Konfirmasi password admin",
+							autoComplete: "new-password",
+							value: adminConfirmPassword,
+							onChange: (e) => setAdminConfirmPassword(e.target.value),
+							className: `h-10 w-full rounded-xl border px-3 text-sm outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+						}),
+						authError && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+							className: "text-xs font-medium text-rose-400",
+							children: authError
+						}),
+						/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+							type: "submit",
+							disabled: authBusy,
+							className: `h-10 w-full rounded-xl text-xs font-extrabold uppercase tracking-wider disabled:opacity-50 ${theme.limeBtn}`,
+							children: authBusy ? "MENYIMPAN..." : "SIMPAN PASSWORD ADMIN"
+						})
+					]
+				}) : /* @__PURE__ */ import_jsx_runtime.jsxs("form", {
+					onSubmit: (e) => void handleAdminLogin(e),
+					className: "mx-auto max-w-sm space-y-3 py-2",
+					children: [
+						/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "space-y-1 text-center",
+							children: [
+								/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+									className: "mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/10 text-sky-400",
+									children: /* @__PURE__ */ import_jsx_runtime.jsx(Lock, { className: "h-5 w-5" })
+								}),
+								/* @__PURE__ */ import_jsx_runtime.jsx("h3", {
+									className: `text-sm font-extrabold uppercase tracking-wider ${theme.textPrimary}`,
+									children: "Login Admin"
+								}),
+								/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+									className: `text-xs ${theme.textMuted}`,
+									children: "Masukkan password admin untuk mengatur user, password, dan izin perangkat."
+								})
+							]
+						}),
+						/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+							type: "password",
+							placeholder: "Password admin",
+							autoComplete: "current-password",
+							value: adminPassword,
+							onChange: (e) => setAdminPassword(e.target.value),
+							className: `h-10 w-full rounded-xl border px-3 text-sm outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+						}),
+						authError && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+							className: "text-xs font-medium text-rose-400",
+							children: authError
+						}),
+						/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+							type: "submit",
+							disabled: authBusy,
+							className: `h-10 w-full rounded-xl text-xs font-extrabold uppercase tracking-wider disabled:opacity-50 ${theme.limeBtn}`,
+							children: authBusy ? "MEMERIKSA..." : "MASUK ADMIN"
+						})
+					]
+				}) : /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [
+					panelMessage && /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+						role: "status",
+						className: `rounded-xl border px-3 py-2 text-xs font-medium ${panelMessage.type === "success" ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-400" : "border-rose-500/35 bg-rose-500/10 text-rose-400"}`,
+						children: panelMessage.text
+					}),
+					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: `flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-3 ${theme.cardBorder}`,
+						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "space-y-0.5",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+								className: `text-xs font-extrabold uppercase tracking-wider ${theme.textPrimary}`,
+								children: "Lock Device Global"
+							}), /* @__PURE__ */ import_jsx_runtime.jsxs("p", {
+								className: `text-[11px] ${theme.textMuted}`,
+								children: [deviceLockEnabled ? "Aktif — perangkat baru harus disetujui admin sebelum bisa masuk." : "Nonaktif — semua perangkat bisa masuk selama username & password benar.", adminSource === "env" ? " · Admin via .env" : ""]
+							})]
+						}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+							type: "button",
+							onClick: () => void handleToggleDeviceLock(),
+							className: `h-8 shrink-0 rounded-lg px-3 text-[11px] font-extrabold uppercase tracking-wider ${deviceLockEnabled ? theme.emeraldBtn : theme.darkBtn}`,
+							children: deviceLockEnabled ? "AKTIF" : "NONAKTIF"
+						})]
+					}),
+					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "grid grid-cols-2 gap-2",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+							type: "button",
+							onClick: () => setActiveSection("users"),
+							className: `flex h-9 items-center justify-center gap-1.5 rounded-xl text-xs font-extrabold uppercase tracking-wider ${activeSection === "users" ? theme.limeBtn : theme.darkBtn}`,
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Users, { className: "h-3.5 w-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsxs("span", { children: [
+								"USER (",
+								users.length,
+								")"
+							] })]
+						}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+							type: "button",
+							onClick: () => setActiveSection("devices"),
+							className: `flex h-9 items-center justify-center gap-1.5 rounded-xl text-xs font-extrabold uppercase tracking-wider ${activeSection === "devices" ? theme.limeBtn : theme.darkBtn}`,
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Smartphone, { className: "h-3.5 w-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsxs("span", { children: [
+								"DEVICE (",
+								devices.length,
+								pendingCount > 0 ? ` · ${pendingCount} baru` : "",
+								")"
+							] })]
+						})]
+					}),
+					activeSection === "users" ? /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "space-y-4",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("form", {
+							onSubmit: (e) => void handleCreateUser(e),
+							className: `rounded-xl border p-3.5 space-y-2.5 ${theme.cardBorder}`,
+							children: [
+								/* @__PURE__ */ import_jsx_runtime.jsxs("p", {
+									className: `flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider ${theme.textPrimary}`,
+									children: [/* @__PURE__ */ import_jsx_runtime.jsx(UserPlus, { className: "h-3.5 w-3.5 text-[#D6F943]" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Tambah User Baru" })]
+								}),
+								/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "grid grid-cols-1 gap-2 sm:grid-cols-2",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+										type: "text",
+										placeholder: "Username (huruf kecil/angka)",
+										autoCapitalize: "none",
+										autoComplete: "off",
+										value: newUsername,
+										onChange: (e) => setNewUsername(e.target.value.toLowerCase().replace(/\s+/g, "")),
+										className: `h-9 rounded-lg border px-3 text-xs outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+									}), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
+										type: "password",
+										placeholder: "Password (min. 4 karakter)",
+										autoComplete: "new-password",
+										value: newPassword,
+										onChange: (e) => setNewPassword(e.target.value),
+										className: `h-9 rounded-lg border px-3 text-xs outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+									})]
+								}),
+								/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "flex flex-wrap items-center justify-between gap-2",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsxs("label", {
+										className: `inline-flex cursor-pointer items-center gap-2 text-xs ${theme.textMuted}`,
+										children: [/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+											type: "checkbox",
+											checked: newBypassDevice,
+											onChange: (e) => setNewBypassDevice(e.target.checked),
+											className: "h-4 w-4 accent-[#D6F943]"
+										}), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Bypass Lock Device" })]
+									}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+										type: "submit",
+										disabled: creatingUser,
+										className: `h-9 rounded-lg px-4 text-xs font-extrabold uppercase tracking-wider disabled:opacity-50 ${theme.limeBtn}`,
+										children: creatingUser ? "MENYIMPAN..." : "TAMBAH USER"
+									})]
+								})
+							]
+						}), users.length === 0 ? /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+							className: `py-6 text-center text-xs ${theme.textMuted}`,
+							children: "Belum ada user. Tambahkan user pertama di atas agar bisa login."
+						}) : /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+							className: "space-y-2",
+							children: users.map((user) => /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: `rounded-xl border p-3 space-y-2 ${theme.cardBorder}`,
+								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "flex flex-wrap items-center justify-between gap-2",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+										className: "min-w-0",
+										children: [/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+											className: `truncate text-sm font-bold ${theme.textPrimary}`,
+											children: user.username
+										}), /* @__PURE__ */ import_jsx_runtime.jsxs("p", {
+											className: `text-[11px] ${theme.textMuted}`,
+											children: [
+												user.enabled ? "Aktif" : "Nonaktif",
+												" · ",
+												user.bypassDeviceLock ? "Bypass Device" : "Wajib Lock Device"
+											]
+										})]
+									}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+										className: "flex flex-wrap items-center gap-1.5",
+										children: [
+											/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+												type: "button",
+												onClick: () => void handleToggleUserEnabled(user),
+												className: `h-7 rounded-lg px-2.5 text-[10px] font-bold uppercase tracking-wider ${user.enabled ? theme.emeraldBtn : theme.darkBtn}`,
+												children: user.enabled ? "ON" : "OFF"
+											}),
+											/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+												type: "button",
+												onClick: () => void handleToggleUserBypass(user),
+												className: `h-7 rounded-lg px-2.5 text-[10px] font-bold uppercase tracking-wider ${theme.darkBtn}`,
+												children: user.bypassDeviceLock ? "Cabut Bypass" : "Bypass"
+											}),
+											/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+												type: "button",
+												onClick: () => {
+													setEditingPassUser(editingPassUser === user.username ? null : user.username);
+													setReplacementPass("");
+												},
+												className: `h-7 rounded-lg px-2.5 text-[10px] font-bold uppercase tracking-wider ${theme.darkBtn}`,
+												children: "Password"
+											}),
+											/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+												type: "button",
+												onClick: () => void handleDeleteUser(user.username),
+												className: `inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[10px] font-bold uppercase tracking-wider ${confirmDeleteUser === user.username ? theme.coralBtn : theme.darkBtn}`,
+												children: [/* @__PURE__ */ import_jsx_runtime.jsx(Trash2, { className: "h-3 w-3" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: confirmDeleteUser === user.username ? "Yakin?" : "Hapus" })]
+											})
+										]
+									})]
+								}), editingPassUser === user.username && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "flex flex-wrap gap-2 pt-1",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+										type: "password",
+										placeholder: "Password baru (min. 4 karakter)",
+										autoComplete: "new-password",
+										value: replacementPass,
+										onChange: (e) => setReplacementPass(e.target.value),
+										className: `h-8 min-w-0 flex-1 rounded-lg border px-2.5 text-xs outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+									}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+										type: "button",
+										onClick: () => void handleSaveUserPassword(user.username),
+										className: `h-8 rounded-lg px-3 text-[10px] font-extrabold uppercase tracking-wider ${theme.limeBtn}`,
+										children: "Simpan"
+									})]
+								})]
+							}, user.username))
+						})]
+					}) : /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+						className: "space-y-2",
+						children: devices.length === 0 ? /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+							className: `py-6 text-center text-xs ${theme.textMuted}`,
+							children: "Belum ada perangkat terdaftar. Perangkat otomatis muncul saat user mencoba login."
+						}) : devices.map((device) => /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: `rounded-xl border p-3 space-y-2.5 ${theme.cardBorder}`,
+							children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: "flex flex-wrap items-start justify-between gap-2",
+								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "min-w-0 space-y-0.5",
+									children: [
+										/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+											className: `text-sm font-bold ${theme.textPrimary}`,
+											children: device.label
+										}),
+										/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+											className: `break-all font-mono text-[11px] ${theme.textMuted}`,
+											children: device.deviceId
+										}),
+										/* @__PURE__ */ import_jsx_runtime.jsxs("p", {
+											className: `text-[11px] ${theme.textMuted}`,
+											children: [
+												device.platform === "android-apk" ? "APK Android" : "Web",
+												" · ",
+												"User diminta: ",
+												device.requestedUsername,
+												" · ",
+												"Status:",
+												" ",
+												/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+													className: device.status === "approved" ? "font-bold text-emerald-400" : device.status === "blocked" ? "font-bold text-rose-400" : "font-bold text-amber-400",
+													children: device.status === "approved" ? "Disetujui" : device.status === "blocked" ? "Diblokir" : "Menunggu"
+												})
+											]
+										})
+									]
+								}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "flex flex-wrap items-center gap-1.5",
+									children: [
+										device.status !== "approved" && /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+											type: "button",
+											onClick: () => void handleUpdateDevice(device.deviceId, { status: "approved" }),
+											className: `h-7 rounded-lg px-2.5 text-[10px] font-extrabold uppercase tracking-wider ${theme.emeraldBtn}`,
+											children: "Setujui"
+										}),
+										device.status !== "blocked" && /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+											type: "button",
+											onClick: () => void handleUpdateDevice(device.deviceId, { status: "blocked" }),
+											className: `h-7 rounded-lg px-2.5 text-[10px] font-extrabold uppercase tracking-wider ${theme.coralBtn}`,
+											children: "Blokir"
+										}),
+										/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+											type: "button",
+											onClick: () => void handleDeleteDevice(device.deviceId),
+											className: `inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[10px] font-bold uppercase tracking-wider ${confirmDeleteDevice === device.deviceId ? theme.coralBtn : theme.darkBtn}`,
+											children: [/* @__PURE__ */ import_jsx_runtime.jsx(Trash2, { className: "h-3 w-3" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: confirmDeleteDevice === device.deviceId ? "Yakin?" : "Hapus" })]
+										})
+									]
+								})]
+							}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: "flex flex-wrap items-center gap-2",
+								children: [/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+									type: "text",
+									placeholder: "Kunci ke username tertentu (kosong = semua user)",
+									autoCapitalize: "none",
+									value: boundDrafts[device.deviceId] ?? "",
+									onChange: (e) => setBoundDrafts((prev) => ({
+										...prev,
+										[device.deviceId]: e.target.value.toLowerCase().replace(/\s+/g, "")
+									})),
+									className: `h-8 min-w-0 flex-1 rounded-lg border px-2.5 text-xs outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+								}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+									type: "button",
+									onClick: () => void handleUpdateDevice(device.deviceId, { boundUsername: boundDrafts[device.deviceId] ?? "" }),
+									className: `h-8 rounded-lg px-3 text-[10px] font-extrabold uppercase tracking-wider ${theme.darkBtn}`,
+									children: "Simpan Ikat"
+								})]
+							})]
+						}, device.deviceId))
+					})
+				] })
+			})]
+		})
+	});
+});
+var AccessGateScreen = import_react.memo(({ theme, notice, onClearNotice, onAuthenticated }) => {
+	const deviceInfo = import_react.useMemo(() => getClientDeviceInfo(), []);
+	const [username, setUsername] = import_react.useState("");
+	const [password, setPassword] = import_react.useState("");
+	const [submitting, setSubmitting] = import_react.useState(false);
+	const [errorMsg, setErrorMsg] = import_react.useState(null);
+	const [blocked, setBlocked] = import_react.useState(notice);
+	const [copied, setCopied] = import_react.useState(false);
+	const [showAdminModal, setShowAdminModal] = import_react.useState(false);
+	const [showServerBox, setShowServerBox] = import_react.useState(false);
+	const [serverInput, setServerInput] = import_react.useState(() => getCustomLicenseServerUrl());
+	const [serverMsg, setServerMsg] = import_react.useState(null);
+	import_react.useEffect(() => {
+		if (notice) setBlocked(notice);
+	}, [notice]);
+	const handleCopyDeviceId = async () => {
+		if (await copyTextSafe(deviceInfo.deviceId)) {
+			setCopied(true);
+			setTimeout(() => setCopied(false), 1800);
+		}
+	};
+	const runLogin = async (u, p) => {
+		const cleanUser = u.trim().toLowerCase();
+		if (!cleanUser || !p) {
+			setErrorMsg("Masukkan username dan password.");
+			return;
+		}
+		setSubmitting(true);
+		setErrorMsg(null);
+		try {
+			const res = await loginWithAccessCredentials(cleanUser, p);
+			setBlocked(null);
+			onClearNotice();
+			setPassword("");
+			onAuthenticated({
+				username: res.username,
+				deviceId: res.deviceId
+			});
+		} catch (err) {
+			if (err instanceof AccessApiError && err.code) {
+				if (err.code === "DEVICE_PENDING" || err.code === "DEVICE_BLOCKED" || err.code === "DEVICE_BOUND_OTHER") {
+					setBlocked({
+						code: err.code,
+						message: err.message,
+						deviceId: err.deviceId || deviceInfo.deviceId
+					});
+					return;
+				}
+				if (err.code === "NETWORK_ERROR") setShowServerBox(true);
+			}
+			setErrorMsg(err.message || "Login gagal.");
+		} finally {
+			setSubmitting(false);
+		}
+	};
+	const handleSubmit = (e) => {
+		e.preventDefault();
+		runLogin(username, password);
+	};
+	const handleSaveServerUrl = () => {
+		try {
+			const saved = setCustomLicenseServerUrl(serverInput);
+			setServerInput(saved);
+			setServerMsg(saved ? `Server lisensi disimpan: ${saved}` : "Kembali ke server default.");
+			setErrorMsg(null);
+		} catch (err) {
+			setServerMsg(err.message);
+		}
+	};
+	const activeServerUrl = resolveLicenseServerUrl();
+	return /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+		className: `min-h-screen flex items-center justify-center p-4 ${theme.pageBg}`,
+		children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+			className: `w-full max-w-[380px] overflow-hidden rounded-3xl border shadow-2xl ${theme.cardBg} ${theme.cardBorder}`,
+			children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+				className: "w-full overflow-hidden border-b border-sky-500/20 bg-[#010A1B]",
+				children: /* @__PURE__ */ import_jsx_runtime.jsx("img", {
+					src: "/assets/migsockpy-logo.png",
+					alt: "MIGSOCKPY",
+					referrerPolicy: "no-referrer",
+					className: "block aspect-square max-h-[38dvh] w-full bg-[#010A1B] object-contain"
+				})
+			}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+				className: "space-y-4 px-5 pb-5 pt-4 sm:px-6 sm:pb-6",
+				children: [
+					blocked ? /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "space-y-3.5 text-center",
+						children: [
+							/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+								className: `mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border ${blocked.code === "DEVICE_PENDING" ? "border-amber-500/30 bg-amber-500/10 text-amber-400" : "border-rose-500/30 bg-rose-500/10 text-rose-400"}`,
+								children: blocked.code === "DEVICE_PENDING" ? /* @__PURE__ */ import_jsx_runtime.jsx(ShieldCheck, { className: "h-6 w-6" }) : /* @__PURE__ */ import_jsx_runtime.jsx(ShieldAlert, { className: "h-6 w-6" })
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: "space-y-1",
+								children: [/* @__PURE__ */ import_jsx_runtime.jsx("h1", {
+									className: `text-base font-extrabold uppercase tracking-wider ${theme.textPrimary}`,
+									children: blocked.code === "DEVICE_PENDING" ? "Menunggu Persetujuan" : blocked.code === "DEVICE_BLOCKED" ? "Perangkat Diblokir" : blocked.code === "DEVICE_BOUND_OTHER" ? "Perangkat Terkunci" : "Akses Ditutup"
+								}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+									className: `text-xs ${theme.textMuted}`,
+									children: blocked.message
+								})]
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: `rounded-xl border px-3 py-2.5 text-left ${theme.inputBg} ${theme.inputBorder}`,
+								children: [/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+									className: `text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`,
+									children: "Device ID Perangkat Ini"
+								}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "mt-1 flex items-center justify-between gap-2",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+										className: "truncate font-mono text-xs font-semibold",
+										children: blocked.deviceId || deviceInfo.deviceId
+									}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+										type: "button",
+										onClick: () => void handleCopyDeviceId(),
+										className: `inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[10px] font-bold uppercase ${theme.darkBtn}`,
+										children: [copied ? /* @__PURE__ */ import_jsx_runtime.jsx(Check, { className: "h-3 w-3 text-emerald-400" }) : /* @__PURE__ */ import_jsx_runtime.jsx(Copy, { className: "h-3 w-3" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: copied ? "Tersalin" : "Salin" })]
+									})]
+								})]
+							}),
+							errorMsg && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+								className: "text-xs font-medium text-rose-400",
+								children: errorMsg
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: "grid grid-cols-2 gap-2",
+								children: [/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+									type: "button",
+									onClick: () => {
+										setBlocked(null);
+										onClearNotice();
+										setErrorMsg(null);
+									},
+									className: `h-10 rounded-xl text-xs font-extrabold uppercase tracking-wider ${theme.darkBtn}`,
+									children: "Ganti Akun"
+								}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+									type: "button",
+									disabled: submitting || !username || !password,
+									onClick: () => void runLogin(username, password),
+									className: `h-10 rounded-xl text-xs font-extrabold uppercase tracking-wider disabled:opacity-50 ${theme.limeBtn}`,
+									children: submitting ? "Cek..." : "Cek Status"
+								})]
+							})
+						]
+					}) : /* @__PURE__ */ import_jsx_runtime.jsxs("form", {
+						onSubmit: handleSubmit,
+						className: "space-y-3",
+						children: [
+							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: "text-center",
+								children: [/* @__PURE__ */ import_jsx_runtime.jsx("h1", {
+									className: `text-base font-extrabold uppercase tracking-[0.12em] ${theme.textPrimary}`,
+									children: "LOGIN AKSES"
+								}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+									className: `text-[11px] ${theme.textMuted}`,
+									children: "Berlaku untuk mode FLOOD dan DUEL"
+								})]
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+								type: "text",
+								placeholder: "Username",
+								autoCapitalize: "none",
+								autoComplete: "username",
+								value: username,
+								onChange: (e) => {
+									setUsername(e.target.value.toLowerCase().replace(/\s+/g, ""));
+									if (errorMsg) setErrorMsg(null);
+								},
+								className: `h-10 w-full rounded-xl border px-3 text-sm outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+								type: "password",
+								placeholder: "Password",
+								autoComplete: "current-password",
+								value: password,
+								onChange: (e) => {
+									setPassword(e.target.value);
+									if (errorMsg) setErrorMsg(null);
+								},
+								className: `h-10 w-full rounded-xl border px-3 text-sm outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`
+							}),
+							errorMsg && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+								className: "text-center text-xs font-medium text-rose-400",
+								children: errorMsg
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+								type: "submit",
+								disabled: submitting,
+								className: `flex h-10 w-full items-center justify-center gap-2 rounded-xl text-xs font-extrabold uppercase tracking-wider disabled:opacity-50 ${theme.limeBtn}`,
+								children: [/* @__PURE__ */ import_jsx_runtime.jsx(Lock, { className: "h-3.5 w-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: submitting ? "MEMERIKSA..." : "MASUK" })]
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: `flex items-center justify-between gap-2 rounded-xl border px-3 py-2 ${theme.inputBg} ${theme.inputBorder}`,
+								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "min-w-0",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+										className: `block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`,
+										children: "Device ID"
+									}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+										className: "block truncate font-mono text-[11px]",
+										children: deviceInfo.deviceId
+									})]
+								}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+									type: "button",
+									onClick: () => void handleCopyDeviceId(),
+									className: `inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[10px] font-bold uppercase ${theme.darkBtn}`,
+									children: [copied ? /* @__PURE__ */ import_jsx_runtime.jsx(Check, { className: "h-3 w-3 text-emerald-400" }) : /* @__PURE__ */ import_jsx_runtime.jsx(Copy, { className: "h-3 w-3" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: copied ? "Tersalin" : "Salin" })]
+								})]
+							})
+						]
+					}),
+					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: `flex items-center justify-between gap-2 border-t pt-3 ${theme.cardBorder}`,
+						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+							type: "button",
+							onClick: () => setShowServerBox((v) => !v),
+							className: `inline-flex items-center gap-1 text-[11px] font-semibold hover:underline ${theme.textMuted}`,
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Server, { className: "h-3.5 w-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Server Lisensi" })]
+						}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+							type: "button",
+							onClick: () => setShowAdminModal(true),
+							className: `inline-flex items-center gap-1 text-[11px] font-bold hover:underline ${theme.textPrimary}`,
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Shield, { className: "h-3.5 w-3.5 text-[#D6F943]" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Panel Admin" })]
+						})]
+					}),
+					showServerBox && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: `space-y-2 rounded-xl border p-2.5 ${theme.inputBg} ${theme.inputBorder}`,
+						children: [
+							/* @__PURE__ */ import_jsx_runtime.jsxs("p", {
+								className: `truncate text-[10px] ${theme.textMuted}`,
+								children: ["Aktif: ", activeServerUrl]
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: "flex gap-1.5",
+								children: [/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+									type: "url",
+									placeholder: "Kosong = default",
+									value: serverInput,
+									onChange: (e) => setServerInput(e.target.value),
+									className: `h-8 min-w-0 flex-1 rounded-lg border px-2 text-xs outline-none focus:border-[#D6F943] ${theme.cardBg} ${theme.inputBorder}`
+								}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+									type: "button",
+									onClick: handleSaveServerUrl,
+									className: `h-8 shrink-0 rounded-lg px-2.5 text-[10px] font-extrabold uppercase ${theme.darkBtn}`,
+									children: "Simpan"
+								})]
+							}),
+							serverMsg && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+								className: `text-[10px] ${theme.textMuted}`,
+								children: serverMsg
+							})
+						]
+					})
+				]
+			})]
+		}), showAdminModal && /* @__PURE__ */ import_jsx_runtime.jsx(AdminPanelModal, {
+			theme,
+			onClose: () => setShowAdminModal(false)
+		})]
+	});
+});
 // src/App.tsx
 var NAV_ITEMS = [
 	{
@@ -17932,6 +19217,9 @@ function App() {
 		return !window.location.search.includes("mode_selected=1");
 	});
 	const [localBackendReady, setLocalBackendReady] = import_react.useState(null);
+	const [accessUser, setAccessUser] = import_react.useState(null);
+	const [accessNotice, setAccessNotice] = import_react.useState(null);
+	const [showAdminModal, setShowAdminModal] = import_react.useState(false);
 	const theme = UI_THEMES[themeId];
 	import_react.useEffect(() => {
 		if (!showModeModal) return;
@@ -17951,6 +19239,38 @@ function App() {
 	import_react.useEffect(() => {
 		return subscribeFeatureUnlock((unlocked) => {
 			setFeatureUnlocked(unlocked);
+		});
+	}, []);
+	import_react.useEffect(() => {
+		if (!accessUser) return;
+		let alive = true;
+		const checkNow = () => {
+			verifyAccessSession().catch((err) => {
+				if (!alive) return;
+				if (err instanceof AccessApiError && (err.status === 401 || err.status === 403)) {
+					setAccessUser(null);
+					if (err.code === "DEVICE_PENDING" || err.code === "DEVICE_BLOCKED" || err.code === "DEVICE_BOUND_OTHER" || err.code === "USER_DISABLED" || err.code === "USER_REMOVED") setAccessNotice({
+						code: err.code,
+						message: err.message,
+						deviceId: err.deviceId || accessUser.deviceId
+					});
+					else setAccessNotice(null);
+				}
+			});
+		};
+		const interval = setInterval(checkNow, 3e4);
+		window.addEventListener("focus", checkNow);
+		return () => {
+			alive = false;
+			clearInterval(interval);
+			window.removeEventListener("focus", checkNow);
+		};
+	}, [accessUser]);
+	const handleLogoutAccess = import_react.useCallback(() => {
+		logoutAccessSession().finally(() => {
+			setAccessUser(null);
+			setAccessNotice(null);
+			setShowAdminModal(false);
 		});
 	}, []);
 	import_react.useEffect(() => {
@@ -18036,6 +19356,15 @@ function App() {
 		if (isLocalMode && activeTab !== "setting" && activeTab !== "flood") setActiveTab("setting");
 		else if (!isLocalMode && activeTab === "flood") setActiveTab("setting");
 	}, [isLocalMode, activeTab]);
+	if (!accessUser) return /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx(AccessGateScreen, {
+		theme,
+		notice: accessNotice,
+		onClearNotice: () => setAccessNotice(null),
+		onAuthenticated: (info) => {
+			setAccessUser(info);
+			setAccessNotice(null);
+		}
+	}), /* @__PURE__ */ import_jsx_runtime.jsx(OfflineIndicator, {})] });
 	return /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 		className: `min-h-screen flex flex-col ${theme.pageBg}`,
 		children: [
@@ -18099,6 +19428,9 @@ function App() {
 									allowExtraSlots,
 									slotMode,
 									onChangeSlotMode: handleChangeSlotMode,
+									accessUsername: accessUser.username,
+									onOpenAdminPanel: () => setShowAdminModal(true),
+									onLogoutAccess: handleLogoutAccess,
 									onNotify: notify
 								})
 							})
@@ -18186,39 +19518,33 @@ function App() {
 				]
 			}),
 			showModeModal && /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-				className: "fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm",
+				className: "fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-4 backdrop-blur-sm",
 				children: /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 					role: "dialog",
 					"aria-modal": "true",
 					"aria-labelledby": "mode-select-title",
-					className: `relative w-full max-w-[392px] overflow-hidden rounded-3xl border p-6 sm:p-7 text-center shadow-2xl ${theme.cardBg} ${theme.cardBorder} ${theme.isDark ? "shadow-black/60" : "shadow-slate-900/20"}`,
+					className: `relative w-full max-w-[380px] max-h-[calc(100dvh-2rem)] overflow-y-auto overflow-x-hidden rounded-3xl border text-center shadow-2xl ${theme.cardBg} ${theme.cardBorder} ${theme.isDark ? "shadow-black/60" : "shadow-slate-900/20"}`,
 					children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-						"aria-hidden": "true",
-						className: `pointer-events-none absolute -top-20 left-1/2 h-44 w-72 -translate-x-1/2 rounded-full blur-3xl ${theme.isDark ? "bg-sky-500/15" : "bg-sky-400/20"}`
+						className: "w-full overflow-hidden border-b border-sky-500/20 bg-[#010A1B]",
+						children: /* @__PURE__ */ import_jsx_runtime.jsx("img", {
+							src: "/assets/migsockpy-logo.png",
+							alt: "MIGSOCKPY",
+							referrerPolicy: "no-referrer",
+							className: "block aspect-square max-h-[52dvh] w-full bg-[#010A1B] object-contain"
+						})
 					}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-						className: "relative z-10 space-y-6",
-						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-							className: "space-y-4",
-							children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-								className: "relative mx-auto w-fit",
-								children: /* @__PURE__ */ import_jsx_runtime.jsx("img", {
-									src: "/assets/migsockpy-logo.png",
-									alt: "MIGSOCKPY",
-									referrerPolicy: "no-referrer",
-									className: `h-24 w-24 rounded-2xl border bg-[#010A1B] object-cover shadow-xl ${theme.isDark ? "border-sky-400/35 shadow-sky-950/60" : "border-sky-500/30 shadow-slate-900/15"}`
-								})
-							}), /* @__PURE__ */ import_jsx_runtime.jsx("h2", {
-								id: "mode-select-title",
-								className: `text-lg font-extrabold uppercase tracking-[0.12em] text-balance ${theme.textPrimary}`,
-								children: "PILIH PENGGUNAAN"
-							})]
+						className: "space-y-4 px-5 pb-5 pt-4 sm:px-6 sm:pb-6",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx("h2", {
+							id: "mode-select-title",
+							className: `text-base sm:text-lg font-extrabold uppercase tracking-[0.12em] text-balance ${theme.textPrimary}`,
+							children: "PILIH PENGGUNAAN"
 						}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-							className: "grid grid-cols-2 items-stretch gap-3.5",
+							className: "grid grid-cols-2 items-stretch gap-3",
 							children: [/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 								type: "button",
 								"aria-pressed": connectionMode === "localhost",
 								onClick: () => handleSelectMode("localhost"),
-								className: `group relative flex min-h-[156px] flex-col items-center justify-center gap-3 rounded-2xl border px-3 py-5 transition-[transform,border-color,background-color,box-shadow] duration-150 hover:-translate-y-0.5 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D6F943] focus-visible:ring-offset-2 ${connectionMode === "localhost" ? theme.isDark ? "border-[#D6F943] bg-[#D6F943] text-[#090D16] shadow-lg shadow-[#D6F943]/20 focus-visible:ring-offset-[#0D1320]" : "border-[#A3CC0E] bg-[#BFE81E] text-slate-950 shadow-lg shadow-[#BFE81E]/30 focus-visible:ring-offset-white" : theme.isDark ? "border-white/10 bg-white/[0.03] text-slate-100 hover:border-amber-400/60 hover:bg-amber-500/[0.07] focus-visible:ring-offset-[#0D1320]" : "border-slate-200 bg-slate-50 text-slate-900 hover:border-amber-400 hover:bg-amber-50/60 focus-visible:ring-offset-white"}`,
+								className: `group relative flex min-h-[138px] flex-col items-center justify-center gap-2.5 rounded-2xl border px-3 py-4 transition-[transform,border-color,background-color,box-shadow] duration-150 hover:-translate-y-0.5 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D6F943] focus-visible:ring-offset-2 ${connectionMode === "localhost" ? theme.isDark ? "border-[#D6F943] bg-[#D6F943] text-[#090D16] shadow-lg shadow-[#D6F943]/20 focus-visible:ring-offset-[#0D1320]" : "border-[#A3CC0E] bg-[#BFE81E] text-slate-950 shadow-lg shadow-[#BFE81E]/30 focus-visible:ring-offset-white" : theme.isDark ? "border-white/10 bg-white/[0.03] text-slate-100 hover:border-amber-400/60 hover:bg-amber-500/[0.07] focus-visible:ring-offset-[#0D1320]" : "border-slate-200 bg-slate-50 text-slate-900 hover:border-amber-400 hover:bg-amber-50/60 focus-visible:ring-offset-white"}`,
 								children: [
 									connectionMode === "localhost" && /* @__PURE__ */ import_jsx_runtime.jsx("span", {
 										"aria-hidden": "true",
@@ -18226,8 +19552,8 @@ function App() {
 										children: /* @__PURE__ */ import_jsx_runtime.jsx(Check, { className: "h-3.5 w-3.5 stroke-[2.75]" })
 									}),
 									/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-										className: `flex h-14 w-14 items-center justify-center rounded-2xl border transition-transform duration-150 group-hover:scale-105 ${connectionMode === "localhost" ? "border-black/10 bg-black/10 text-[#090D16]" : theme.isDark ? "border-amber-500/25 bg-amber-500/15 text-amber-400" : "border-amber-200 bg-amber-100/80 text-amber-600"}`,
-										children: /* @__PURE__ */ import_jsx_runtime.jsx(Flame, { className: "h-7 w-7 stroke-[2.2]" })
+										className: `flex h-12 w-12 items-center justify-center rounded-2xl border transition-transform duration-150 group-hover:scale-105 ${connectionMode === "localhost" ? "border-black/10 bg-black/10 text-[#090D16]" : theme.isDark ? "border-amber-500/25 bg-amber-500/15 text-amber-400" : "border-amber-200 bg-amber-100/80 text-amber-600"}`,
+										children: /* @__PURE__ */ import_jsx_runtime.jsx(Flame, { className: "h-6 w-6 stroke-[2.2]" })
 									}),
 									/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 										className: "space-y-0.5",
@@ -18244,7 +19570,7 @@ function App() {
 								type: "button",
 								"aria-pressed": connectionMode === "server",
 								onClick: () => handleSelectMode("server"),
-								className: `group relative flex min-h-[156px] flex-col items-center justify-center gap-3 rounded-2xl border px-3 py-5 transition-[transform,border-color,background-color,box-shadow] duration-150 hover:-translate-y-0.5 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D6F943] focus-visible:ring-offset-2 ${connectionMode === "server" ? theme.isDark ? "border-[#D6F943] bg-[#D6F943] text-[#090D16] shadow-lg shadow-[#D6F943]/20 focus-visible:ring-offset-[#0D1320]" : "border-[#A3CC0E] bg-[#BFE81E] text-slate-950 shadow-lg shadow-[#BFE81E]/30 focus-visible:ring-offset-white" : theme.isDark ? "border-white/10 bg-white/[0.03] text-slate-100 hover:border-sky-400/60 hover:bg-sky-500/[0.07] focus-visible:ring-offset-[#0D1320]" : "border-slate-200 bg-slate-50 text-slate-900 hover:border-sky-400 hover:bg-sky-50/60 focus-visible:ring-offset-white"}`,
+								className: `group relative flex min-h-[138px] flex-col items-center justify-center gap-2.5 rounded-2xl border px-3 py-4 transition-[transform,border-color,background-color,box-shadow] duration-150 hover:-translate-y-0.5 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D6F943] focus-visible:ring-offset-2 ${connectionMode === "server" ? theme.isDark ? "border-[#D6F943] bg-[#D6F943] text-[#090D16] shadow-lg shadow-[#D6F943]/20 focus-visible:ring-offset-[#0D1320]" : "border-[#A3CC0E] bg-[#BFE81E] text-slate-950 shadow-lg shadow-[#BFE81E]/30 focus-visible:ring-offset-white" : theme.isDark ? "border-white/10 bg-white/[0.03] text-slate-100 hover:border-sky-400/60 hover:bg-sky-500/[0.07] focus-visible:ring-offset-[#0D1320]" : "border-slate-200 bg-slate-50 text-slate-900 hover:border-sky-400 hover:bg-sky-50/60 focus-visible:ring-offset-white"}`,
 								children: [
 									connectionMode === "server" && /* @__PURE__ */ import_jsx_runtime.jsx("span", {
 										"aria-hidden": "true",
@@ -18252,8 +19578,8 @@ function App() {
 										children: /* @__PURE__ */ import_jsx_runtime.jsx(Check, { className: "h-3.5 w-3.5 stroke-[2.75]" })
 									}),
 									/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-										className: `flex h-14 w-14 items-center justify-center rounded-2xl border transition-transform duration-150 group-hover:scale-105 ${connectionMode === "server" ? "border-black/10 bg-black/10 text-[#090D16]" : theme.isDark ? "border-sky-500/25 bg-sky-500/15 text-sky-400" : "border-sky-200 bg-sky-100/80 text-sky-600"}`,
-										children: /* @__PURE__ */ import_jsx_runtime.jsx(Swords, { className: "h-7 w-7 stroke-[2.2]" })
+										className: `flex h-12 w-12 items-center justify-center rounded-2xl border transition-transform duration-150 group-hover:scale-105 ${connectionMode === "server" ? "border-black/10 bg-black/10 text-[#090D16]" : theme.isDark ? "border-sky-500/25 bg-sky-500/15 text-sky-400" : "border-sky-200 bg-sky-100/80 text-sky-600"}`,
+										children: /* @__PURE__ */ import_jsx_runtime.jsx(Swords, { className: "h-6 w-6 stroke-[2.2]" })
 									}),
 									/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 										className: "space-y-0.5",
@@ -18270,6 +19596,11 @@ function App() {
 						})]
 					})]
 				})
+			}),
+			showAdminModal && /* @__PURE__ */ import_jsx_runtime.jsx(AdminPanelModal, {
+				theme,
+				onClose: () => setShowAdminModal(false),
+				onNotify: notify
 			}),
 			/* @__PURE__ */ import_jsx_runtime.jsx(OfflineIndicator, {})
 		]

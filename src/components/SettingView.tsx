@@ -7,6 +7,7 @@ import {
   LogOut,
   Palette,
   Save,
+  Shield,
   Sun,
   Swords,
   Trash2,
@@ -39,6 +40,9 @@ interface SettingViewProps {
   allowExtraSlots?: boolean;
   slotMode?: 'duel' | 'flood';
   onChangeSlotMode?: (mode: 'duel' | 'flood') => void;
+  accessUsername?: string;
+  onOpenAdminPanel?: () => void;
+  onLogoutAccess?: () => void;
   onNotify: (type: 'success' | 'error', message: string) => void;
 }
 
@@ -162,6 +166,9 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
   allowExtraSlots = false,
   slotMode = 'duel',
   onChangeSlotMode,
+  accessUsername,
+  onOpenAdminPanel,
+  onLogoutAccess,
   onNotify,
 }) => {
   const canExpandSlots = slotMode === 'flood' || allowExtraSlots;
@@ -738,6 +745,43 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
             </div>
           )}
         </section>
+
+        {(onOpenAdminPanel || onLogoutAccess) && (
+          <section className={`rounded-xl border p-3 ${theme.cardBg} ${theme.cardBorder}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+                  AKSES &amp; DEVICE
+                </p>
+                <p className={`truncate text-xs font-bold ${theme.textPrimary}`}>
+                  {accessUsername || 'Aktif'}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {onOpenAdminPanel && (
+                  <button
+                    type="button"
+                    onClick={onOpenAdminPanel}
+                    className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-extrabold uppercase tracking-wider ${theme.darkBtn}`}
+                  >
+                    <Shield className="h-3.5 w-3.5 text-[#D6F943]" />
+                    <span>ADMIN</span>
+                  </button>
+                )}
+                {onLogoutAccess && (
+                  <button
+                    type="button"
+                    onClick={onLogoutAccess}
+                    className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-bold uppercase tracking-wider ${theme.darkBtn}`}
+                  >
+                    <LogOut className="h-3.5 w-3.5 text-rose-400" />
+                    <span>KELUAR</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
       </div>
 
       {/* Right Column: Compact Account Table + Live Ping/WS Readout + LOGIN ALL / LOGOUT ALL */}

@@ -6,6 +6,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import WebSocket, { WebSocketServer } from 'ws';
 import { MigPyEngine } from './src/engine/migPyEngine.ts';
+import { destroyAccessTimers, mountAccessControlRoutes } from './src/server/accessControl.ts';
 import type { FloodMode, MigPyEndpointConfig, VoteKickConfig } from './src/types.ts';
 
 interface ClientSession {
@@ -93,7 +94,7 @@ async function startServer(): Promise<void> {
     const reqOrigin = req.headers.origin;
     if (typeof reqOrigin === 'string' && reqOrigin.length > 0) {
       res.setHeader('Access-Control-Allow-Origin', reqOrigin);
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Client-Id');
       res.setHeader('Access-Control-Max-Age', '600');
       if (req.headers['access-control-request-private-network'] === 'true') {
@@ -233,6 +234,8 @@ async function startServer(): Promise<void> {
       udpPort: defaultEndpointInfo.udpPort,
     });
   });
+
+  mountAccessControlRoutes(app);
 
   app.post('/api/session', async (req, res) => {
     try {
@@ -1199,6 +1202,7 @@ async function startServer(): Promise<void> {
 
   const shutdownAll = async () => {
     clearInterval(reaperTimer);
+    destroyAccessTimers();
     await Promise.all(Array.from(sessions.keys()).map((id) => destroySession(id)));
   };
 

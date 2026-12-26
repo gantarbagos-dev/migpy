@@ -23,6 +23,16 @@ import { FloodView } from './components/FloodView';
 import { FlatView } from './components/FlatView';
 import { GuardView } from './components/GuardView';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import {
+  AccessGateScreen,
+  AdminPanelModal,
+  type BlockedAccessNotice,
+} from './components/AccessGate';
+import {
+  AccessApiError,
+  logoutAccessSession,
+  verifyAccessSession,
+} from './lib/accessClient';
 
 type MainTab = 'setting' | 'duel' | 'flood' | 'guard' | 'flat';
 
@@ -196,6 +206,9 @@ export default function App() {
     return !window.location.search.includes('mode_selected=1');
   });
   const [localBackendReady, setLocalBackendReady] = useState<boolean | null>(null);
+  const [accessUser, setAccessUser] = useState<{ username: string; deviceId: string } | null>(null);
+  const [accessNotice, setAccessNotice] = useState<BlockedAccessNotice | null>(null);
+  const [showAdminModal, setShowAdminModal] = useState<boolean>(false);
 
   const theme = UI_THEMES[themeId];
 
@@ -222,6 +235,49 @@ export default function App() {
   useEffect(() => {
     return subscribeFeatureUnlock((unlocked) => {
       setFeatureUnlocked(unlocked);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!accessUser) return;
+    let alive = true;
+    const checkNow = () => {
+      void verifyAccessSession().catch((err) => {
+        if (!alive) return;
+        if (err instanceof AccessApiError && (err.status === 401 || err.status === 403)) {
+          setAccessUser(null);
+          if (
+            err.code === 'DEVICE_PENDING' ||
+            err.code === 'DEVICE_BLOCKED' ||
+            err.code === 'DEVICE_BOUND_OTHER' ||
+            err.code === 'USER_DISABLED' ||
+            err.code === 'USER_REMOVED'
+          ) {
+            setAccessNotice({
+              code: err.code,
+              message: err.message,
+              deviceId: err.deviceId || accessUser.deviceId,
+            });
+          } else {
+            setAccessNotice(null);
+          }
+        }
+      });
+    };
+    const interval = setInterval(checkNow, 30_000);
+    window.addEventListener('focus', checkNow);
+    return () => {
+      alive = false;
+      clearInterval(interval);
+      window.removeEventListener('focus', checkNow);
+    };
+  }, [accessUser]);
+
+  const handleLogoutAccess = useCallback(() => {
+    void logoutAccessSession().finally(() => {
+      setAccessUser(null);
+      setAccessNotice(null);
+      setShowAdminModal(false);
     });
   }, []);
 
@@ -348,6 +404,23 @@ export default function App() {
     }
   }, [isLocalMode, activeTab]);
 
+  if (!accessUser) {
+    return (
+      <>
+        <AccessGateScreen
+          theme={theme}
+          notice={accessNotice}
+          onClearNotice={() => setAccessNotice(null)}
+          onAuthenticated={(info) => {
+            setAccessUser(info);
+            setAccessNotice(null);
+          }}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
   return (
     <div className={`min-h-screen flex flex-col ${theme.pageBg}`}>
       <div className="mx-auto w-full max-w-5xl flex-1 px-3 py-2 sm:px-4 sm:py-3 space-y-3">
@@ -427,6 +500,9 @@ export default function App() {
                 allowExtraSlots={allowExtraSlots}
                 slotMode={slotMode}
                 onChangeSlotMode={handleChangeSlotMode}
+                accessUsername={accessUser.username}
+                onOpenAdminPanel={() => setShowAdminModal(true)}
+                onLogoutAccess={handleLogoutAccess}
                 onNotify={notify}
               />
             </TabFreezeGate>
@@ -519,49 +595,38 @@ export default function App() {
       </div>
 
       {showModeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-4 backdrop-blur-sm">
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="mode-select-title"
-            className={`relative w-full max-w-[392px] overflow-hidden rounded-3xl border p-6 sm:p-7 text-center shadow-2xl ${theme.cardBg} ${theme.cardBorder} ${
+            className={`relative w-full max-w-[380px] max-h-[calc(100dvh-2rem)] overflow-y-auto overflow-x-hidden rounded-3xl border text-center shadow-2xl ${theme.cardBg} ${theme.cardBorder} ${
               theme.isDark ? 'shadow-black/60' : 'shadow-slate-900/20'
             }`}
           >
-            <div
-              aria-hidden="true"
-              className={`pointer-events-none absolute -top-20 left-1/2 h-44 w-72 -translate-x-1/2 rounded-full blur-3xl ${
-                theme.isDark ? 'bg-sky-500/15' : 'bg-sky-400/20'
-              }`}
-            />
-            <div className="relative z-10 space-y-6">
-              <div className="space-y-4">
-                <div className="relative mx-auto w-fit">
-                  <img
-                    src="/assets/migsockpy-logo.png"
-                    alt="MIGSOCKPY"
-                    referrerPolicy="no-referrer"
-                    className={`h-24 w-24 rounded-2xl border bg-[#010A1B] object-cover shadow-xl ${
-                      theme.isDark
-                        ? 'border-sky-400/35 shadow-sky-950/60'
-                        : 'border-sky-500/30 shadow-slate-900/15'
-                    }`}
-                  />
-                </div>
-                <h2
-                  id="mode-select-title"
-                  className={`text-lg font-extrabold uppercase tracking-[0.12em] text-balance ${theme.textPrimary}`}
-                >
-                  PILIH PENGGUNAAN
-                </h2>
-              </div>
+            <div className="w-full overflow-hidden border-b border-sky-500/20 bg-[#010A1B]">
+              <img
+                src="/assets/migsockpy-logo.png"
+                alt="MIGSOCKPY"
+                referrerPolicy="no-referrer"
+                className="block aspect-square max-h-[52dvh] w-full bg-[#010A1B] object-contain"
+              />
+            </div>
 
-              <div className="grid grid-cols-2 items-stretch gap-3.5">
+            <div className="space-y-4 px-5 pb-5 pt-4 sm:px-6 sm:pb-6">
+              <h2
+                id="mode-select-title"
+                className={`text-base sm:text-lg font-extrabold uppercase tracking-[0.12em] text-balance ${theme.textPrimary}`}
+              >
+                PILIH PENGGUNAAN
+              </h2>
+
+              <div className="grid grid-cols-2 items-stretch gap-3">
                 <button
                   type="button"
                   aria-pressed={connectionMode === 'localhost'}
                   onClick={() => handleSelectMode('localhost')}
-                  className={`group relative flex min-h-[156px] flex-col items-center justify-center gap-3 rounded-2xl border px-3 py-5 transition-[transform,border-color,background-color,box-shadow] duration-150 hover:-translate-y-0.5 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D6F943] focus-visible:ring-offset-2 ${
+                  className={`group relative flex min-h-[138px] flex-col items-center justify-center gap-2.5 rounded-2xl border px-3 py-4 transition-[transform,border-color,background-color,box-shadow] duration-150 hover:-translate-y-0.5 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D6F943] focus-visible:ring-offset-2 ${
                     connectionMode === 'localhost'
                       ? theme.isDark
                         ? 'border-[#D6F943] bg-[#D6F943] text-[#090D16] shadow-lg shadow-[#D6F943]/20 focus-visible:ring-offset-[#0D1320]'
@@ -580,7 +645,7 @@ export default function App() {
                     </span>
                   )}
                   <span
-                    className={`flex h-14 w-14 items-center justify-center rounded-2xl border transition-transform duration-150 group-hover:scale-105 ${
+                    className={`flex h-12 w-12 items-center justify-center rounded-2xl border transition-transform duration-150 group-hover:scale-105 ${
                       connectionMode === 'localhost'
                         ? 'border-black/10 bg-black/10 text-[#090D16]'
                         : theme.isDark
@@ -588,7 +653,7 @@ export default function App() {
                           : 'border-amber-200 bg-amber-100/80 text-amber-600'
                     }`}
                   >
-                    <Flame className="h-7 w-7 stroke-[2.2]" />
+                    <Flame className="h-6 w-6 stroke-[2.2]" />
                   </span>
                   <div className="space-y-0.5">
                     <span className="block text-sm font-extrabold uppercase tracking-[0.08em]">
@@ -618,7 +683,7 @@ export default function App() {
                   type="button"
                   aria-pressed={connectionMode === 'server'}
                   onClick={() => handleSelectMode('server')}
-                  className={`group relative flex min-h-[156px] flex-col items-center justify-center gap-3 rounded-2xl border px-3 py-5 transition-[transform,border-color,background-color,box-shadow] duration-150 hover:-translate-y-0.5 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D6F943] focus-visible:ring-offset-2 ${
+                  className={`group relative flex min-h-[138px] flex-col items-center justify-center gap-2.5 rounded-2xl border px-3 py-4 transition-[transform,border-color,background-color,box-shadow] duration-150 hover:-translate-y-0.5 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D6F943] focus-visible:ring-offset-2 ${
                     connectionMode === 'server'
                       ? theme.isDark
                         ? 'border-[#D6F943] bg-[#D6F943] text-[#090D16] shadow-lg shadow-[#D6F943]/20 focus-visible:ring-offset-[#0D1320]'
@@ -637,7 +702,7 @@ export default function App() {
                     </span>
                   )}
                   <span
-                    className={`flex h-14 w-14 items-center justify-center rounded-2xl border transition-transform duration-150 group-hover:scale-105 ${
+                    className={`flex h-12 w-12 items-center justify-center rounded-2xl border transition-transform duration-150 group-hover:scale-105 ${
                       connectionMode === 'server'
                         ? 'border-black/10 bg-black/10 text-[#090D16]'
                         : theme.isDark
@@ -645,7 +710,7 @@ export default function App() {
                           : 'border-sky-200 bg-sky-100/80 text-sky-600'
                     }`}
                   >
-                    <Swords className="h-7 w-7 stroke-[2.2]" />
+                    <Swords className="h-6 w-6 stroke-[2.2]" />
                   </span>
                   <div className="space-y-0.5">
                     <span className="block text-sm font-extrabold uppercase tracking-[0.08em]">
@@ -664,6 +729,14 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {showAdminModal && (
+        <AdminPanelModal
+          theme={theme}
+          onClose={() => setShowAdminModal(false)}
+          onNotify={notify}
+        />
       )}
 
       <OfflineIndicator />

@@ -319,6 +319,7 @@ export function encodeRoutingToken(params: {
 
 const EMPTY_AUTH_TAG_FIELD = Buffer.from([0x42, 0x00]); // field 8, bytes, len 0
 const AUTH_TAG_FIELD_HEADER = Buffer.from([0x42, 0x10]); // field 8, bytes, len 16
+let hmacInputScratch = Buffer.allocUnsafe(512);
 
 export function buildAuthenticatedEnvelopeV4(params: {
   sessionKey: Buffer;
@@ -332,10 +333,11 @@ export function buildAuthenticatedEnvelopeV4(params: {
   bodyFieldNumber: number;
   bodyBytes: Buffer;
   routingToken?: Buffer;
+  timestampSec?: number;
 }): Buffer {
   const flags = params.reliable ? 1 : 0;
   const ack = params.ack ?? 0;
-  const timestamp = Math.floor(Date.now() / 1000);
+  const timestamp = params.timestampSec ?? Math.floor(Date.now() / 1000);
   const routingToken =
     params.routingToken && params.routingToken.length > 0
       ? params.routingToken
@@ -389,11 +391,19 @@ export function buildAuthenticatedEnvelopeV4(params: {
   off = writeBytesFieldHeader(out, off, params.bodyFieldNumber, params.bodyBytes.length);
   params.bodyBytes.copy(out, off);
 
+  const suffixLen = totalLen - suffixStart;
+  const hmacInputLen = prefixEnd + 2 + suffixLen;
+  if (hmacInputScratch.length < hmacInputLen) {
+    hmacInputScratch = Buffer.allocUnsafe(Math.max(hmacInputLen, 512));
+  }
+  out.copy(hmacInputScratch, 0, 0, prefixEnd);
+  hmacInputScratch[prefixEnd] = EMPTY_AUTH_TAG_FIELD[0];
+  hmacInputScratch[prefixEnd + 1] = EMPTY_AUTH_TAG_FIELD[1];
+  out.copy(hmacInputScratch, prefixEnd + 2, suffixStart, totalLen);
+
   const digest = crypto
     .createHmac('sha256', params.sessionKey)
-    .update(out.subarray(0, prefixEnd))
-    .update(EMPTY_AUTH_TAG_FIELD)
-    .update(out.subarray(suffixStart, totalLen))
+    .update(hmacInputScratch.subarray(0, hmacInputLen))
     .digest();
   digest.copy(out, tagOffset, 0, 16);
   return out;

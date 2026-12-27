@@ -174,6 +174,10 @@ class LocalMigEngine {
     @Volatile private var vkLoopCount: Int = 120
     @Volatile private var vkTargetOrder: String = "ascending"
     @Volatile private var vkKickMethod: String = "rotary"
+    @Volatile private var vkDelayWingchunMs: Long = 0L
+    @Volatile private var wingchunTriggerTask: ScheduledFuture<*>? = null
+    @Volatile private var lastWingchunKey: String = ""
+    @Volatile private var lastWingchunAtMs: Long = 0L
     @Volatile private var vkTargets: List<String> = emptyList()
     @Volatile private var vkWhitelist: List<String> = emptyList()
     @Volatile private var vkSuicideEnabled: Boolean = false
@@ -1514,7 +1518,6 @@ class LocalMigEngine {
             Regex("(^|\\.|_)(chat|message|msg|room_message|say)$").containsMatchIn(eventNameLower) ||
                 action in setOf("message", "chat", "msg", "say")
 
-        val dataReasonLower = data.optString("reason").lowercase(Locale.US)
         val hasPositiveKickSignal =
             (eventNameLower == "room" && action in setOf("kicked", "user_kicked", "member_kicked")) ||
                 Regex("(^|\\.|_)(kicked|user_kicked|member_kicked|room_kick|kick_confirmed|kick_success)$").containsMatchIn(eventNameLower) ||
@@ -1522,8 +1525,6 @@ class LocalMigEngine {
                 (json.has("kicked") && json.optBoolean("kicked", false)) ||
                 statusLower == "kicked" || statusLower == "passed" ||
                 resultLower == "kicked" || resultLower == "passed" ||
-                (!isPlainChatEvent && Regex("\\bkicked\\b").containsMatchIn(dataReasonLower) &&
-                    !Regex("\\b(not|no|cannot|fail|failed|belum|gagal|tidak)\\b").containsMatchIn(dataReasonLower)) ||
                 (!isPlainChatEvent && isRoomKickedNotice(text))
 
         val confirmedKick = errCode.isEmpty() && !isRejectedOrPending && hasPositiveKickSignal
@@ -1577,10 +1578,16 @@ class LocalMigEngine {
 
     private fun handleIncomingTextNotice(acc: InternalAccount, roomId: String, sender: String, text: String, combined: String, opcode: Int) {
         val lower = combined.lowercase(Locale.US)
-        val confirmedKick = isRoomKickedNotice(combined)
+        val isSystemSender = sender.isBlank() ||
+            Regex("^(room|system|server|admin|bot|notice|moderator|mod)$", RegexOption.IGNORE_CASE).matches(sender.trim())
+        val hasStrictServerKickPhrase = Regex(
+            "\\b(has\\s+been\\s+kicked|was\\s+kicked|has\\s+been\\s+booted|was\\s+booted|telah\\s+dikick|berhasil\\s+dikick|telah\\s+dikeluarkan|terkick)\\b",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(combined)
+        val confirmedKick = isRoomKickedNotice(combined) && (isSystemSender || hasStrictServerKickPhrase)
         if (confirmedKick) {
             val matched = extractKickedTargetFromNotice(combined, roomId)
-                ?: findKickedTargetMatch(sender, roomId)
+                ?: if (isSystemSender) findKickedTargetMatch(sender, roomId) else null
             if (matched != null) {
                 markTargetKicked(matched, roomId, confirmed = true)
             }
@@ -1655,9 +1662,11 @@ class LocalMigEngine {
         val clean = normalizeKickNoticeText(text)
         if (clean.isEmpty()) return false
         if (isVoteKickNoticeText(clean) || isNegativeOrNonKickText(clean)) return false
-        return Regex("\\b(has\\s+been\\s+kicked|was\\s+kicked|is\\s+kicked|kicked\\s+from|kicked\\s+by|kicked\\s+out|has\\s+been\\s+booted|was\\s+booted|booted\\s+from|booted\\s+by|booted\\s+out|voted\\s+off|telah\\s+dikick|berhasil\\s+dikick|telah\\s+dikeluarkan|terkick)\\b", RegexOption.IGNORE_CASE)
+        return Regex("\\b(has\\s+been\\s+kicked|was\\s+kicked|is\\s+kicked|kicked\\s+from|kicked\\s+out|has\\s+been\\s+booted|was\\s+booted|booted\\s+from|booted\\s+out|voted\\s+off|telah\\s+dikick|berhasil\\s+dikick|telah\\s+dikeluarkan|terkick)\\b", RegexOption.IGNORE_CASE)
             .containsMatchIn(clean) ||
-            Regex("(?:^|\\s)(?!(?:not|never|be|been|get|getting|got|already|will|would|could|should|may|might|can|to|if|when|vote|votes|voting|being|just|someone|anyone|everyone|nobody|user|target|member|player|account|akun|room|channel|who|almost|nearly|soon|belum|tidak|tak|bukan|gagal|mau|akan|bisa)\\b)[a-z0-9_.-]{2,32}\\s+kicked\\b", RegexOption.IGNORE_CASE)
+            Regex("(?:^|\\s)(?!(?:not|never|be|been|get|getting|got|already|will|would|could|should|may|might|can|to|if|when|vote|votes|voting|being|just|someone|anyone|everyone|nobody|user|target|member|player|account|akun|room|channel|who|almost|nearly|soon|belum|tidak|tak|bukan|gagal|mau|akan|bisa|by|oleh)\\b)[a-z0-9_.-]{2,32}\\s+(?:kicked|booted)\\s+(?:by|from|out)\\b", RegexOption.IGNORE_CASE)
+                .containsMatchIn(clean) ||
+            Regex("(?:^|\\s)(?!(?:not|never|be|been|get|getting|got|already|will|would|could|should|may|might|can|to|if|when|vote|votes|voting|being|just|someone|anyone|everyone|nobody|user|target|member|player|account|akun|room|channel|who|almost|nearly|soon|belum|tidak|tak|bukan|gagal|mau|akan|bisa|by|oleh)\\b)[a-z0-9_.-]{2,32}\\s+kicked(?:\\s*$|[.!])", RegexOption.IGNORE_CASE)
                 .containsMatchIn(clean)
     }
 
@@ -1817,8 +1826,92 @@ class LocalMigEngine {
         vtDetectedTarget = target
         vtLastEventText = text
         recordCounterVoteThreatFromText(text, 2)
+        if (!target.isNullOrBlank()) {
+            tryScheduleWingchunCounterKick(roomId, target)
+        }
         scheduleKickAllOnVoteTimer(roomId, durationMs)
         emitNow()
+    }
+
+    private fun clearWingchunTrigger() {
+        wingchunTriggerTask?.cancel(false)
+        wingchunTriggerTask = null
+    }
+
+    private fun tryScheduleWingchunCounterKick(roomId: String, detectedTarget: String) {
+        if (destroyed.get() || vkKickMethod != "wingchun") return
+        val cleanTarget = detectedTarget.trim()
+        val lowerTarget = cleanTarget.lowercase(Locale.US)
+        if (lowerTarget.isEmpty() || isTargetKicked(lowerTarget)) return
+
+        val inTargetList = vkTargets.firstOrNull { it.trim().equals(cleanTarget, true) } ?: return
+        if (vkWhitelist.any { it.trim().equals(lowerTarget, true) }) return
+        if (accounts.values.any { it.username.equals(lowerTarget, true) }) return
+
+        val resolvedRoom = resolveCanonicalRoom(roomId.ifBlank { vkRoomId })
+        val roomKey = resolvedRoom.lowercase(Locale.US).replace(Regex("[\\s-]+"), "-")
+        val dedupKey = "$roomKey|$lowerTarget"
+        val nowMs = System.currentTimeMillis()
+        if (lastWingchunKey == dedupKey && nowMs - lastWingchunAtMs < 5_000L) return
+        lastWingchunKey = dedupKey
+        lastWingchunAtMs = nowMs
+
+        val delayMs = vkDelayWingchunMs.coerceIn(0L, 600_000L)
+        val sockDelay = vkDelaySocketMs.coerceAtLeast(0.0)
+        clearWingchunTrigger()
+
+        val fireAllOnTarget = Runnable {
+            if (destroyed.get() || vkKickMethod != "wingchun" || isTargetKicked(inTargetList)) return@Runnable
+            val split = splitKickAccountsForRoom(resolvedRoom)
+            val allSocks = (split.first + split.second).filter {
+                it.phase == "ready" && it.udpSocket != null && it.sessionKey != null
+            }
+            if (allSocks.isEmpty()) return@Runnable
+            var sentCount = 0
+            var pairCount = 0
+            for (i in allSocks.indices) {
+                if (destroyed.get() || vkKickMethod != "wingchun" || isTargetKicked(inTargetList)) break
+                val acc = allSocks[i]
+                if (acc.username.equals(lowerTarget, true)) continue
+                val ok = sendKickCommand(acc, resolvedRoom, inTargetList, "kicked by migsockteam", true)
+                if (ok) {
+                    sentCount++
+                    pairCount++
+                }
+                if (sockDelay > 0.0 && pairCount >= 2 && i < allSocks.size - 1) {
+                    pairCount = 0
+                    sleepPreciseMs(sockDelay)
+                }
+            }
+            if (sentCount > 0) {
+                vkLastResult = "Wingchun: $sentCount socket kick $inTargetList (delay ${delayMs}ms)"
+                addLog(
+                    direction = "send",
+                    accountId = "duel-wingchun",
+                    username = "$sentCount socket",
+                    channel = "UDP",
+                    frameType = "OP_KICK_WINGCHUN",
+                    opcode = MigPyProtocol.OP_KICK,
+                    payload = JSONObject()
+                        .put("roomId", resolvedRoom)
+                        .put("target", inTargetList)
+                        .put("delayWingchunMs", delayMs)
+                        .put("sent", sentCount)
+                )
+                scheduleEmit(20L)
+            }
+        }
+
+        if (delayMs > 0L) {
+            vkLastResult = "Wingchun terdeteksi: $inTargetList (menunggu ${delayMs}ms)..."
+            scheduleEmit(20L)
+            wingchunTriggerTask = scheduler.schedule(Runnable {
+                wingchunTriggerTask = null
+                workerExecutor.execute(fireAllOnTarget)
+            }, delayMs, TimeUnit.MILLISECONDS)
+        } else {
+            workerExecutor.execute(fireAllOnTarget)
+        }
     }
 
     private fun recordCounterVoteThreatFromText(text: String, weight: Int) {
@@ -2241,6 +2334,7 @@ class LocalMigEngine {
             rooms.keys.filter { it.lowercase(Locale.US) == roomIdLower || roomsLooselyMatch(it, roomIdLower) }
                 .forEach { rooms.remove(it) }
         }
+        clearWingchunTrigger()
         resetVoteTimerInternal()
     }
 
@@ -2833,7 +2927,15 @@ class LocalMigEngine {
                 if (o == "ascending" || o == "descending" || o == "random") vkTargetOrder = o
             }
             if (patch.has("kickMethod")) {
-                vkKickMethod = "rotary"
+                val m = patch.optString("kickMethod", vkKickMethod).trim().lowercase(Locale.US)
+                vkKickMethod = if (m == "wingchun") "wingchun" else "rotary"
+                if (vkKickMethod != "wingchun") {
+                    clearWingchunTrigger()
+                }
+            }
+            if (patch.has("delayWingchunMs")) {
+                val v = patch.optLong("delayWingchunMs", vkDelayWingchunMs)
+                vkDelayWingchunMs = v.coerceIn(0L, 600_000L)
             }
             if (patch.has("targets")) {
                 val rawList = jsonStringArrayToList(patch.optJSONArray("targets"))
@@ -3081,7 +3183,8 @@ class LocalMigEngine {
         val startDelayMs = if (skipStartDelay) 0L else vkTimerKickAllMs.coerceAtLeast(0L)
         if (startDelayMs > 0L) {
             vkCurrentLoop = 0
-            vkLastResult = "Menunggu timer ${startDelayMs}ms sebelum ROTARY (${if (vkAutoKickLoop) "AUTO" else "$vkLoopCount loop"})..."
+            val modeTag = if (vkKickMethod == "wingchun") "WINGCHUN" else "ROTARY"
+            vkLastResult = "Menunggu timer ${startDelayMs}ms sebelum $modeTag (${if (vkAutoKickLoop) "AUTO" else "$vkLoopCount loop"})..."
             scheduleEmit(25L)
             val endWait = System.currentTimeMillis() + startDelayMs
             while (!destroyed.get() && !cancelVoteKick.get() && voteKickRunId.get() == myRunId) {
@@ -3228,11 +3331,16 @@ class LocalMigEngine {
                     if (isCancelled() || isTargetKicked(target)) return false
                     val orderedSocks = rotatedSockets(shiftBase)
                     var sentAny = false
+                    var pairSentCount = 0
                     for ((i, acc) in orderedSocks.withIndex()) {
                         if (isCancelled() || isTargetKicked(target)) break
                         val dispatched = dispatchBurstKick(acc, target)
-                        if (dispatched) sentAny = true
-                        if (dispatched && sockDelay > 0.0 && i < orderedSocks.size - 1 && !isCancelled()) {
+                        if (dispatched) {
+                            sentAny = true
+                            pairSentCount++
+                        }
+                        if (dispatched && sockDelay > 0.0 && pairSentCount >= 2 && i < orderedSocks.size - 1 && !isCancelled()) {
+                            pairSentCount = 0
                             sleepPreciseMs(sockDelay)
                         }
                     }
@@ -3241,11 +3349,12 @@ class LocalMigEngine {
 
                 vkCurrentLoop = loop
                 vkTotalLoops = if (isAuto) 0 else maxLoops
+                val methodLabel = if (method == "wingchun") "Wingchun" else "Rotary"
                 val liveAdaptiveTag = if (adaptiveWavePenaltyMs > 0) " · Adaptive +${adaptiveWavePenaltyMs}ms" else ""
                 vkLastResult = if (isAuto) {
-                    "Auto Loop #$loop (Rotary$liveAdaptiveTag)..."
+                    "Auto Loop #$loop ($methodLabel$liveAdaptiveTag)..."
                 } else {
-                    "Putaran $loop/$maxLoops (Rotary$liveAdaptiveTag)..."
+                    "Putaran $loop/$maxLoops ($methodLabel$liveAdaptiveTag)..."
                 }
                 scheduleEmit(if (loop == 1) 25L else 80L)
 
@@ -3273,85 +3382,115 @@ class LocalMigEngine {
                             val target: String
                         )
 
-                        // Rotary Round-Robin: rotate target start index each loop and socket start slot
-                        // each target, while converging ALL ready sockets on the active target.
-                        val enemyCount = pendingEnemyTargets.size
-                        for (roundIdx in 0 until enemyCount) {
-                            if (isCancelled() || allCompletedByKick) break
-                            val target = pendingEnemyTargets[(loop - 1 + roundIdx) % enemyCount]
-                            if (isTargetKicked(target)) continue
-
-                            val orderedSocks = rotatedSockets(loop + roundIdx - 1)
-                            if (orderedSocks.isEmpty()) {
-                                if (!sentAnyGlobalWave) abortedNoSockets = true
-                                break
-                            }
-
-                            var sentAnyInRound = false
-                            val roundStartNs = System.nanoTime()
-                            val useAlign = sockDelay <= 0.0 && hasLatencySpread && orderedSocks.size > 1
-                            val sockDelayNs = if (sockDelay > 0.0) (sockDelay * 1_000_000.0).toLong() else 0L
-                            val tasks = ArrayList<RoundSendTask>(orderedSocks.size)
-
-                            for ((sIdx, acc) in orderedSocks.withIndex()) {
-                                val offsetNs = if (sockDelay > 0.0) {
-                                    sIdx * sockDelayNs
-                                } else if (useAlign) {
-                                    min(40, max(0, maxLead - (leadByAccId[acc.id] ?: 0))).toLong() * 1_000_000L
+                        if (method == "wingchun") {
+                            // Wingchun mode: socket 1 -> target 1, socket 2 -> target 2, delaySocketMs,
+                            // socket 3 -> target 3, socket 4 -> target 4, delaySocketMs, ...
+                            val liveEnemy = pendingEnemyTargets.filter { !isTargetKicked(it) }
+                            val liveCount = liveEnemy.size
+                            if (liveCount > 0) {
+                                val orderedSocks = rotatedSockets(loop - 1)
+                                if (orderedSocks.isEmpty()) {
+                                    if (!sentAnyGlobalWave) abortedNoSockets = true
                                 } else {
-                                    0L
+                                    var pairSentCount = 0
+                                    var sentAnyInLoop = false
+                                    for ((sIdx, acc) in orderedSocks.withIndex()) {
+                                        if (isCancelled() || allCompletedByKick) break
+                                        val target = liveEnemy[sIdx % liveCount]
+                                        if (isTargetKicked(target)) continue
+                                        val dispatched = dispatchBurstKick(acc, target)
+                                        if (dispatched) {
+                                            pairSentCount++
+                                            sentAnyInLoop = true
+                                            sentAnyGlobalWave = true
+                                        }
+                                        if (areAllTargetsDone()) {
+                                            allCompletedByKick = true
+                                            break
+                                        }
+                                        if (sockDelay > 0.0 && dispatched && pairSentCount >= 2 && sIdx < orderedSocks.size - 1 && !isCancelled()) {
+                                            pairSentCount = 0
+                                            sleepPreciseMs(sockDelay)
+                                        }
+                                    }
+                                    scheduleEmit(if (loop == 1) 20L else 65L)
+                                    if (!sentAnyInLoop && !sentAnyGlobalWave && getSortedReadyAccounts().isEmpty()) {
+                                        abortedNoSockets = true
+                                    }
+                                    if (!allCompletedByKick && !abortedNoSockets && targetDelay > 0.0 && !isCancelled()) {
+                                        sleepPreciseMs(targetDelay)
+                                    }
                                 }
-                                tasks.add(RoundSendTask(roundStartNs + offsetNs, sIdx, acc, target))
+                            } else if (!sentAnyGlobalWave) {
+                                allCompletedByKick = true
                             }
-                            tasks.sortWith(compareBy<RoundSendTask> { it.fireAtNs }.thenBy { it.socketIdx })
-
-                            for (task in tasks) {
+                        } else {
+                            // Rotary Round-Robin: rotate target start index each loop and socket start slot
+                            // each target, while converging ALL ready sockets on the active target.
+                            val enemyCount = pendingEnemyTargets.size
+                            for (roundIdx in 0 until enemyCount) {
                                 if (isCancelled() || allCompletedByKick) break
-                                if (isTargetKicked(task.target)) continue
-                                val remainNs = task.fireAtNs - System.nanoTime()
-                                if (remainNs >= 1_000_000L) {
-                                    sleepPreciseMs(remainNs / 1_000_000.0)
-                                    if (isCancelled() || isTargetKicked(task.target)) continue
-                                }
-                                if (dispatchBurstKick(task.acc, task.target)) {
-                                    sentAnyInRound = true
-                                    sentAnyGlobalWave = true
-                                }
-                                if (areAllTargetsDone()) {
-                                    allCompletedByKick = true
+                                val target = pendingEnemyTargets[(loop - 1 + roundIdx) % enemyCount]
+                                if (isTargetKicked(target)) continue
+
+                                val orderedSocks = rotatedSockets(loop + roundIdx - 1)
+                                if (orderedSocks.isEmpty()) {
+                                    if (!sentAnyGlobalWave) abortedNoSockets = true
                                     break
                                 }
-                            }
 
-                            scheduleEmit(if (loop == 1 && roundIdx == 0) 20L else 65L)
+                                var sentAnyInRound = false
+                                val roundStartNs = System.nanoTime()
+                                val sockDelayNs = if (sockDelay > 0.0) (sockDelay * 1_000_000.0).toLong() else 0L
+                                val tasks = ArrayList<RoundSendTask>(orderedSocks.size)
 
-                            val throttleHits = adaptiveThrottleHitsInLoop.getAndSet(0)
-                            if (throttleHits > 0) {
-                                adaptiveWavePenaltyMs = min(50, adaptiveWavePenaltyMs + min(12, throttleHits * 4))
-                            } else if (adaptiveWavePenaltyMs > 0) {
-                                adaptiveWavePenaltyMs = max(0, adaptiveWavePenaltyMs - 4)
-                            }
+                                for ((sIdx, acc) in orderedSocks.withIndex()) {
+                                    val offsetNs = if (sockDelay > 0.0) (sIdx / 2) * sockDelayNs else 0L
+                                    tasks.add(RoundSendTask(roundStartNs + offsetNs, sIdx, acc, target))
+                                }
+                                tasks.sortWith(compareBy<RoundSendTask> { it.fireAtNs }.thenBy { it.socketIdx })
 
-                            if (!sentAnyInRound && !sentAnyGlobalWave && getSortedReadyAccounts().isEmpty()) {
-                                abortedNoSockets = true
-                                break
-                            }
-                            if (allCompletedByKick || abortedNoSockets) break
+                                for (task in tasks) {
+                                    if (isCancelled() || allCompletedByKick) break
+                                    if (isTargetKicked(task.target)) continue
+                                    val remainNs = task.fireAtNs - System.nanoTime()
+                                    if (remainNs >= 1_000_000L) {
+                                        sleepPreciseMs(remainNs / 1_000_000.0)
+                                        if (isCancelled() || isTargetKicked(task.target)) continue
+                                    }
+                                    if (dispatchBurstKick(task.acc, task.target)) {
+                                        sentAnyInRound = true
+                                        sentAnyGlobalWave = true
+                                    }
+                                    if (areAllTargetsDone()) {
+                                        allCompletedByKick = true
+                                        break
+                                    }
+                                }
 
-                            val roundGapMs = targetDelay + adaptiveWavePenaltyMs.toDouble()
-                            if (sentAnyInRound && roundIdx < enemyCount - 1 && roundGapMs > 0.0 && !isCancelled()) {
-                                sleepPreciseMs(roundGapMs)
+                                scheduleEmit(if (loop == 1 && roundIdx == 0) 20L else 65L)
+
+                                adaptiveThrottleHitsInLoop.set(0)
+                                adaptiveWavePenaltyMs = 0
+
+                                if (!sentAnyInRound && !sentAnyGlobalWave && getSortedReadyAccounts().isEmpty()) {
+                                    abortedNoSockets = true
+                                    break
+                                }
+                                if (allCompletedByKick || abortedNoSockets) break
+
+                                if (sentAnyInRound && roundIdx < enemyCount - 1 && targetDelay > 0.0 && !isCancelled()) {
+                                    sleepPreciseMs(targetDelay)
+                                }
                             }
                         }
 
                 if (allCompletedByKick || abortedNoSockets) break
                 if (!isCancelled()) {
                     if (vkDelayMs > 0L) {
-                        sleepQuiet(vkDelayMs + adaptiveWavePenaltyMs.toLong())
-                    } else if (adaptiveWavePenaltyMs > 0) {
-                        sleepQuiet(adaptiveWavePenaltyMs.toLong())
+                        sleepQuiet(vkDelayMs)
                     } else if (isAuto || loop < maxLoops) {
-                        sleepQuiet(1L)
+                        Thread.yield()
                     }
                 }
                 loop++
@@ -3404,7 +3543,7 @@ class LocalMigEngine {
         vkCurrentLoop = if (!skipStartDelay && vkTimerKickAllMs > 0L) 0 else 1
         vkTotalLoops = if (vkAutoKickLoop) 0 else vkLoopCount
         vkStartedAt = nowIso()
-        vkLastResult = "Menjalankan ROTARY OP_KICK..."
+        vkLastResult = "Menjalankan ${if (vkKickMethod == "wingchun") "WINGCHUN" else "ROTARY"} OP_KICK..."
         emitNow()
 
         workerExecutor.execute {
@@ -3424,6 +3563,7 @@ class LocalMigEngine {
     fun stopVoteKick() {
         cancelVoteKick.set(true)
         voteKickRunId.incrementAndGet()
+        clearWingchunTrigger()
         vkRunning = false
         vkLastResult = "Dihentikan oleh pengguna."
         emitNow()
@@ -3523,12 +3663,9 @@ class LocalMigEngine {
             floodWorkerThread = currentThread
             try {
                 if (mode == "flood") {
-                    for ((idx, acc) in initialReady.withIndex()) {
+                    for (acc in initialReady) {
                         if (isFloodCancelled(myRunId)) return@execute
                         joinRoomInternal(acc, roomId, 0L, true, myRunId)
-                        if (initialReady.size > 10 && idx >= 9) {
-                            sleepInterruptibleFlood(40L, myRunId)
-                        }
                     }
                 }
                 var sockIdx = 0
@@ -3566,7 +3703,11 @@ class LocalMigEngine {
                             }
                             floodStatusText = "FLOOD aktif • Loop #$loopCount • ${acc.username} kirim acak • $floodSentCount terkirim"
                             scheduleEmit(100L)
-                            sleepInterruptibleFlood(if (dFlood > 0) dFlood else 2L, myRunId)
+                            if (dFlood > 0L) {
+                                sleepInterruptibleFlood(dFlood, myRunId)
+                            } else {
+                                Thread.yield()
+                            }
                         }
                         "fastroll" -> {
                             val socketOrderNum = sockIdx + 1
@@ -3586,7 +3727,11 @@ class LocalMigEngine {
                             if (isFloodCancelled(myRunId)) break
                             floodStatusText = "FASTROLL aktif • Loop #$loopCount • Soket $socketOrderNum (${acc.username}) enter & leave • Delay ${dFast}ms"
                             scheduleEmit(100L)
-                            sleepInterruptibleFlood(if (dFast > 0) dFast else 2L, myRunId)
+                            if (dFast > 0L) {
+                                sleepInterruptibleFlood(dFast, myRunId)
+                            } else {
+                                Thread.yield()
+                            }
                             if (isFloodCancelled(myRunId)) break
                             sockIdx++
                             if (sockIdx >= ready.size) {
@@ -3635,13 +3780,11 @@ class LocalMigEngine {
                                 } catch (_: Throwable) {
                                     if (!isFloodCancelled(myRunId)) floodFailedCount++
                                 }
-                                sleepInterruptibleFlood(15L, myRunId)
                                 try { leaveRoom(roomId, acc.id, true) } catch (_: Throwable) {}
                             }
                             if (isFloodCancelled(myRunId)) break
                             floodStatusText = "ROLLFLOOD aktif • Loop #$loopCount • Soket $socketOrderNum (${acc.username}) send acak & leave • $floodSentCount terkirim"
                             scheduleEmit(100L)
-                            sleepInterruptibleFlood(10L, myRunId)
                             if (isFloodCancelled(myRunId)) break
                             sockIdx++
                             if (sockIdx >= ready.size) {
@@ -4426,6 +4569,7 @@ class LocalMigEngine {
         put("loopCount", vkLoopCount)
         put("targetOrder", vkTargetOrder)
         put("kickMethod", vkKickMethod)
+        put("delayWingchunMs", vkDelayWingchunMs)
         put("targets", listToJsonArray(vkTargets))
         put("whitelist", listToJsonArray(vkWhitelist))
         put("suicideEnabled", vkSuicideEnabled)
@@ -4577,6 +4721,7 @@ class LocalMigEngine {
         abortPendingFloodRuns()
         cancelGuardBan.set(true)
         vtKickAllTimer?.cancel(false)
+        clearWingchunTrigger()
         for (acc in accounts.values) {
             acc.manualDisconnect = true
             closeUdpSocketOnly(acc)

@@ -209,21 +209,66 @@ export default function App() {
     setConnectionMode,
     retryConnectionNow,
   } = useMigPyEngine(Boolean(accessUser));
-  const [activeTab, setActiveTab] = useState<MainTab>('setting');
-  const [visitedTabs, setVisitedTabs] = useState<Partial<Record<MainTab, boolean>>>({
-    setting: true,
+  const [activeTab, setActiveTab] = useState<MainTab>(() => {
+    try {
+      const saved = localStorage.getItem('migpy_active_tab_v1') as MainTab | null;
+      if (saved === 'setting' || saved === 'duel' || saved === 'flood' || saved === 'guard' || saved === 'flat') {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'setting';
   });
+  const [visitedTabs, setVisitedTabs] = useState<Partial<Record<MainTab, boolean>>>(() => ({
+    setting: true,
+    duel: (() => { try { return localStorage.getItem('migpy_active_tab_v1') === 'duel'; } catch { return false; } })(),
+    flood: (() => { try { return localStorage.getItem('migpy_active_tab_v1') === 'flood'; } catch { return false; } })(),
+    guard: (() => { try { return localStorage.getItem('migpy_active_tab_v1') === 'guard'; } catch { return false; } })(),
+    flat: (() => { try { return localStorage.getItem('migpy_active_tab_v1') === 'flat'; } catch { return false; } })(),
+  }));
   const handleSelectTab = useCallback((id: MainTab) => {
     setActiveTab(id);
     setVisitedTabs((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+    try {
+      localStorage.setItem('migpy_active_tab_v1', id);
+    } catch {
+      // ignore
+    }
   }, []);
   const [themeId, setThemeId] = useState<UiThemeId>(() => {
     const saved = localStorage.getItem('migpy_ui_theme') as UiThemeId | null;
     return saved && UI_THEMES[saved] ? saved : 'midnight';
   });
   const [slots, setSlots] = useState<AccountSlotDraft[]>(createDefaultSlots);
-  const [roomInput, setRoomInput] = useState<string>('');
-  const [floodRoomInput, setFloodRoomInput] = useState<string>('');
+  const [roomInput, setRoomInput] = useState<string>(() => {
+    try {
+      return localStorage.getItem('migpy_duel_room_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [floodRoomInput, setFloodRoomInput] = useState<string>(() => {
+    try {
+      return localStorage.getItem('migpy_flood_room_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('migpy_duel_room_v1', roomInput);
+    } catch {
+      // ignore
+    }
+  }, [roomInput]);
+  useEffect(() => {
+    try {
+      localStorage.setItem('migpy_flood_room_v1', floodRoomInput);
+    } catch {
+      // ignore
+    }
+  }, [floodRoomInput]);
   const [featureUnlocked, setFeatureUnlocked] = useState<boolean>(false);
   const [slotMode, setSlotMode] = useState<'duel' | 'flood'>(() => {
     try {

@@ -634,6 +634,7 @@ const EMPTY_SNAPSHOT: MigPyEngineSnapshot = {
     kickLimitPerSec: 50,
     delaySocketMs: 1,
     delayTargetMs: 5,
+    delayWingchunMs: 0,
     delayMs: 0,
     loopCount: 120,
     targetOrder: 'ascending',
@@ -854,6 +855,7 @@ function stabilizeSnapshot(
     prev.voteKickConfig.kickLimitPerSec === next.voteKickConfig.kickLimitPerSec &&
     prev.voteKickConfig.delaySocketMs === next.voteKickConfig.delaySocketMs &&
     prev.voteKickConfig.delayTargetMs === next.voteKickConfig.delayTargetMs &&
+    (prev.voteKickConfig.delayWingchunMs ?? 0) === (next.voteKickConfig.delayWingchunMs ?? 0) &&
     prev.voteKickConfig.delayMs === next.voteKickConfig.delayMs &&
     prev.voteKickConfig.loopCount === next.voteKickConfig.loopCount &&
     prev.voteKickConfig.targetOrder === next.voteKickConfig.targetOrder &&
@@ -1358,37 +1360,6 @@ export function useMigPyEngine(enabled = true) {
     };
     sessionTokenListeners.add(onTokenRotated);
 
-    const onPageHide = (ev: PageTransitionEvent) => {
-      if (ev.persisted) return;
-      const tokenToClose = sessionToken;
-      sessionToken = null;
-      activeSocketToken = null;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        try {
-          ws.send(JSON.stringify({ type: 'close_session' }));
-          ws.close(1000, 'Client unload');
-        } catch {
-          // ignore
-        }
-      }
-      if (tokenToClose) {
-        try {
-          void fetch(buildApiUrl('/api/session/close', targetUrl), {
-            method: 'POST',
-            keepalive: true,
-            cache: 'no-store',
-            headers: {
-              Authorization: `Bearer ${tokenToClose}`,
-              'X-Client-Id': CLIENT_ISOLATION_ID,
-              ...getAccessAuthHeaders(),
-            },
-          }).catch(() => {});
-        } catch {
-          // ignore
-        }
-      }
-    };
-
     const onVisibilityWake = () => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       if (pendingSnapshot) {
@@ -1405,9 +1376,6 @@ export function useMigPyEngine(enabled = true) {
       }
     };
 
-    if (typeof window !== 'undefined') {
-      window.addEventListener('pagehide', onPageHide);
-    }
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibilityWake);
     }
@@ -1418,9 +1386,6 @@ export function useMigPyEngine(enabled = true) {
       active = false;
       snapshotListeners.delete(applySnapshot);
       sessionTokenListeners.delete(onTokenRotated);
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('pagehide', onPageHide);
-      }
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityWake);
       }

@@ -110,7 +110,7 @@ export interface ProtocolLogEntry {
 }
 
 export type TargetOrder = 'ascending' | 'descending' | 'random';
-export type KickMethod = 'rotary';
+export type KickMethod = 'rotary' | 'wingchun';
 
 export interface VoteKickConfig {
   roomId: string;
@@ -118,6 +118,7 @@ export interface VoteKickConfig {
   kickLimitPerSec: number;
   delaySocketMs: number;
   delayTargetMs: number;
+  delayWingchunMs?: number;
   delayMs: number;
   loopCount: number;
   targetOrder: TargetOrder;

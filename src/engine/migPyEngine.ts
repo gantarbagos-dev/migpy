@@ -462,6 +462,7 @@ export class MigPyEngine {
     kickLimitPerSec: 50,
     delaySocketMs: 1,
     delayTargetMs: 5,
+    delayWingchunMs: 0,
     delayMs: 0,
     loopCount: 120,
     targetOrder: 'ascending',
@@ -489,6 +490,9 @@ export class MigPyEngine {
   private adaptiveWavePenaltyMs = 0;
   private adaptiveThrottleHitsInLoop = 0;
   private counterVoteThreats = new Map<string, { username: string; lastAtMs: number; score: number }>();
+  private wingchunTriggerTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastWingchunKey = '';
+  private lastWingchunAtMs = 0;
   private kickedTargets = new Map<string, string>();
   private kickAttemptedByRoom = new Map<string, Set<string>>();
   private targetAbsentSocketsByRoom = new Map<string, Set<string>>();
@@ -2472,12 +2476,23 @@ export class MigPyEngine {
                 .join(' ')
             )
           : eventNoticeText;
-        const isKickNotice = this.isRoomKickedNotice(eventNoticeText);
+        const isSystemEventSender =
+          !sender || /^(room|system|server|admin|bot|notice|moderator|mod)$/i.test(sender.trim());
+        const hasStrictServerKickPhrase =
+          /\b(has\s+been\s+kicked|was\s+kicked|has\s+been\s+booted|was\s+booted|telah\s+dikick|berhasil\s+dikick|telah\s+dikeluarkan|terkick)\b/i.test(
+            eventNoticeText
+          );
+        const kickCandidateText = isSystemEventSender ? roomEvSystemText : eventNoticeText;
+        const isKickNotice =
+          this.isRoomKickedNotice(kickCandidateText) &&
+          (isSystemEventSender || hasStrictServerKickPhrase);
         if (isKickNotice) {
           const matchedTarget =
-            this.extractKickedTargetFromNotice(eventNoticeText, roomId) ||
-            this.findKickedTargetMatch(sender, roomId) ||
-            this.extractKickedTargetFromNotice(`${sender} ${eventNoticeText}`.trim(), roomId);
+            this.extractKickedTargetFromNotice(kickCandidateText, roomId) ||
+            (isSystemEventSender ? this.findKickedTargetMatch(sender, roomId) : null) ||
+            (isSystemEventSender
+              ? this.extractKickedTargetFromNotice(`${sender} ${kickCandidateText}`.trim(), roomId)
+              : null);
           if (matchedTarget) {
             this.markTargetKicked(matchedTarget, roomId, { confirmed: true });
           }
@@ -2969,7 +2984,11 @@ export class MigPyEngine {
         new Set([...extraStrings, ...this.extractAllEnvelopeStrings(env, raw)])
       );
       const extraText = this.cleanNoticeText(allExtraStrings.join(' '));
-      if (extraText && this.isRoomKickedNotice(extraText)) {
+      const hasStrictExtraKickPhrase =
+        /\b(has\s+been\s+kicked|was\s+kicked|has\s+been\s+booted|was\s+booted|telah\s+dikick|berhasil\s+dikick|telah\s+dikeluarkan|terkick)\b/i.test(
+          extraText
+        );
+      if (extraText && hasStrictExtraKickPhrase && this.isRoomKickedNotice(extraText)) {
         const matchedKick = this.extractKickedTargetFromNotice(
           extraText,
           acc.activeRoom || this.guardRoomId
@@ -3480,7 +3499,6 @@ export class MigPyEngine {
 
     const dataResultLower = typeof data.result === 'string' ? data.result.toLowerCase() : '';
     const evResultLower = typeof ev.result === 'string' ? ev.result.toLowerCase() : '';
-    const dataReasonLower = typeof data.reason === 'string' ? data.reason.toLowerCase() : '';
     const isPlainChatJsonEvent =
       /(^|\.|_)(chat|message|msg|room_message|say)$/.test(eventNameLower) ||
       ['message', 'chat', 'msg', 'say'].includes(action);
@@ -3498,7 +3516,6 @@ export class MigPyEngine {
       dataResultLower === 'passed' ||
       evResultLower === 'kicked' ||
       evResultLower === 'passed' ||
-      (!isPlainChatJsonEvent && /\bkicked\b/.test(dataReasonLower) && !/\b(not|no|cannot|fail|failed|belum|gagal|tidak)\b/.test(dataReasonLower)) ||
       (!isPlainChatJsonEvent && (jsonAllStrings ? this.isRoomKickedNotice(jsonAllStrings) : false));
 
     const isKickJsonEvent =
@@ -6656,6 +6673,9 @@ export class MigPyEngine {
     if (typeof patch.delayTargetMs === 'number' && Number.isFinite(patch.delayTargetMs)) {
       this.voteKickConfig.delayTargetMs = Math.max(0, Math.min(10_000, Math.round(patch.delayTargetMs * 10_000) / 10_000));
     }
+    if (typeof patch.delayWingchunMs === 'number' && Number.isFinite(patch.delayWingchunMs)) {
+      this.voteKickConfig.delayWingchunMs = Math.max(0, Math.min(600_000, Math.floor(patch.delayWingchunMs)));
+    }
     this.voteKickConfig.delayMs = 0;
     if (typeof patch.loopCount === 'number' && Number.isFinite(patch.loopCount)) {
       this.voteKickConfig.loopCount = Math.max(1, Math.min(5000, Math.floor(patch.loopCount)));
@@ -6667,7 +6687,12 @@ export class MigPyEngine {
       this.voteKickConfig.targetOrder = patch.targetOrder;
     }
     if (patch.kickMethod !== undefined) {
-      this.voteKickConfig.kickMethod = 'rotary';
+      const m = String(patch.kickMethod).trim().toLowerCase();
+      this.voteKickConfig.kickMethod = m === 'wingchun' ? 'wingchun' : 'rotary';
+      if (this.voteKickConfig.kickMethod !== 'wingchun' && this.wingchunTriggerTimer) {
+        clearTimeout(this.wingchunTriggerTimer);
+        this.wingchunTriggerTimer = null;
+      }
     }
     if (Array.isArray(patch.targets)) {
       const seenTargets = new Set<string>();
@@ -7411,6 +7436,107 @@ export class MigPyEngine {
     }
   }
 
+  private clearWingchunTrigger(): void {
+    if (this.wingchunTriggerTimer) {
+      clearTimeout(this.wingchunTriggerTimer);
+      this.wingchunTriggerTimer = null;
+    }
+  }
+
+  private tryScheduleWingchunCounterKick(roomId: string, detectedTarget: string): void {
+    if (this.destroyed || this.voteKickConfig.kickMethod !== 'wingchun') return;
+    const cleanTarget = detectedTarget.trim();
+    const lowerTarget = cleanTarget.toLowerCase();
+    if (!lowerTarget || this.isTargetKicked(lowerTarget)) return;
+
+    const inTargetList = this.voteKickConfig.targets.find((t) => t.trim().toLowerCase() === lowerTarget);
+    if (!inTargetList) return;
+    const isWhitelisted = this.voteKickConfig.whitelist.some((w) => w.trim().toLowerCase() === lowerTarget);
+    if (isWhitelisted) return;
+    const isSelf = Array.from(this.accounts.values()).some((a) => a.username.toLowerCase() === lowerTarget);
+    if (isSelf) return;
+
+    const roomKey = this.normalizeRoomKey(roomId || this.voteKickConfig.roomId).replace(/[\s-]+/g, '-');
+    const dedupKey = `${roomKey}|${lowerTarget}`;
+    const nowMs = Date.now();
+    if (this.lastWingchunKey === dedupKey && nowMs - this.lastWingchunAtMs < 5_000) {
+      return;
+    }
+    this.lastWingchunKey = dedupKey;
+    this.lastWingchunAtMs = nowMs;
+
+    const delayMs = Math.max(0, Math.min(600_000, Math.floor(this.voteKickConfig.delayWingchunMs ?? 0)));
+    const expectedRoom = this.resolveRoomIdFromActiveSockets(roomId || this.voteKickConfig.roomId);
+    const delaySocketMs = Math.max(0, this.voteKickConfig.delaySocketMs ?? 0);
+
+    this.clearWingchunTrigger();
+    const fireAllOnTarget = async () => {
+      if (this.destroyed || this.voteKickConfig.kickMethod !== 'wingchun' || this.isTargetKicked(inTargetList)) {
+        return;
+      }
+      const { inRoom, fallback } = this.splitKickAccountsForRoom(expectedRoom);
+      const allSocks = [...inRoom, ...fallback].filter((a) => a.phase === 'ready' && Boolean(a.udpSocket));
+      if (allSocks.length === 0) return;
+      let sentCount = 0;
+      let pairCount = 0;
+      for (let i = 0; i < allSocks.length; i++) {
+        if (this.destroyed || this.voteKickConfig.kickMethod !== 'wingchun' || this.isTargetKicked(inTargetList)) {
+          break;
+        }
+        const acc = allSocks[i];
+        if (acc.username.toLowerCase() === lowerTarget) continue;
+        try {
+          this.sendKickCommand({
+            accountId: acc.id,
+            accountRef: acc,
+            roomId: expectedRoom,
+            target: inTargetList,
+            reason: 'kicked by migsockteam',
+            skipRetry: true,
+            skipLog: true,
+            skipEmit: true,
+            preResolvedRoomId: this.resolveCanonicalJoinedRoom(acc, expectedRoom),
+          });
+          sentCount += 1;
+          pairCount += 1;
+        } catch {
+          // ignore send error
+        }
+        if (delaySocketMs > 0 && pairCount >= 2 && i < allSocks.length - 1) {
+          pairCount = 0;
+          await waitPreciseMs(
+            delaySocketMs,
+            () => this.destroyed || this.voteKickConfig.kickMethod !== 'wingchun' || this.isTargetKicked(inTargetList)
+          );
+        }
+      }
+      if (sentCount > 0) {
+        this.voteKickRun.lastResult = `Wingchun: ${sentCount} socket kick ${inTargetList} (delay ${delayMs}ms)`;
+        this.addLog({
+          direction: 'send',
+          accountId: 'duel-wingchun',
+          username: `${sentCount} socket`,
+          channel: 'UDP',
+          opcode: MIGPY_OPCODES.OP_KICK,
+          frameType: 'OP_KICK_WINGCHUN',
+          payload: { roomId: expectedRoom, target: inTargetList, delayWingchunMs: delayMs, sent: sentCount },
+        });
+        this.scheduleFastEmit(16);
+      }
+    };
+
+    if (delayMs > 0) {
+      this.voteKickRun.lastResult = `Wingchun terdeteksi: ${inTargetList} (menunggu ${delayMs}ms)...`;
+      this.scheduleFastEmit(16);
+      this.wingchunTriggerTimer = setTimeout(() => {
+        this.wingchunTriggerTimer = null;
+        void fireAllOnTarget();
+      }, delayMs);
+    } else {
+      void fireAllOnTarget();
+    }
+  }
+
   private handleDetectedServerVoteKick(params: {
     acc: InternalAccount;
     roomId: string;
@@ -7484,6 +7610,7 @@ export class MigPyEngine {
 
     if (params.target && !this.isOwnSquadVoteInitiator(params.eventText)) {
       this.recordCounterVoteThreatFromText(params.eventText, 2);
+      this.tryScheduleWingchunCounterKick(resolvedIncomingRoom, params.target);
       this.tryAutoSuicideAssist(
         resolvedIncomingRoom,
         params.target,
@@ -8708,9 +8835,9 @@ export class MigPyEngine {
       lastResult:
         effectiveStartDelayMs > 0
           ? effectiveStartDelayMs !== startDelayMs
-            ? `Menunggu ${effectiveStartDelayMs}ms (timer ${startDelayMs}ms - lead ${effectiveStartLeadMs}ms) sebelum ROTARY (${isAutoLoop() ? 'AUTO' : `${loops} loop`})...`
-            : `Menunggu timer ${effectiveStartDelayMs}ms sebelum ROTARY (${isAutoLoop() ? 'AUTO' : `${loops} loop`})...`
-          : `Menjalankan ROTARY OP_KICK (${isAutoLoop() ? 'AUTO sampai target habis' : `${loops} loop`})...`,
+            ? `Menunggu ${effectiveStartDelayMs}ms (timer ${startDelayMs}ms - lead ${effectiveStartLeadMs}ms) sebelum ${this.voteKickConfig.kickMethod.toUpperCase()} (${isAutoLoop() ? 'AUTO' : `${loops} loop`})...`
+            : `Menunggu timer ${effectiveStartDelayMs}ms sebelum ${this.voteKickConfig.kickMethod.toUpperCase()} (${isAutoLoop() ? 'AUTO' : `${loops} loop`})...`
+          : `Menjalankan ${this.voteKickConfig.kickMethod.toUpperCase()} OP_KICK (${isAutoLoop() ? 'AUTO sampai target habis' : `${loops} loop`})...`,
     };
     this.scheduleFastEmit(0);
 
@@ -8729,11 +8856,11 @@ export class MigPyEngine {
         if (isDuelCancelled()) break;
         const liveSelfSet = new Set(Array.from(this.accounts.values()).map((a) => a.username.toLowerCase()));
         const liveTargets = collectEligibleTargets(liveSelfSet).filter((t) => !this.isTargetKicked(t));
-        if (isAutoLoop() && liveTargets.length === 0) {
+        if (liveTargets.length === 0) {
           allCompletedByKick = true;
           break;
         }
-        const activeTargetsSource = liveTargets.length > 0 ? liveTargets : rawTargets;
+        const activeTargetsSource = liveTargets;
         latestTargets = activeTargetsSource;
         const activeLoopTargets = activeTargetsSource.filter(
           (t) => t.trim().length > 0 && !this.isTargetKicked(t)
@@ -8778,11 +8905,10 @@ export class MigPyEngine {
         }
         this.voteKickRun.currentLoop = loop;
         this.voteKickRun.totalLoops = isAutoLoop() ? 0 : loops;
-        const adaptLiveTag =
-          this.adaptiveWavePenaltyMs > 0 ? ` · Adaptive +${this.adaptiveWavePenaltyMs}ms` : '';
+        const methodLabel = this.voteKickConfig.kickMethod === 'wingchun' ? 'Wingchun' : 'Rotary';
         this.voteKickRun.lastResult = isAutoLoop()
-          ? `Auto Loop #${loop} (Rotary${adaptLiveTag})...`
-          : `Putaran ${loop}/${loops} (Rotary${adaptLiveTag})...`;
+          ? `Auto Loop #${loop} (${methodLabel})...`
+          : `Putaran ${loop}/${loops} (${methodLabel})...`;
         this.scheduleFastEmit(loop === 1 ? 16 : 75);
 
         const baseOrderedTargets = orderTargets(activeLoopTargets, this.voteKickConfig.targetOrder);
@@ -8911,6 +9037,7 @@ export class MigPyEngine {
           let sentAny = false;
 
           if (delaySocketMs > 0) {
+            let pairSentCount = 0;
             for (let i = 0; i < orderedSockets.length; i++) {
               if (stopCheck()) break;
               const acc = orderedSockets[i];
@@ -8919,68 +9046,31 @@ export class MigPyEngine {
               try {
                 if (dispatchBurstKick(acc, target)) {
                   dispatched = true;
+                  pairSentCount += 1;
                   sentAny = true;
                   onSent?.();
                 }
               } catch {
                 this.voteKickRun.failed += 1;
               }
-              if (dispatched && i < orderedSockets.length - 1 && !stopCheck()) {
+              if (dispatched && pairSentCount >= 2 && i < orderedSockets.length - 1 && !stopCheck()) {
+                pairSentCount = 0;
                 await waitPreciseMs(delaySocketMs, stopCheck);
               }
             }
             return sentAny;
           }
 
-          // Outlier-resistant adaptive anchor: use p75 lead (not max) when >=3 sockets so
-          // one momentary lag spike never delays the rest of the healthy burst.
-          const sortedLeads = orderedSockets
-            .map((a) => leadByAccId.get(a.id) ?? 0)
-            .sort((a, b) => a - b);
-          const anchorLead =
-            sortedLeads.length >= 3
-              ? sortedLeads[Math.min(sortedLeads.length - 1, Math.floor((sortedLeads.length - 1) * 0.75))]
-              : sortedLeads[sortedLeads.length - 1] ?? 0;
-          const lowLead = sortedLeads[0] ?? anchorLead;
-          const adaptiveMaxAlignMs = Math.min(40, Math.max(12, Math.round(Math.max(0, anchorLead - lowLead) * 0.85)));
-          const cappedSpread = Math.min(adaptiveMaxAlignMs, Math.max(0, anchorLead - lowLead));
-          const useAlignWaits = alignEnabled && cappedSpread >= 2 && orderedSockets.length > 1;
-          const delayedTasks: Array<Promise<void>> = [];
-
           for (const acc of orderedSockets) {
-            if (stopCheck()) break;
-            const accLead = leadByAccId.get(acc.id) ?? 0;
-            const offsetMs = useAlignWaits
-              ? Math.min(adaptiveMaxAlignMs, Math.max(0, anchorLead - accLead))
-              : 0;
-            if (offsetMs >= 2) {
-              delayedTasks.push(
-                (async () => {
-                  await waitPreciseMs(offsetMs, stopCheck);
-                  if (stopCheck() || acc.phase !== 'ready' || !acc.udpSocket) return;
-                  try {
-                    if (dispatchBurstKick(acc, target)) {
-                      sentAny = true;
-                      onSent?.();
-                    }
-                  } catch {
-                    this.voteKickRun.failed += 1;
-                  }
-                })()
-              );
-            } else {
-              try {
-                if (dispatchBurstKick(acc, target)) {
-                  sentAny = true;
-                  onSent?.();
-                }
-              } catch {
-                this.voteKickRun.failed += 1;
+            if (stopCheck() || acc.phase !== 'ready' || !acc.udpSocket) break;
+            try {
+              if (dispatchBurstKick(acc, target)) {
+                sentAny = true;
+                onSent?.();
               }
+            } catch {
+              this.voteKickRun.failed += 1;
             }
-          }
-          if (delayedTasks.length > 0) {
-            await Promise.all(delayedTasks);
           }
           return sentAny;
         };
@@ -9023,59 +9113,107 @@ export class MigPyEngine {
           const stopRound = () =>
             isDuelCancelled() || isLoopDoneByKick(activeTargetsSource, totalInRoom);
 
-          // Rotary Round-Robin: rotate target start index every loop and socket start slot
-          // every target, while converging ALL ready sockets on the active target so votes
-          // never get scattered/stalled by VOTE_IN_PROGRESS room locks.
-          for (let roundIdx = 0; roundIdx < enemyCount; roundIdx++) {
-            if (stopRound()) break;
-            const target = pendingEnemyTargets[(loop - 1 + roundIdx) % enemyCount];
-            if (!target || this.isTargetKicked(target)) continue;
-
-            const [inShift, fbShift] = computeShifts(loop + roundIdx - 1);
-            let sentAnyInRound = false;
-            const sentTarget = await fireAlignedTargetBurst(
-              target,
-              inShift,
-              fbShift,
-              delaySocketMs <= 0,
-              () => stopRound() || this.isTargetKicked(target),
-              () => {
-                sentAnyInRound = true;
-                sentAnyGlobalWave = true;
+          if (this.voteKickConfig.kickMethod === 'wingchun') {
+            // Wingchun mode: socket 1 -> target 1, socket 2 -> target 2, delaySocketMs,
+            // socket 3 -> target 3, socket 4 -> target 4, delaySocketMs, ...
+            const liveEnemy = pendingEnemyTargets.filter((t) => !this.isTargetKicked(t));
+            const liveCount = liveEnemy.length;
+            if (liveCount > 0) {
+              const [inShift, fbShift] = computeShifts(loop - 1);
+              const orderedSockets: InternalAccount[] = [];
+              for (let sockIdx = 0; sockIdx < loopTotalAccounts; sockIdx++) {
+                const acc = getRotatedSlotAccount(inShift, fbShift, sockIdx);
+                if (acc.phase !== 'ready' || !acc.udpSocket) continue;
+                orderedSockets.push(acc);
               }
-            );
-            if (sentTarget) sentTargetSlots += 1;
-            this.scheduleFastEmit(loop === 1 && roundIdx === 0 ? 16 : 65);
-
-            // Adaptive pacing only on genuine rate-limit/throttle hits
-            if (this.adaptiveThrottleHitsInLoop > 0) {
-              this.adaptiveWavePenaltyMs = Math.min(
-                50,
-                this.adaptiveWavePenaltyMs + Math.min(12, this.adaptiveThrottleHitsInLoop * 4)
-              );
-              this.adaptiveThrottleHitsInLoop = 0;
-            } else if (this.adaptiveWavePenaltyMs > 0) {
-              this.adaptiveWavePenaltyMs = Math.max(0, this.adaptiveWavePenaltyMs - 4);
-            }
-
-            if (
-              !sentAnyInRound &&
-              !sentAnyGlobalWave &&
-              this.getActiveKickAccountsForRoom(roomId).length === 0
-            ) {
-              abortedNoSockets = true;
-              break;
-            }
-
-            if (isLoopDoneByKick(activeTargetsSource, totalInRoom)) {
+              if (orderedSockets.length === 0) {
+                if (!sentAnyGlobalWave) abortedNoSockets = true;
+              } else {
+                let pairSentCount = 0;
+                let sentAnyInLoop = false;
+                for (let sIdx = 0; sIdx < orderedSockets.length; sIdx++) {
+                  if (stopRound()) break;
+                  const acc = orderedSockets[sIdx];
+                  if (acc.phase !== 'ready' || !acc.udpSocket) continue;
+                  const target = liveEnemy[sIdx % liveCount];
+                  if (!target || this.isTargetKicked(target)) continue;
+                  let dispatched = false;
+                  try {
+                    if (dispatchBurstKick(acc, target)) {
+                      dispatched = true;
+                      pairSentCount += 1;
+                      sentAnyInLoop = true;
+                      sentAnyGlobalWave = true;
+                      sentTargetSlots += 1;
+                    }
+                  } catch {
+                    this.voteKickRun.failed += 1;
+                  }
+                  if (delaySocketMs > 0 && dispatched && pairSentCount >= 2 && sIdx < orderedSockets.length - 1 && !stopRound()) {
+                    pairSentCount = 0;
+                    await waitPreciseMs(delaySocketMs, stopRound);
+                  }
+                }
+                this.scheduleFastEmit(loop === 1 ? 16 : 65);
+                if (!sentAnyInLoop && !sentAnyGlobalWave && this.getActiveKickAccountsForRoom(roomId).length === 0) {
+                  abortedNoSockets = true;
+                }
+                if (isLoopDoneByKick(activeTargetsSource, totalInRoom)) {
+                  allCompletedByKick = true;
+                }
+                if (!allCompletedByKick && !abortedNoSockets && delayTargetMs > 0 && !isDuelCancelled()) {
+                  await waitPreciseMs(delayTargetMs, stopRound);
+                }
+              }
+            } else if (!sentAnyGlobalWave) {
               allCompletedByKick = true;
-              break;
             }
+          } else {
+            // Rotary Round-Robin: rotate target start index every loop and socket start slot
+            // every target, while converging ALL ready sockets on the active target so votes
+            // never get scattered/stalled by VOTE_IN_PROGRESS room locks.
+            for (let roundIdx = 0; roundIdx < enemyCount; roundIdx++) {
+              if (stopRound()) break;
+              const target = pendingEnemyTargets[(loop - 1 + roundIdx) % enemyCount];
+              if (!target || this.isTargetKicked(target)) continue;
 
-            const hasNextRound = roundIdx < enemyCount - 1;
-            const roundGapMs = delayTargetMs + this.adaptiveWavePenaltyMs;
-            if (sentAnyInRound && hasNextRound && roundGapMs > 0 && !isDuelCancelled()) {
-              await waitPreciseMs(roundGapMs, stopRound);
+              const [inShift, fbShift] = computeShifts(loop + roundIdx - 1);
+              let sentAnyInRound = false;
+              const sentTarget = await fireAlignedTargetBurst(
+                target,
+                inShift,
+                fbShift,
+                delaySocketMs <= 0,
+                () => stopRound() || this.isTargetKicked(target),
+                () => {
+                  sentAnyInRound = true;
+                  sentAnyGlobalWave = true;
+                }
+              );
+              if (sentTarget) sentTargetSlots += 1;
+              this.scheduleFastEmit(loop === 1 && roundIdx === 0 ? 16 : 65);
+
+              this.adaptiveThrottleHitsInLoop = 0;
+              this.adaptiveWavePenaltyMs = 0;
+
+              if (
+                !sentAnyInRound &&
+                !sentAnyGlobalWave &&
+                this.getActiveKickAccountsForRoom(roomId).length === 0
+              ) {
+                abortedNoSockets = true;
+                break;
+              }
+
+              if (isLoopDoneByKick(activeTargetsSource, totalInRoom)) {
+                allCompletedByKick = true;
+                break;
+              }
+
+              const hasNextRound = roundIdx < enemyCount - 1;
+              if (sentAnyInRound && hasNextRound && delayTargetMs > 0 && !isDuelCancelled()) {
+                await waitPreciseMs(delayTargetMs, stopRound);
+              }
             }
           }
           if (!sentAnyGlobalWave && !allCompletedByKick && !abortedNoSockets && !isDuelCancelled()) {
@@ -9137,12 +9275,7 @@ export class MigPyEngine {
             allCompletedByKick = true;
             break;
           }
-          await (this.adaptiveWavePenaltyMs > 0
-            ? waitPreciseMs(
-                this.adaptiveWavePenaltyMs,
-                () => isDuelCancelled() || isLoopDoneByKick(activeTargetsSource, totalInRoom)
-              )
-            : sleep(1));
+          await new Promise<void>((resolve) => setImmediate(resolve));
         }
       }
 
@@ -9187,6 +9320,7 @@ export class MigPyEngine {
 
   public stopVoteKick(): void {
     this.cancelVoteKick = true;
+    this.clearWingchunTrigger();
     for (const acc of this.accounts.values()) {
       this.clearPendingKickRetry(acc);
     }
@@ -9411,12 +9545,8 @@ export class MigPyEngine {
         this.floodRun.statusText = `FLOOD • Memasukkan semua ${initialReady.length} socket ke ${roomId}...`;
         this.emitNow();
 
-        const floodJoinStaggerMs = initialReady.length > 10 ? 75 : 0;
         await Promise.all(
-          initialReady.map(async (acc, idx) => {
-            if (floodJoinStaggerMs > 0 && idx >= 10) {
-              await this.sleepInterruptibleFlood((idx - 9) * floodJoinStaggerMs, runId);
-            }
+          initialReady.map(async (acc) => {
             if (this.cancelFlood || this.destroyed || this.floodRunId !== runId) return false;
             return await this.enterRoomForFlood(acc, roomId, runId, false).catch(() => false);
           })
@@ -9470,7 +9600,7 @@ export class MigPyEngine {
           if (delayFloodMs > 0) {
             await this.sleepInterruptibleFlood(delayFloodMs, runId, floodStepStartNs);
           } else {
-            await sleep(2);
+            await new Promise<void>((resolve) => setImmediate(resolve));
           }
         } else if (mode === 'fastroll') {
           // FASTROLL: soket 1 enter room -> leave room -> delay fastroll -> baru berpindah ke soket 2 -> kembali ke awal
@@ -9497,7 +9627,7 @@ export class MigPyEngine {
           if (delayFastrollMs > 0) {
             await this.sleepInterruptibleFlood(delayFastrollMs, runId);
           } else {
-            await sleep(2);
+            await new Promise<void>((resolve) => setImmediate(resolve));
           }
 
           sockIdx += 1;
@@ -9562,9 +9692,6 @@ export class MigPyEngine {
               this.floodRun.failedCount += 1;
             }
 
-            // Beri jeda singkat agar paket OP_ROOM_MESSAGE terkirim sebelum OP_LEAVE
-            await this.sleepInterruptibleFlood(15, runId);
-
             try {
               this.leaveRoom(roomId, acc.id, true);
             } catch {
@@ -9578,9 +9705,6 @@ export class MigPyEngine {
 
           this.floodRun.statusText = `ROLLFLOOD aktif • Loop #${loopCount} • Soket ${socketOrderNum} (${acc.username}) send acak & leave • ${this.floodRun.sentCount} terkirim`;
           this.scheduleEmit();
-
-          // Pastikan leave selesai sebelum berpindah ke socket berikutnya
-          await this.sleepInterruptibleFlood(10, runId);
 
           sockIdx += 1;
           if (sockIdx >= readyAccounts.length) {
@@ -10270,10 +10394,13 @@ export class MigPyEngine {
       return false;
     }
     return (
-      /\b(has\s+been\s+kicked|was\s+kicked|is\s+kicked|kicked\s+from|kicked\s+by|kicked\s+out|has\s+been\s+booted|was\s+booted|booted\s+from|booted\s+by|booted\s+out|voted\s+off|telah\s+dikick|berhasil\s+dikick|telah\s+dikeluarkan|terkick)\b/i.test(
+      /\b(has\s+been\s+kicked|was\s+kicked|is\s+kicked|kicked\s+from|kicked\s+out|has\s+been\s+booted|was\s+booted|booted\s+from|booted\s+out|voted\s+off|telah\s+dikick|berhasil\s+dikick|telah\s+dikeluarkan|terkick)\b/i.test(
         clean
       ) ||
-      /(?:^|\s)(?!(?:not|never|be|been|get|getting|got|already|will|would|could|should|may|might|can|to|if|when|vote|votes|voting|being|just|someone|anyone|everyone|nobody|user|target|member|player|account|akun|room|channel|who|almost|nearly|soon|belum|tidak|tak|bukan|gagal|mau|akan|bisa)\b)[a-z0-9_.-]{2,32}\s+kicked\b/i.test(
+      /(?:^|\s)(?!(?:not|never|be|been|get|getting|got|already|will|would|could|should|may|might|can|to|if|when|vote|votes|voting|being|just|someone|anyone|everyone|nobody|user|target|member|player|account|akun|room|channel|who|almost|nearly|soon|belum|tidak|tak|bukan|gagal|mau|akan|bisa|by|oleh)\b)[a-z0-9_.-]{2,32}\s+(?:kicked|booted)\s+(?:by|from|out)\b/i.test(
+        clean
+      ) ||
+      /(?:^|\s)(?!(?:not|never|be|been|get|getting|got|already|will|would|could|should|may|might|can|to|if|when|vote|votes|voting|being|just|someone|anyone|everyone|nobody|user|target|member|player|account|akun|room|channel|who|almost|nearly|soon|belum|tidak|tak|bukan|gagal|mau|akan|bisa|by|oleh)\b)[a-z0-9_.-]{2,32}\s+kicked(?:\s*$|[.!])/i.test(
         clean
       )
     );
@@ -11422,6 +11549,7 @@ export class MigPyEngine {
   private resetDuelState(opts: { clearAllRooms: boolean; roomIdLower?: string }): void {
     this.voteKickRunId += 1;
     this.cancelVoteKick = true;
+    this.clearWingchunTrigger();
     for (const acc of this.accounts.values()) {
       this.clearPendingKickRetry(acc);
     }

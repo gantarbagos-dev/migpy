@@ -170,18 +170,71 @@ export const FloodView: React.FC<FloodViewProps> = memo(({
   onChangeFloodRoomInput,
   onNotify,
 }) => {
-  const [messages, setMessages] = useState<string[]>(() =>
-    Array.from({ length: INITIAL_TEXTBOX_COUNT }, () => '')
-  );
-  const [delayFlood, setDelayFlood] = useState<string>('2');
-  const [delayRollflood, setDelayRollflood] = useState<string>('75');
-  const [delayFastroll, setDelayFastroll] = useState<string>('50');
+  const [messages, setMessages] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('migpy_flood_active_cfg_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { messages?: unknown };
+        if (Array.isArray(parsed.messages)) return normalizeFloodMessages(parsed.messages);
+      }
+    } catch {
+      // ignore
+    }
+    return Array.from({ length: INITIAL_TEXTBOX_COUNT }, () => '');
+  });
+  const [delayFlood, setDelayFlood] = useState<string>(() => {
+    try {
+      const raw = localStorage.getItem('migpy_flood_active_cfg_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { delayFlood?: unknown };
+        if (typeof parsed.delayFlood === 'string') return parsed.delayFlood;
+      }
+    } catch {
+      // ignore
+    }
+    return '2';
+  });
+  const [delayRollflood, setDelayRollflood] = useState<string>(() => {
+    try {
+      const raw = localStorage.getItem('migpy_flood_active_cfg_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { delayRollflood?: unknown };
+        if (typeof parsed.delayRollflood === 'string') return parsed.delayRollflood;
+      }
+    } catch {
+      // ignore
+    }
+    return '75';
+  });
+  const [delayFastroll, setDelayFastroll] = useState<string>(() => {
+    try {
+      const raw = localStorage.getItem('migpy_flood_active_cfg_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { delayFastroll?: unknown };
+        if (typeof parsed.delayFastroll === 'string') return parsed.delayFastroll;
+      }
+    } catch {
+      // ignore
+    }
+    return '50';
+  });
   const [presetName, setPresetName] = useState<string>('');
   const [presetFormat, setPresetFormat] = useState<'JSON' | 'TXT'>('JSON');
   const [savedPresets, setSavedPresets] = useState<SavedFloodPreset[]>(loadFloodPresets);
   const [showLoadDrawer, setShowLoadDrawer] = useState<boolean>(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem(
+        'migpy_flood_active_cfg_v1',
+        JSON.stringify({ messages, delayFlood, delayRollflood, delayFastroll })
+      );
+    } catch {
+      // ignore
+    }
+  }, [messages, delayFlood, delayRollflood, delayFastroll]);
 
   const readyCount = accounts.filter((a) => a.phase === 'ready').length;
   const totalAccounts = accounts.length;

@@ -42,8 +42,8 @@ interface AuthenticatedRequest extends express.Request {
 const SESSION_TOKEN_RE = /^[a-f0-9]{64}$/;
 const CLIENT_ID_RE = /^[a-zA-Z0-9_-]{16,128}$/;
 const MAX_SESSIONS = 200;
-const CLEAN_CLOSE_GRACE_MS = 3_000;
-const DISCONNECTED_SESSION_TTL_MS = 45_000;
+const CLEAN_CLOSE_GRACE_MS = 120_000;
+const DISCONNECTED_SESSION_TTL_MS = 30 * 60 * 1000;
 const IDLE_SESSION_TTL_MS = 6 * 60 * 60 * 1000;
 const WS_AUTH_TIMEOUT_MS = 10_000;
 const REAPER_INTERVAL_MS = 10_000;

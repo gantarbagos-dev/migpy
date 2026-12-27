@@ -22,6 +22,8 @@ interface ClientSession {
   cleanCloseTimer: ReturnType<typeof setTimeout> | null;
   backpressureTimer: ReturnType<typeof setTimeout> | null;
   pendingBackpressureSnapshot: unknown;
+  backpressureRetries: number;
+  flushSnapshot: (snapshot: unknown) => void;
   unsubscribe: () => void;
   createdAt: number;
   lastActivityAt: number;
@@ -47,6 +49,11 @@ const DISCONNECTED_SESSION_TTL_MS = 30 * 60 * 1000;
 const IDLE_SESSION_TTL_MS = 6 * 60 * 60 * 1000;
 const WS_AUTH_TIMEOUT_MS = 10_000;
 const REAPER_INTERVAL_MS = 10_000;
+const WS_BACKPRESSURE_HIGH_WATER_BYTES = 128 * 1024;
+const WS_BACKPRESSURE_CRITICAL_BYTES = 256 * 1024;
+const WS_BACKPRESSURE_BASE_DELAY_MS = 120;
+const WS_BACKPRESSURE_MAX_DELAY_MS = 1_000;
+const WS_BACKPRESSURE_MAX_RETRIES = 25;
 const FEATURE_LOCK_PIN = (process.env.FEATURE_LOCK_PIN || '080390').trim();
 
 function extractBearerToken(req: express.Request): string | null {
@@ -158,6 +165,15 @@ async function startServer(): Promise<void> {
     };
   })();
 
+  const clearBackpressure = (session: ClientSession): void => {
+    session.pendingBackpressureSnapshot = null;
+    session.backpressureRetries = 0;
+    if (session.backpressureTimer) {
+      clearTimeout(session.backpressureTimer);
+      session.backpressureTimer = null;
+    }
+  };
+
   const destroySession = async (sessionId: string): Promise<void> => {
     const session = sessions.get(sessionId);
     if (!session || session.destroyed) return;
@@ -167,11 +183,7 @@ async function startServer(): Promise<void> {
       clearTimeout(session.cleanCloseTimer);
       session.cleanCloseTimer = null;
     }
-    if (session.backpressureTimer) {
-      clearTimeout(session.backpressureTimer);
-      session.backpressureTimer = null;
-    }
-    session.pendingBackpressureSnapshot = null;
+    clearBackpressure(session);
     session.unsubscribe();
     const ws = session.activeWs;
     session.activeWs = null;
@@ -217,6 +229,8 @@ async function startServer(): Promise<void> {
       cleanCloseTimer: null,
       backpressureTimer: null,
       pendingBackpressureSnapshot: null,
+      backpressureRetries: 0,
+      flushSnapshot: () => {},
       unsubscribe: () => {},
       createdAt: now,
       lastActivityAt: now,
@@ -249,12 +263,26 @@ async function startServer(): Promise<void> {
     const sendWsSnapshot = (snapshot: unknown) => {
       const client = session.activeWs;
       if (session.destroyed || !client || client.readyState !== WebSocket.OPEN) {
-        session.pendingBackpressureSnapshot = null;
+        clearBackpressure(session);
         return;
       }
-      if (client.bufferedAmount > 128 * 1024) {
+      if (client.bufferedAmount > WS_BACKPRESSURE_HIGH_WATER_BYTES) {
         session.pendingBackpressureSnapshot = snapshot;
+        if (session.backpressureRetries >= WS_BACKPRESSURE_MAX_RETRIES) {
+          clearBackpressure(session);
+          try {
+            client.terminate();
+          } catch {
+            // ignore
+          }
+          return;
+        }
         if (!session.backpressureTimer) {
+          const delayMs = Math.min(
+            WS_BACKPRESSURE_MAX_DELAY_MS,
+            WS_BACKPRESSURE_BASE_DELAY_MS * Math.pow(2, Math.min(session.backpressureRetries, 4))
+          );
+          session.backpressureRetries += 1;
           session.backpressureTimer = setTimeout(() => {
             session.backpressureTimer = null;
             const pending = session.pendingBackpressureSnapshot;
@@ -262,15 +290,11 @@ async function startServer(): Promise<void> {
             if (pending !== null) {
               sendWsSnapshot(pending);
             }
-          }, 120);
+          }, delayMs);
         }
         return;
       }
-      session.pendingBackpressureSnapshot = null;
-      if (session.backpressureTimer) {
-        clearTimeout(session.backpressureTimer);
-        session.backpressureTimer = null;
-      }
+      clearBackpressure(session);
       if (!snapshot || typeof snapshot !== 'object') {
         return;
       }
@@ -315,6 +339,7 @@ async function startServer(): Promise<void> {
         // ignore send errors
       }
     };
+    session.flushSnapshot = sendWsSnapshot;
     session.unsubscribe = engine.subscribe((snapshot) => {
       sendWsSnapshot(snapshot);
     });
@@ -1136,6 +1161,7 @@ async function startServer(): Promise<void> {
 
           const prevWs = session.activeWs;
           if (prevWs && prevWs !== ws) {
+            clearBackpressure(session);
             session.activeWs = null;
             try {
               prevWs.close(4003, 'Superseded by new connection');
@@ -1148,6 +1174,7 @@ async function startServer(): Promise<void> {
           session.activeWs = ws;
           session.disconnectedAt = null;
           session.lastActivityAt = Date.now();
+          clearBackpressure(session);
 
           if (ws.readyState === WebSocket.OPEN) {
             const snap = session.engine.getSnapshot();
@@ -1157,10 +1184,14 @@ async function startServer(): Promise<void> {
               if (key === 'engineInstanceId' || key === 'snapshotSeq' || key === 'serverTimeMs') continue;
               nextFieldJson[key] = JSON.stringify(snapObj[key]) ?? 'undefined';
             }
-            ws.send(JSON.stringify({ type: 'snapshot', data: snap }));
-            session.lastSentInstanceId = typeof snapObj.engineInstanceId === 'string' ? snapObj.engineInstanceId : '';
-            session.lastSentSnapshotSeq = typeof snapObj.snapshotSeq === 'number' ? snapObj.snapshotSeq : 0;
-            session.lastSentFieldJson = nextFieldJson;
+            try {
+              ws.send(JSON.stringify({ type: 'snapshot', data: snap }));
+              session.lastSentInstanceId = typeof snapObj.engineInstanceId === 'string' ? snapObj.engineInstanceId : '';
+              session.lastSentSnapshotSeq = typeof snapObj.snapshotSeq === 'number' ? snapObj.snapshotSeq : 0;
+              session.lastSentFieldJson = nextFieldJson;
+            } catch {
+              // ignore send errors
+            }
           }
           return;
         }
@@ -1169,16 +1200,28 @@ async function startServer(): Promise<void> {
           if (!boundSession || boundSession.destroyed || boundSession.activeWs !== ws) return;
           if (ws.readyState === WebSocket.OPEN) {
             const snap = boundSession.engine.getSnapshot();
+            if (ws.bufferedAmount > WS_BACKPRESSURE_CRITICAL_BYTES) {
+              // Force full snapshot once buffer drains instead of piling onto a congested socket
+              boundSession.lastSentInstanceId = '';
+              boundSession.lastSentFieldJson = null;
+              boundSession.flushSnapshot(snap);
+              return;
+            }
+            clearBackpressure(boundSession);
             const snapObj = snap as unknown as Record<string, unknown>;
             const nextFieldJson: Record<string, string> = {};
             for (const key of Object.keys(snapObj)) {
               if (key === 'engineInstanceId' || key === 'snapshotSeq' || key === 'serverTimeMs') continue;
               nextFieldJson[key] = JSON.stringify(snapObj[key]) ?? 'undefined';
             }
-            ws.send(JSON.stringify({ type: 'snapshot', data: snap }));
-            boundSession.lastSentInstanceId = typeof snapObj.engineInstanceId === 'string' ? snapObj.engineInstanceId : '';
-            boundSession.lastSentSnapshotSeq = typeof snapObj.snapshotSeq === 'number' ? snapObj.snapshotSeq : 0;
-            boundSession.lastSentFieldJson = nextFieldJson;
+            try {
+              ws.send(JSON.stringify({ type: 'snapshot', data: snap }));
+              boundSession.lastSentInstanceId = typeof snapObj.engineInstanceId === 'string' ? snapObj.engineInstanceId : '';
+              boundSession.lastSentSnapshotSeq = typeof snapObj.snapshotSeq === 'number' ? snapObj.snapshotSeq : 0;
+              boundSession.lastSentFieldJson = nextFieldJson;
+            } catch {
+              // ignore send errors
+            }
           }
           return;
         }
@@ -1222,6 +1265,7 @@ async function startServer(): Promise<void> {
       boundSession = null;
       if (!session) return;
       if (session.activeWs === ws) {
+        clearBackpressure(session);
         session.activeWs = null;
         if (!session.destroyed) {
           session.disconnectedAt = Date.now();

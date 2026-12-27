@@ -461,7 +461,7 @@ export class MigPyEngine {
     timerKickAllMs: 2000,
     kickLimitPerSec: 50,
     delaySocketMs: 1,
-    delayTargetMs: 5,
+    delayTargetMs: 0,
     delayWingchunMs: 0,
     delayMs: 0,
     loopCount: 120,
@@ -3832,6 +3832,55 @@ export class MigPyEngine {
     return Math.min(150, Math.max(0, Math.round(oneWay + jitterBuf)));
   }
 
+  private computeLatencyAlignedWaitMs(
+    baseDelayMs: number,
+    roomId: string,
+    options?: {
+      mode?: 'countdown' | 'gap';
+      fromAcc?: InternalAccount | null;
+      toAcc?: InternalAccount | null;
+      prevLeadMs?: number | null;
+      sync?: KickSyncMetrics;
+    }
+  ): { effectiveMs: number; leadMs: number } {
+    if (!Number.isFinite(baseDelayMs) || baseDelayMs <= 0) {
+      return { effectiveMs: 0, leadMs: 0 };
+    }
+    const sync = options?.sync ?? this.getKickSyncMetrics(roomId);
+    const mode = options?.mode ?? 'countdown';
+    const roundSubMs = (val: number) => Math.max(0, Math.round(val * 10_000) / 10_000);
+
+    if (mode === 'countdown') {
+      const leadMs = options?.toAcc
+        ? this.getAccountKickLeadMs(options.toAcc, sync)
+        : (sync.leadMs ?? sync.oneWayMs);
+      const effectiveLead = Math.min(150, Math.max(0, leadMs));
+      return {
+        effectiveMs: roundSubMs(baseDelayMs - effectiveLead),
+        leadMs: effectiveLead,
+      };
+    }
+
+    const fromLead =
+      typeof options?.prevLeadMs === 'number' && Number.isFinite(options.prevLeadMs)
+        ? Math.min(150, Math.max(0, options.prevLeadMs))
+        : options?.fromAcc
+          ? this.getAccountKickLeadMs(options.fromAcc, sync)
+          : (sync.leadMs ?? sync.oneWayMs);
+    const toLead = options?.toAcc
+      ? this.getAccountKickLeadMs(options.toAcc, sync)
+      : (sync.leadMs ?? sync.oneWayMs);
+    const delta = toLead - fromLead; // >0 means next socket/wave is slower -> wait less; <0 means faster -> wait slightly more
+    const adjustment =
+      delta >= 0
+        ? -Math.min(delta, baseDelayMs)
+        : Math.min(-delta, Math.min(35, baseDelayMs * 0.5));
+    return {
+      effectiveMs: roundSubMs(baseDelayMs + adjustment),
+      leadMs: toLead,
+    };
+  }
+
   private applyLiveClockSkewToVoteTimer(): void {
     if (
       this.destroyed ||
@@ -6692,7 +6741,8 @@ export class MigPyEngine {
     }
     if (patch.kickMethod !== undefined) {
       const m = String(patch.kickMethod).trim().toLowerCase();
-      this.voteKickConfig.kickMethod = m === 'wingchun' ? 'wingchun' : 'rotary';
+      this.voteKickConfig.kickMethod =
+        m === 'wingchun' ? 'wingchun' : m === 'burst' ? 'burst' : 'rotary';
       if (this.voteKickConfig.kickMethod !== 'wingchun') {
         this.clearWingchunTrigger();
       }
@@ -7533,10 +7583,18 @@ export class MigPyEngine {
         }
         if (delaySocketMs > 0 && pairCount >= 2 && i < allSocks.length - 1) {
           pairCount = 0;
-          await waitPreciseMs(
-            delaySocketMs,
-            () => this.destroyed || this.voteKickConfig.kickMethod !== 'wingchun' || this.isTargetKicked(inTargetList)
-          );
+          const nextAcc = allSocks[i + 1];
+          const sockGap = this.computeLatencyAlignedWaitMs(delaySocketMs, expectedRoom, {
+            mode: 'gap',
+            fromAcc: acc,
+            toAcc: nextAcc,
+          });
+          if (sockGap.effectiveMs > 0) {
+            await waitPreciseMs(
+              sockGap.effectiveMs,
+              () => this.destroyed || this.voteKickConfig.kickMethod !== 'wingchun' || this.isTargetKicked(inTargetList)
+            );
+          }
         }
       }
       if (sentCount > 0) {
@@ -7544,7 +7602,11 @@ export class MigPyEngine {
           this.voteKickRun.sent += sentCount;
           this.voteKickRun.succeeded += sentCount;
         }
-        this.voteKickRun.lastResult = `Wingchun: ${sentCount} socket kick ${inTargetList} (delay ${delayMs}ms)`;
+        const leadTag =
+          wingchunLeadMs > 0 && effectiveDelayMs !== delayMs
+            ? ` (delay ${delayMs}ms, lead ${wingchunLeadMs}ms -> ${effectiveDelayMs}ms)`
+            : ` (delay ${delayMs}ms)`;
+        this.voteKickRun.lastResult = `Wingchun: ${sentCount} socket kick ${inTargetList}${leadTag}`;
         this.addLog({
           direction: 'send',
           accountId: 'duel-wingchun',
@@ -7552,21 +7614,40 @@ export class MigPyEngine {
           channel: 'UDP',
           opcode: MIGPY_OPCODES.OP_KICK,
           frameType: 'OP_KICK_WINGCHUN',
-          payload: { roomId: expectedRoom, target: inTargetList, delayWingchunMs: delayMs, sent: sentCount },
+          payload: {
+            roomId: expectedRoom,
+            target: inTargetList,
+            delayWingchunMs: delayMs,
+            effectiveDelayMs,
+            leadMs: wingchunLeadMs,
+            sent: sentCount,
+          },
         });
         this.scheduleFastEmit(16);
       }
     };
 
-    if (delayMs > 0) {
+    const wingchunWait = this.computeLatencyAlignedWaitMs(delayMs, expectedRoom, {
+      mode: 'countdown',
+    });
+    const wingchunLeadMs = wingchunWait.leadMs;
+    const effectiveDelayMs = Math.max(0, Math.round(wingchunWait.effectiveMs));
+
+    if (delayMs > 0 && effectiveDelayMs > 0) {
+      if (effectiveDelayMs > 200) {
+        this.maybeAutoPingRoom(expectedRoom, 5_000);
+      }
       this.wingchunHoldingTargets.add(dedupKey);
-      this.voteKickRun.lastResult = `Wingchun terdeteksi: ${inTargetList} (menunggu ${delayMs}ms)...`;
+      this.voteKickRun.lastResult =
+        wingchunLeadMs > 0
+          ? `Wingchun terdeteksi: ${inTargetList} (menunggu ${effectiveDelayMs}ms, delay ${delayMs}ms - lead ${wingchunLeadMs}ms)...`
+          : `Wingchun terdeteksi: ${inTargetList} (menunggu ${effectiveDelayMs}ms)...`;
       this.scheduleFastEmit(16);
       const timer = setTimeout(() => {
         this.wingchunTriggerTimers.delete(dedupKey);
         this.wingchunHoldingTargets.delete(dedupKey);
         void fireAllOnTarget();
-      }, delayMs);
+      }, effectiveDelayMs);
       this.wingchunTriggerTimers.set(dedupKey, timer);
     } else {
       void fireAllOnTarget();
@@ -8841,17 +8922,17 @@ export class MigPyEngine {
 
     const loops = Math.max(1, this.voteKickConfig.loopCount);
     const delaySocketMs = Math.max(0, this.voteKickConfig.delaySocketMs ?? 0);
-    const delayTargetMs = Math.max(0, this.voteKickConfig.delayTargetMs);
     const isAutoLoop = () => Boolean(this.voteKickConfig.autoKickLoop);
     const startDelayMs = options?.skipStartDelay ? 0 : Math.max(0, this.voteKickConfig.timerKickAllMs);
     const kickSyncAtStart = this.getKickSyncMetrics(roomId);
-    const rawStartLeadMs = kickSyncAtStart.oneWayMs;
-    const effectiveStartLeadMs =
-      startDelayMs > 0
-        ? Math.min(rawStartLeadMs, 120, Math.round(startDelayMs * 0.2))
-        : 0;
-    const effectiveStartDelayMs =
-      startDelayMs > 0 ? Math.max(0, startDelayMs - effectiveStartLeadMs) : 0;
+    const startWait = options?.skipStartDelay
+      ? { effectiveMs: 0, leadMs: 0 }
+      : this.computeLatencyAlignedWaitMs(startDelayMs, roomId, {
+          mode: 'countdown',
+          sync: kickSyncAtStart,
+        });
+    const effectiveStartLeadMs = startWait.leadMs;
+    const effectiveStartDelayMs = Math.max(0, Math.round(startWait.effectiveMs));
 
     const myRunId = ++this.voteKickRunId;
     const myVerifyEpoch = this.duelVerifyEpoch;
@@ -8943,7 +9024,12 @@ export class MigPyEngine {
         }
         this.voteKickRun.currentLoop = loop;
         this.voteKickRun.totalLoops = isAutoLoop() ? 0 : loops;
-        const methodLabel = this.voteKickConfig.kickMethod === 'wingchun' ? 'Wingchun' : 'Rotary';
+        const methodLabel =
+          this.voteKickConfig.kickMethod === 'wingchun'
+            ? 'Wingchun'
+            : this.voteKickConfig.kickMethod === 'burst'
+              ? 'Burst'
+              : 'Rotary';
         if (this.wingchunHoldingTargets.size === 0) {
           this.voteKickRun.lastResult = isAutoLoop()
             ? `Auto Loop #${loop} (${methodLabel})...`
@@ -9097,7 +9183,16 @@ export class MigPyEngine {
               }
               if (dispatched && pairSentCount >= 2 && i < orderedSockets.length - 1 && !stopCheck()) {
                 pairSentCount = 0;
-                await waitPreciseMs(delaySocketMs, stopCheck);
+                const nextAcc = orderedSockets[i + 1];
+                const sockGap = this.computeLatencyAlignedWaitMs(delaySocketMs, roomId, {
+                  mode: 'gap',
+                  fromAcc: acc,
+                  toAcc: nextAcc,
+                  sync: loopSync,
+                });
+                if (sockGap.effectiveMs > 0) {
+                  await waitPreciseMs(sockGap.effectiveMs, stopCheck);
+                }
               }
             }
             return sentAny;
@@ -9172,7 +9267,7 @@ export class MigPyEngine {
                 if (unheldLiveEnemy.length === 0) {
                   // All remaining targets are currently waiting on delayWingchunMs; do not interrupt delay.
                   sentAnyGlobalWave = true;
-                  await waitPreciseMs(Math.max(10, Math.min(50, delayTargetMs || 25)), stopRound);
+                  await waitPreciseMs(25, stopRound);
                 } else {
                   let pairSentCount = 0;
                   let sentAnyInLoop = false;
@@ -9202,7 +9297,16 @@ export class MigPyEngine {
                     }
                     if (delaySocketMs > 0 && dispatched && pairSentCount >= 2 && sIdx < orderedSockets.length - 1 && !stopRound()) {
                       pairSentCount = 0;
-                      await waitPreciseMs(delaySocketMs, stopRound);
+                      const nextAcc = orderedSockets[sIdx + 1];
+                      const sockGap = this.computeLatencyAlignedWaitMs(delaySocketMs, roomId, {
+                        mode: 'gap',
+                        fromAcc: acc,
+                        toAcc: nextAcc,
+                        sync: loopSync,
+                      });
+                      if (sockGap.effectiveMs > 0) {
+                        await waitPreciseMs(sockGap.effectiveMs, stopRound);
+                      }
                     }
                   }
                   this.scheduleFastEmit(loop === 1 ? 16 : 65);
@@ -9212,13 +9316,83 @@ export class MigPyEngine {
                   if (isLoopDoneByKick(activeTargetsSource, totalInRoom)) {
                     allCompletedByKick = true;
                   }
-                  if (!allCompletedByKick && !abortedNoSockets && delayTargetMs > 0 && !isDuelCancelled()) {
-                    await waitPreciseMs(delayTargetMs, stopRound);
+                  if (!allCompletedByKick && !abortedNoSockets && delaySocketMs > 0 && !isDuelCancelled()) {
+                    const kickGap = this.computeLatencyAlignedWaitMs(delaySocketMs, roomId, {
+                      mode: 'gap',
+                      prevLeadMs: loopSync.leadMs ?? loopSync.oneWayMs,
+                    });
+                    if (kickGap.effectiveMs > 0) {
+                      await waitPreciseMs(kickGap.effectiveMs, stopRound);
+                    }
                   }
                 }
               }
             } else if (!sentAnyGlobalWave) {
               allCompletedByKick = true;
+            }
+          } else if (this.voteKickConfig.kickMethod === 'burst') {
+            // Burst mode: ALL ready sockets kick Target 1 simultaneously (no inter-socket delay),
+            // wait delaySocketMs (DELAY KICK), then ALL ready sockets kick Target 2, wait DELAY KICK, etc.
+            const burstSockets = [...loopInRoom, ...loopFallback].filter(
+              (acc) => acc.phase === 'ready' && Boolean(acc.udpSocket)
+            );
+            if (enemyCount === 0) {
+              if (!sentAnyGlobalWave) {
+                allCompletedByKick = true;
+              }
+            } else if (burstSockets.length === 0) {
+              if (!sentAnyGlobalWave) abortedNoSockets = true;
+            } else {
+              for (let tIdx = 0; tIdx < enemyCount; tIdx++) {
+                if (stopRound()) break;
+                const target = pendingEnemyTargets[tIdx];
+                if (!target || this.isTargetKicked(target)) continue;
+
+                let sentAnyInTarget = false;
+                for (let sIdx = 0; sIdx < burstSockets.length; sIdx++) {
+                  if (stopRound() || this.isTargetKicked(target)) break;
+                  const acc = burstSockets[sIdx];
+                  if (acc.phase !== 'ready' || !acc.udpSocket) continue;
+                  try {
+                    if (dispatchBurstKick(acc, target)) {
+                      sentAnyInTarget = true;
+                      sentAnyGlobalWave = true;
+                    }
+                  } catch {
+                    this.voteKickRun.failed += 1;
+                  }
+                }
+                if (sentAnyInTarget) sentTargetSlots += 1;
+                this.scheduleFastEmit(loop === 1 && tIdx === 0 ? 16 : 65);
+
+                this.adaptiveThrottleHitsInLoop = 0;
+                this.adaptiveWavePenaltyMs = 0;
+
+                if (
+                  !sentAnyInTarget &&
+                  !sentAnyGlobalWave &&
+                  this.getActiveKickAccountsForRoom(roomId).length === 0
+                ) {
+                  abortedNoSockets = true;
+                  break;
+                }
+
+                if (isLoopDoneByKick(activeTargetsSource, totalInRoom)) {
+                  allCompletedByKick = true;
+                  break;
+                }
+
+                const hasNextTargetOrLoop = tIdx < enemyCount - 1 || isAutoLoop() || loop < loops;
+                if (sentAnyInTarget && hasNextTargetOrLoop && delaySocketMs > 0 && !isDuelCancelled()) {
+                  const kickGap = this.computeLatencyAlignedWaitMs(delaySocketMs, roomId, {
+                    mode: 'gap',
+                    prevLeadMs: loopSync.leadMs ?? loopSync.oneWayMs,
+                  });
+                  if (kickGap.effectiveMs > 0) {
+                    await waitPreciseMs(kickGap.effectiveMs, stopRound);
+                  }
+                }
+              }
             }
           } else {
             // Rotary Round-Robin: rotate target start index every loop and socket start slot
@@ -9263,8 +9437,14 @@ export class MigPyEngine {
               }
 
               const hasNextRound = roundIdx < enemyCount - 1;
-              if (sentAnyInRound && hasNextRound && delayTargetMs > 0 && !isDuelCancelled()) {
-                await waitPreciseMs(delayTargetMs, stopRound);
+              if (sentAnyInRound && hasNextRound && delaySocketMs > 0 && !isDuelCancelled()) {
+                const kickGap = this.computeLatencyAlignedWaitMs(delaySocketMs, roomId, {
+                  mode: 'gap',
+                  prevLeadMs: loopSync.leadMs ?? loopSync.oneWayMs,
+                });
+                if (kickGap.effectiveMs > 0) {
+                  await waitPreciseMs(kickGap.effectiveMs, stopRound);
+                }
               }
             }
           }
@@ -9650,7 +9830,17 @@ export class MigPyEngine {
           this.floodRun.statusText = `FLOOD aktif • Loop #${loopCount} • ${acc.username} kirim acak • ${this.floodRun.sentCount} terkirim`;
           this.scheduleEmit();
           if (delayFloodMs > 0) {
-            await this.sleepInterruptibleFlood(delayFloodMs, runId, floodStepStartNs);
+            const nextFloodAcc = readyAccounts[sockIdx];
+            const floodGap = this.computeLatencyAlignedWaitMs(delayFloodMs, roomId, {
+              mode: 'gap',
+              fromAcc: acc,
+              toAcc: nextFloodAcc,
+            });
+            if (floodGap.effectiveMs > 0) {
+              await this.sleepInterruptibleFlood(floodGap.effectiveMs, runId, floodStepStartNs);
+            } else {
+              await new Promise<void>((resolve) => setImmediate(resolve));
+            }
           } else {
             await new Promise<void>((resolve) => setImmediate(resolve));
           }
@@ -9677,7 +9867,17 @@ export class MigPyEngine {
           this.scheduleEmit();
 
           if (delayFastrollMs > 0) {
-            await this.sleepInterruptibleFlood(delayFastrollMs, runId);
+            const nextFastrollAcc = readyAccounts[(sockIdx + 1) % readyAccounts.length];
+            const fastrollGap = this.computeLatencyAlignedWaitMs(delayFastrollMs, roomId, {
+              mode: 'gap',
+              fromAcc: acc,
+              toAcc: nextFastrollAcc,
+            });
+            if (fastrollGap.effectiveMs > 0) {
+              await this.sleepInterruptibleFlood(fastrollGap.effectiveMs, runId);
+            } else {
+              await new Promise<void>((resolve) => setImmediate(resolve));
+            }
           } else {
             await new Promise<void>((resolve) => setImmediate(resolve));
           }
@@ -9712,9 +9912,18 @@ export class MigPyEngine {
           }
 
           if (entered && delayRollfloodMs > 0) {
-            this.floodRun.statusText = `ROLLFLOOD aktif • Loop #${loopCount} • Soket ${socketOrderNum} (${acc.username}) jeda ${delayRollfloodMs}ms...`;
+            const rollWait = this.computeLatencyAlignedWaitMs(delayRollfloodMs, roomId, {
+              mode: 'countdown',
+              toAcc: acc,
+            });
+            this.floodRun.statusText =
+              rollWait.leadMs > 0 && rollWait.effectiveMs !== delayRollfloodMs
+                ? `ROLLFLOOD aktif • Loop #${loopCount} • Soket ${socketOrderNum} (${acc.username}) jeda ${Math.round(rollWait.effectiveMs)}ms (lead ${rollWait.leadMs}ms)...`
+                : `ROLLFLOOD aktif • Loop #${loopCount} • Soket ${socketOrderNum} (${acc.username}) jeda ${delayRollfloodMs}ms...`;
             this.scheduleEmit();
-            await this.sleepInterruptibleFlood(delayRollfloodMs, runId);
+            if (rollWait.effectiveMs > 0) {
+              await this.sleepInterruptibleFlood(rollWait.effectiveMs, runId);
+            }
           }
 
           if (this.cancelFlood || this.destroyed || this.floodRunId !== runId) {

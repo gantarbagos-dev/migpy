@@ -10,6 +10,7 @@ import {
   FolderOpen,
   List,
   RotateCcw,
+  RotateCw,
   Save,
   Send,
   Shuffle,
@@ -17,7 +18,6 @@ import {
   Trash2,
   Users,
   UserX,
-  Waves,
   Zap,
 } from 'lucide-react';
 import type {
@@ -157,7 +157,7 @@ function normalizeDuelConfigPatch(raw: Record<string, unknown>): Partial<VoteKic
     out.targetOrder = raw.targetOrder;
   }
   if (raw.kickMethod !== undefined) {
-    out.kickMethod = 'wave';
+    out.kickMethod = 'rotary';
   }
   if (Array.isArray(raw.targets)) {
     out.targets = normalizeTargetList(raw.targets);
@@ -1744,11 +1744,9 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
             </span>
             <div className={`flex items-center gap-2.5 rounded-lg border px-3 py-2 ${theme.inputBg} ${theme.inputBorder}`}>
               <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-sky-500/50 bg-sky-500/15 text-sky-400">
-                <Waves className="h-3.5 w-3.5" />
+                <RotateCw className="h-3.5 w-3.5" />
               </span>
-              <div className="min-w-0">
-                <span className="block text-xs font-bold text-sky-400">Staggered Micro-Wave + Counter-Vote</span>
-              </div>
+              <span className="block text-xs font-bold text-sky-400">Rotary</span>
             </div>
           </div>
 

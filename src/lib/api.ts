@@ -637,7 +637,7 @@ const EMPTY_SNAPSHOT: MigPyEngineSnapshot = {
     delayMs: 0,
     loopCount: 120,
     targetOrder: 'ascending',
-    kickMethod: 'wave',
+    kickMethod: 'rotary',
     targets: [],
     whitelist: [],
     suicideEnabled: false,

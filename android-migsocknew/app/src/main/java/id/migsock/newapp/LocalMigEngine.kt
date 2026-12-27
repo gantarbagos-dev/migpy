@@ -191,8 +191,8 @@ class LocalMigEngine {
     @Volatile private var adaptiveWavePenaltyMs: Int = 0
     private val adaptiveThrottleHitsInLoop = java.util.concurrent.atomic.AtomicInteger(0)
     private val counterVoteThreats = ConcurrentHashMap<String, Pair<Long, Int>>()
-    private val ABSENT_OR_ALREADY_ERROR_RE = Regex("(NOT_IN_ROOM|NOT_IN_CHANNEL|ALREADY_VOTED|ALREADY_KICKED|IMMUNE)", RegexOption.IGNORE_CASE)
-    private val THROTTLE_ERROR_RE = Regex("(rate[\\s_-]*limit|too[\\s_-]*fast|slow[\\s_-]*down|flood|throttl|busy|try[\\s_-]*again|cooldown|limit[\\s_-]*exceed|vote_in_progress)", RegexOption.IGNORE_CASE)
+    private val ABSENT_OR_ALREADY_ERROR_RE = Regex("(NOT_IN_ROOM|NOT_IN_CHANNEL|ALREADY_VOTED|ALREADY_KICKED|VOTE_IN_PROGRESS|IMMUNE)", RegexOption.IGNORE_CASE)
+    private val THROTTLE_ERROR_RE = Regex("(rate[\\s_-]*limit|too[\\s_-]*fast|slow[\\s_-]*down|flood|throttl|busy|try[\\s_-]*again|cooldown|limit[\\s_-]*exceed)", RegexOption.IGNORE_CASE)
     private val VOTE_INITIATOR_PATTERNS = listOf(
         Regex("\\b(?:by|oleh|from|dari)\\s+@?([a-z0-9._-]{2,32})\\b", RegexOption.IGNORE_CASE),
         Regex("\\b@?([a-z0-9._-]{2,32})\\s+(?:has\\s+)?(?:started|initiated|called|opened|memulai)\\s+(?:a\\s+)?(?:vote|kick)", RegexOption.IGNORE_CASE),
@@ -3164,18 +3164,19 @@ class LocalMigEngine {
 
                 fun rotatedSockets(shiftBase: Int): List<InternalAccount> {
                     val out = ArrayList<InternalAccount>(totalSockets)
-                    if (hasLatencySpread || totalInRoom == 0) {
+                    val keepLatencySort = hasLatencySpread && sockDelay <= 0.0
+                    if (keepLatencySort || totalInRoom == 0) {
                         out.addAll(loopInRoom)
                     } else {
-                        val inShift = shiftBase % totalInRoom
+                        val inShift = ((shiftBase % totalInRoom) + totalInRoom) % totalInRoom
                         for (i in 0 until totalInRoom) {
                             out.add(loopInRoom[(i + inShift) % totalInRoom])
                         }
                     }
-                    if (hasLatencySpread || totalFallback == 0) {
+                    if (keepLatencySort || totalFallback == 0) {
                         out.addAll(loopFallback)
                     } else {
-                        val fbShift = shiftBase % totalFallback
+                        val fbShift = ((shiftBase % totalFallback) + totalFallback) % totalFallback
                         for (i in 0 until totalFallback) {
                             out.add(loopFallback[(i + fbShift) % totalFallback])
                         }
@@ -3196,6 +3197,7 @@ class LocalMigEngine {
                         votedSet = suicideVotedByKey.getOrPut("$roomKey|$lowerTarget") { ConcurrentHashMap.newKeySet() }
                         if (acc.id in votedSet) return false
                     }
+                    if (isTargetKicked(cleanTarget)) return false
                     val ok = sendKickCommand(acc, roomId, cleanTarget, "kicked by migsockteam", true)
                     if (isSuicideTarget && ok) {
                         votedSet?.add(acc.id)
@@ -3205,7 +3207,7 @@ class LocalMigEngine {
                     vkSent++
                     localSent++
                     if (ok) vkSucceeded++ else vkFailed++
-                    return true
+                    return ok
                 }
 
                 fun areAllTargetsDone(): Boolean {
@@ -3271,12 +3273,13 @@ class LocalMigEngine {
                             val target: String
                         )
 
+                        // Rotary Round-Robin: rotate target start index each loop and socket start slot
+                        // each target, while converging ALL ready sockets on the active target.
                         val enemyCount = pendingEnemyTargets.size
                         for (roundIdx in 0 until enemyCount) {
                             if (isCancelled() || allCompletedByKick) break
-                            val livePending = pendingEnemyTargets.filter { !isTargetKicked(it) }
-                            val liveCount = livePending.size
-                            if (liveCount == 0) break
+                            val target = pendingEnemyTargets[(loop - 1 + roundIdx) % enemyCount]
+                            if (isTargetKicked(target)) continue
 
                             val orderedSocks = rotatedSockets(loop + roundIdx - 1)
                             if (orderedSocks.isEmpty()) {
@@ -3285,15 +3288,12 @@ class LocalMigEngine {
                             }
 
                             var sentAnyInRound = false
-                            val rotateBase = (loop - 1 + roundIdx) % liveCount
                             val roundStartNs = System.nanoTime()
                             val useAlign = sockDelay <= 0.0 && hasLatencySpread && orderedSocks.size > 1
                             val sockDelayNs = if (sockDelay > 0.0) (sockDelay * 1_000_000.0).toLong() else 0L
                             val tasks = ArrayList<RoundSendTask>(orderedSocks.size)
 
                             for ((sIdx, acc) in orderedSocks.withIndex()) {
-                                val target = livePending[(rotateBase + sIdx) % liveCount]
-                                if (isTargetKicked(target)) continue
                                 val offsetNs = if (sockDelay > 0.0) {
                                     sIdx * sockDelayNs
                                 } else if (useAlign) {
@@ -3327,9 +3327,9 @@ class LocalMigEngine {
 
                             val throttleHits = adaptiveThrottleHitsInLoop.getAndSet(0)
                             if (throttleHits > 0) {
-                                adaptiveWavePenaltyMs = min(80, adaptiveWavePenaltyMs + min(18, throttleHits * 6))
+                                adaptiveWavePenaltyMs = min(50, adaptiveWavePenaltyMs + min(12, throttleHits * 4))
                             } else if (adaptiveWavePenaltyMs > 0) {
-                                adaptiveWavePenaltyMs = max(0, adaptiveWavePenaltyMs - 3)
+                                adaptiveWavePenaltyMs = max(0, adaptiveWavePenaltyMs - 4)
                             }
 
                             if (!sentAnyInRound && !sentAnyGlobalWave && getSortedReadyAccounts().isEmpty()) {

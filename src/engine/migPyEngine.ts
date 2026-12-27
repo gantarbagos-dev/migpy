@@ -159,9 +159,9 @@ async function waitPreciseMs(
   shouldCancel: () => boolean,
   anchorStartNs?: bigint
 ): Promise<void> {
-  if (ms <= 0 || shouldCancel()) return;
+  if (!Number.isFinite(ms) || ms <= 0 || shouldCancel()) return;
   const startNs = anchorStartNs ?? process.hrtime.bigint();
-  const targetNs = startNs + BigInt(Math.round(ms * 1_000_000));
+  const targetNs = startNs + BigInt(Math.max(0, Math.round(ms * 1_000_000)));
 
   while (!shouldCancel()) {
     const remainingNs = targetNs - process.hrtime.bigint();
@@ -7077,8 +7077,8 @@ export class MigPyEngine {
     this.voteKickRun.lastResult = formatted;
     if (
       this.voteKickRun.running &&
-      !/(NOT_IN_ROOM|NOT_IN_CHANNEL|ALREADY_VOTED|ALREADY_KICKED|IMMUNE)/i.test(msg) &&
-      /(rate[\s_-]*limit|too[\s_-]*fast|slow[\s_-]*down|flood|throttl|busy|try[\s_-]*again|cooldown|limit[\s_-]*exceed|vote_in_progress)/i.test(
+      !/(NOT_IN_ROOM|NOT_IN_CHANNEL|ALREADY_VOTED|ALREADY_KICKED|VOTE_IN_PROGRESS|IMMUNE)/i.test(msg) &&
+      /(rate[\s_-]*limit|too[\s_-]*fast|slow[\s_-]*down|flood|throttl|busy|try[\s_-]*again|cooldown|limit[\s_-]*exceed)/i.test(
         msg
       )
     ) {
@@ -8884,7 +8884,7 @@ export class MigPyEngine {
         }
 
         const getRotatedSlotAccount = (inShift: number, fbShift: number, idx: number): InternalAccount => {
-          if (hasLatencySpread) {
+          if (hasLatencySpread && delaySocketMs <= 0) {
             if (idx < totalInRoom) return loopInRoom[idx];
             return loopFallback[idx - totalInRoom];
           }
@@ -9023,124 +9023,39 @@ export class MigPyEngine {
           const stopRound = () =>
             isDuelCancelled() || isLoopDoneByKick(activeTargetsSource, totalInRoom);
 
-          // Rotary Round-Robin matrix:
-          // In pass r (0..M-1), socket s targets enemy[(s + r + loop - 1) % M].
-          // Every socket visits every enemy target exactly once per loop while load spreads evenly.
+          // Rotary Round-Robin: rotate target start index every loop and socket start slot
+          // every target, while converging ALL ready sockets on the active target so votes
+          // never get scattered/stalled by VOTE_IN_PROGRESS room locks.
           for (let roundIdx = 0; roundIdx < enemyCount; roundIdx++) {
             if (stopRound()) break;
-            const livePending = pendingEnemyTargets.filter((t) => !this.isTargetKicked(t));
-            const liveCount = livePending.length;
-            if (liveCount === 0) break;
+            const target = pendingEnemyTargets[(loop - 1 + roundIdx) % enemyCount];
+            if (!target || this.isTargetKicked(target)) continue;
 
             const [inShift, fbShift] = computeShifts(loop + roundIdx - 1);
-            const orderedSockets: InternalAccount[] = [];
-            for (let sockIdx = 0; sockIdx < loopTotalAccounts; sockIdx++) {
-              const acc = getRotatedSlotAccount(inShift, fbShift, sockIdx);
-              if (acc.phase !== 'ready' || !acc.udpSocket) continue;
-              orderedSockets.push(acc);
-            }
-            if (orderedSockets.length === 0) {
-              if (!sentAnyGlobalWave) {
-                abortedNoSockets = true;
-              }
-              break;
-            }
-
             let sentAnyInRound = false;
-            const roundTargetSentFlags = new Set<string>();
-            const rotateBase = (loop - 1 + roundIdx) % liveCount;
-
-            if (delaySocketMs > 0) {
-              for (let sIdx = 0; sIdx < orderedSockets.length; sIdx++) {
-                if (stopRound()) break;
-                const acc = orderedSockets[sIdx];
-                if (acc.phase !== 'ready' || !acc.udpSocket) continue;
-                const target = livePending[(rotateBase + sIdx) % liveCount];
-                if (this.isTargetKicked(target)) continue;
-                let dispatched = false;
-                try {
-                  if (dispatchBurstKick(acc, target)) {
-                    dispatched = true;
-                    sentAnyInRound = true;
-                    sentAnyGlobalWave = true;
-                    roundTargetSentFlags.add(target);
-                  }
-                } catch {
-                  this.voteKickRun.failed += 1;
-                }
-                if (dispatched && sIdx < orderedSockets.length - 1 && !stopRound()) {
-                  await waitPreciseMs(delaySocketMs, stopRound);
-                }
+            const sentTarget = await fireAlignedTargetBurst(
+              target,
+              inShift,
+              fbShift,
+              delaySocketMs <= 0,
+              () => stopRound() || this.isTargetKicked(target),
+              () => {
+                sentAnyInRound = true;
+                sentAnyGlobalWave = true;
               }
-            } else {
-              // Align sockets once per round-robin pass by p75 RTT lead (outlier-resistant)
-              const sortedLeads = orderedSockets
-                .map((a) => leadByAccId.get(a.id) ?? 0)
-                .sort((a, b) => a - b);
-              const anchorLead =
-                sortedLeads.length >= 3
-                  ? sortedLeads[Math.min(sortedLeads.length - 1, Math.floor((sortedLeads.length - 1) * 0.75))]
-                  : sortedLeads[sortedLeads.length - 1] ?? 0;
-              const lowLead = sortedLeads[0] ?? anchorLead;
-              const adaptiveMaxAlignMs = Math.min(
-                40,
-                Math.max(12, Math.round(Math.max(0, anchorLead - lowLead) * 0.85))
-              );
-              const cappedSpread = Math.min(adaptiveMaxAlignMs, Math.max(0, anchorLead - lowLead));
-              const useAlignWaits = cappedSpread >= 2 && orderedSockets.length > 1;
-              const delayedTasks: Array<Promise<void>> = [];
-
-              for (let sIdx = 0; sIdx < orderedSockets.length; sIdx++) {
-                if (stopRound()) break;
-                const acc = orderedSockets[sIdx];
-                const target = livePending[(rotateBase + sIdx) % liveCount];
-                if (this.isTargetKicked(target)) continue;
-                const accLead = leadByAccId.get(acc.id) ?? 0;
-                const offsetMs = useAlignWaits
-                  ? Math.min(adaptiveMaxAlignMs, Math.max(0, anchorLead - accLead))
-                  : 0;
-                const fireOne = () => {
-                  if (stopRound() || acc.phase !== 'ready' || !acc.udpSocket || this.isTargetKicked(target)) {
-                    return;
-                  }
-                  try {
-                    if (dispatchBurstKick(acc, target)) {
-                      sentAnyInRound = true;
-                      sentAnyGlobalWave = true;
-                      roundTargetSentFlags.add(target);
-                    }
-                  } catch {
-                    this.voteKickRun.failed += 1;
-                  }
-                };
-                if (offsetMs >= 2) {
-                  delayedTasks.push(
-                    (async () => {
-                      await waitPreciseMs(offsetMs, stopRound);
-                      fireOne();
-                    })()
-                  );
-                } else {
-                  fireOne();
-                }
-              }
-              if (delayedTasks.length > 0) {
-                await Promise.all(delayedTasks);
-              }
-            }
-
-            sentTargetSlots += roundTargetSentFlags.size;
+            );
+            if (sentTarget) sentTargetSlots += 1;
             this.scheduleFastEmit(loop === 1 && roundIdx === 0 ? 16 : 65);
 
-            // Adaptive pacing per round-robin pass
+            // Adaptive pacing only on genuine rate-limit/throttle hits
             if (this.adaptiveThrottleHitsInLoop > 0) {
               this.adaptiveWavePenaltyMs = Math.min(
-                80,
-                this.adaptiveWavePenaltyMs + Math.min(18, this.adaptiveThrottleHitsInLoop * 6)
+                50,
+                this.adaptiveWavePenaltyMs + Math.min(12, this.adaptiveThrottleHitsInLoop * 4)
               );
               this.adaptiveThrottleHitsInLoop = 0;
             } else if (this.adaptiveWavePenaltyMs > 0) {
-              this.adaptiveWavePenaltyMs = Math.max(0, this.adaptiveWavePenaltyMs - 3);
+              this.adaptiveWavePenaltyMs = Math.max(0, this.adaptiveWavePenaltyMs - 4);
             }
 
             if (
@@ -9161,6 +9076,12 @@ export class MigPyEngine {
             const roundGapMs = delayTargetMs + this.adaptiveWavePenaltyMs;
             if (sentAnyInRound && hasNextRound && roundGapMs > 0 && !isDuelCancelled()) {
               await waitPreciseMs(roundGapMs, stopRound);
+            }
+          }
+          if (!sentAnyGlobalWave && !allCompletedByKick && !abortedNoSockets && !isDuelCancelled()) {
+            const hasRemainingTarget = pendingEnemyTargets.some((t) => !this.isTargetKicked(t));
+            if (!hasRemainingTarget) {
+              allCompletedByKick = true;
             }
           }
           if (allCompletedByKick || abortedNoSockets) break;

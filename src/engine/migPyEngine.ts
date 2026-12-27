@@ -490,9 +490,8 @@ export class MigPyEngine {
   private adaptiveWavePenaltyMs = 0;
   private adaptiveThrottleHitsInLoop = 0;
   private counterVoteThreats = new Map<string, { username: string; lastAtMs: number; score: number }>();
-  private wingchunTriggerTimer: ReturnType<typeof setTimeout> | null = null;
-  private lastWingchunKey = '';
-  private lastWingchunAtMs = 0;
+  private wingchunTriggerTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private lastWingchunAtByKey = new Map<string, number>();
   private kickedTargets = new Map<string, string>();
   private kickAttemptedByRoom = new Map<string, Set<string>>();
   private targetAbsentSocketsByRoom = new Map<string, Set<string>>();
@@ -6649,6 +6648,7 @@ export class MigPyEngine {
         : '';
       const nextKey = nextRoom ? this.getSuicideRoomKey(nextRoom) : '';
       if (prevKey && nextKey && prevKey !== nextKey) {
+        this.clearWingchunTrigger();
         this.clearAutoSuicideRetryTimers();
         this.activeEnemyVoteOnSquad.clear();
         this.lastAutoSuicideAtByRoomTarget.clear();
@@ -6689,9 +6689,8 @@ export class MigPyEngine {
     if (patch.kickMethod !== undefined) {
       const m = String(patch.kickMethod).trim().toLowerCase();
       this.voteKickConfig.kickMethod = m === 'wingchun' ? 'wingchun' : 'rotary';
-      if (this.voteKickConfig.kickMethod !== 'wingchun' && this.wingchunTriggerTimer) {
-        clearTimeout(this.wingchunTriggerTimer);
-        this.wingchunTriggerTimer = null;
+      if (this.voteKickConfig.kickMethod !== 'wingchun') {
+        this.clearWingchunTrigger();
       }
     }
     if (Array.isArray(patch.targets)) {
@@ -7437,10 +7436,11 @@ export class MigPyEngine {
   }
 
   private clearWingchunTrigger(): void {
-    if (this.wingchunTriggerTimer) {
-      clearTimeout(this.wingchunTriggerTimer);
-      this.wingchunTriggerTimer = null;
+    for (const timer of this.wingchunTriggerTimers.values()) {
+      clearTimeout(timer);
     }
+    this.wingchunTriggerTimers.clear();
+    this.lastWingchunAtByKey.clear();
   }
 
   private tryScheduleWingchunCounterKick(roomId: string, detectedTarget: string): void {
@@ -7456,20 +7456,36 @@ export class MigPyEngine {
     const isSelf = Array.from(this.accounts.values()).some((a) => a.username.toLowerCase() === lowerTarget);
     if (isSelf) return;
 
-    const roomKey = this.normalizeRoomKey(roomId || this.voteKickConfig.roomId).replace(/[\s-]+/g, '-');
+    const rawRoom = roomId.trim();
+    const rawRoomLower = rawRoom.toLowerCase();
+    const usableRoom =
+      rawRoom && rawRoomLower !== 'unknown' && rawRoomLower !== 'system'
+        ? rawRoom
+        : this.voteKickConfig.roomId.trim();
+    const expectedRoom = this.resolveRoomIdFromActiveSockets(usableRoom);
+    if (!expectedRoom) return;
+
+    const roomKey = this.normalizeRoomKey(expectedRoom).replace(/[\s-]+/g, '-');
     const dedupKey = `${roomKey}|${lowerTarget}`;
     const nowMs = Date.now();
-    if (this.lastWingchunKey === dedupKey && nowMs - this.lastWingchunAtMs < 5_000) {
+    for (const [k, ts] of this.lastWingchunAtByKey.entries()) {
+      if (nowMs - ts >= 5_000) this.lastWingchunAtByKey.delete(k);
+    }
+    const prevAtMs = this.lastWingchunAtByKey.get(dedupKey) ?? 0;
+    if (prevAtMs > 0 && nowMs - prevAtMs < 5_000) {
       return;
     }
-    this.lastWingchunKey = dedupKey;
-    this.lastWingchunAtMs = nowMs;
+    this.lastWingchunAtByKey.set(dedupKey, nowMs);
 
     const delayMs = Math.max(0, Math.min(600_000, Math.floor(this.voteKickConfig.delayWingchunMs ?? 0)));
-    const expectedRoom = this.resolveRoomIdFromActiveSockets(roomId || this.voteKickConfig.roomId);
     const delaySocketMs = Math.max(0, this.voteKickConfig.delaySocketMs ?? 0);
 
-    this.clearWingchunTrigger();
+    const prevTimer = this.wingchunTriggerTimers.get(dedupKey);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+      this.wingchunTriggerTimers.delete(dedupKey);
+    }
+
     const fireAllOnTarget = async () => {
       if (this.destroyed || this.voteKickConfig.kickMethod !== 'wingchun' || this.isTargetKicked(inTargetList)) {
         return;
@@ -7528,10 +7544,11 @@ export class MigPyEngine {
     if (delayMs > 0) {
       this.voteKickRun.lastResult = `Wingchun terdeteksi: ${inTargetList} (menunggu ${delayMs}ms)...`;
       this.scheduleFastEmit(16);
-      this.wingchunTriggerTimer = setTimeout(() => {
-        this.wingchunTriggerTimer = null;
+      const timer = setTimeout(() => {
+        this.wingchunTriggerTimers.delete(dedupKey);
         void fireAllOnTarget();
       }, delayMs);
+      this.wingchunTriggerTimers.set(dedupKey, timer);
     } else {
       void fireAllOnTarget();
     }
@@ -7608,9 +7625,11 @@ export class MigPyEngine {
       isStrictlyLongerVote ||
       isRestartedSameTargetVote;
 
+    if (params.target) {
+      this.tryScheduleWingchunCounterKick(effectiveRoom || resolvedIncomingRoom, params.target);
+    }
     if (params.target && !this.isOwnSquadVoteInitiator(params.eventText)) {
       this.recordCounterVoteThreatFromText(params.eventText, 2);
-      this.tryScheduleWingchunCounterKick(resolvedIncomingRoom, params.target);
       this.tryAutoSuicideAssist(
         resolvedIncomingRoom,
         params.target,
@@ -9131,16 +9150,20 @@ export class MigPyEngine {
               } else {
                 let pairSentCount = 0;
                 let sentAnyInLoop = false;
+                let liveTargetCursor = 0;
                 for (let sIdx = 0; sIdx < orderedSockets.length; sIdx++) {
                   if (stopRound()) break;
                   const acc = orderedSockets[sIdx];
                   if (acc.phase !== 'ready' || !acc.udpSocket) continue;
-                  const target = liveEnemy[sIdx % liveCount];
-                  if (!target || this.isTargetKicked(target)) continue;
+                  const liveNow = pendingEnemyTargets.filter((t) => !this.isTargetKicked(t));
+                  if (liveNow.length === 0) break;
+                  const target = liveNow[liveTargetCursor % liveNow.length];
+                  if (!target) continue;
                   let dispatched = false;
                   try {
                     if (dispatchBurstKick(acc, target)) {
                       dispatched = true;
+                      liveTargetCursor += 1;
                       pairSentCount += 1;
                       sentAnyInLoop = true;
                       sentAnyGlobalWave = true;
@@ -12793,6 +12816,7 @@ export class MigPyEngine {
     if (this.destroyed) return;
     this.destroyed = true;
     this.cancelVoteKick = true;
+    this.clearWingchunTrigger();
     this.voteKickRun.running = false;
     this.duelVerifyEpoch += 1;
     if (this.duelPostRunVerifyTimer) {

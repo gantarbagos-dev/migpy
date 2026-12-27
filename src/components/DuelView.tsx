@@ -1930,10 +1930,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                     focusedFieldRef.current = 'delayWingchunMs';
                   }}
                   onChange={(e) => handleNumericDraftChange('delayWingchunMs', e.target.value)}
-                  onBlur={() => {
-                    focusedFieldRef.current = null;
-                    flushDirtyNumericPatch();
-                  }}
+                  onBlur={() => handleNumericBlur('delayWingchunMs')}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.currentTarget.blur();

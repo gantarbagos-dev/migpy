@@ -1748,9 +1748,6 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
               </span>
               <div className="min-w-0">
                 <span className="block text-xs font-bold text-sky-400">Staggered Micro-Wave + Counter-Vote</span>
-                <span className={`block text-[10px] leading-snug ${theme.textMuted}`}>
-                  Batch adaptif 3→2→1 target dengan jeda rapat &amp; prioritas otomatis pemicu vote musuh.
-                </span>
               </div>
             </div>
           </div>

@@ -8708,9 +8708,9 @@ export class MigPyEngine {
       lastResult:
         effectiveStartDelayMs > 0
           ? effectiveStartDelayMs !== startDelayMs
-            ? `Menunggu ${effectiveStartDelayMs}ms (timer ${startDelayMs}ms - lead ${effectiveStartLeadMs}ms) sebelum ${this.voteKickConfig.kickMethod.toUpperCase()} (${isAutoLoop() ? 'AUTO' : `${loops} loop`})...`
-            : `Menunggu timer ${effectiveStartDelayMs}ms sebelum ${this.voteKickConfig.kickMethod.toUpperCase()} (${isAutoLoop() ? 'AUTO' : `${loops} loop`})...`
-          : `Menjalankan ${this.voteKickConfig.kickMethod.toUpperCase()} OP_KICK (${isAutoLoop() ? 'AUTO sampai target habis' : `${loops} loop`})...`,
+            ? `Menunggu ${effectiveStartDelayMs}ms (timer ${startDelayMs}ms - lead ${effectiveStartLeadMs}ms) sebelum MICRO-WAVE + CV (${isAutoLoop() ? 'AUTO' : `${loops} loop`})...`
+            : `Menunggu timer ${effectiveStartDelayMs}ms sebelum MICRO-WAVE + CV (${isAutoLoop() ? 'AUTO' : `${loops} loop`})...`
+          : `Menjalankan MICRO-WAVE + CV OP_KICK (${isAutoLoop() ? 'AUTO sampai target habis' : `${loops} loop`})...`,
     };
     this.scheduleFastEmit(0);
 
@@ -8779,8 +8779,8 @@ export class MigPyEngine {
         this.voteKickRun.currentLoop = loop;
         this.voteKickRun.totalLoops = isAutoLoop() ? 0 : loops;
         this.voteKickRun.lastResult = isAutoLoop()
-          ? `Auto Loop putaran #${loop} (${this.voteKickConfig.kickMethod})...`
-          : `Putaran ${loop}/${loops} (${this.voteKickConfig.kickMethod})...`;
+          ? `Auto Loop putaran #${loop} (MicroWave + CV)...`
+          : `Putaran ${loop}/${loops} (MicroWave + CV)...`;
         this.scheduleFastEmit(loop === 1 ? 16 : 75);
 
         const baseOrderedTargets = orderTargets(activeLoopTargets, this.voteKickConfig.targetOrder);

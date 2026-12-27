@@ -3081,7 +3081,7 @@ class LocalMigEngine {
         val startDelayMs = if (skipStartDelay) 0L else vkTimerKickAllMs.coerceAtLeast(0L)
         if (startDelayMs > 0L) {
             vkCurrentLoop = 0
-            vkLastResult = "Menunggu timer ${startDelayMs}ms sebelum ${vkKickMethod.uppercase(Locale.US)} (${if (vkAutoKickLoop) "AUTO" else "$vkLoopCount loop"})..."
+            vkLastResult = "Menunggu timer ${startDelayMs}ms sebelum MICRO-WAVE + CV (${if (vkAutoKickLoop) "AUTO" else "$vkLoopCount loop"})..."
             scheduleEmit(25L)
             val endWait = System.currentTimeMillis() + startDelayMs
             while (!destroyed.get() && !cancelVoteKick.get() && voteKickRunId.get() == myRunId) {
@@ -3441,7 +3441,7 @@ class LocalMigEngine {
         vkCurrentLoop = if (!skipStartDelay && vkTimerKickAllMs > 0L) 0 else 1
         vkTotalLoops = if (vkAutoKickLoop) 0 else vkLoopCount
         vkStartedAt = nowIso()
-        vkLastResult = "Menjalankan ${vkKickMethod.uppercase(Locale.US)} OP_KICK..."
+        vkLastResult = "Menjalankan MICRO-WAVE + CV OP_KICK..."
         emitNow()
 
         workerExecutor.execute {

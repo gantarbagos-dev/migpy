@@ -1747,9 +1747,9 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                 <Waves className="h-3.5 w-3.5" />
               </span>
               <div className="min-w-0">
-                <span className="block text-xs font-bold text-sky-400">Wave</span>
+                <span className="block text-xs font-bold text-sky-400">Staggered Micro-Wave + Counter-Vote</span>
                 <span className={`block text-[10px] leading-snug ${theme.textMuted}`}>
-                  Tembak hingga 10 target sekaligus dalam satu gelombang tanpa antre per target.
+                  Batch adaptif 3→2→1 target dengan jeda rapat &amp; prioritas otomatis pemicu vote musuh.
                 </span>
               </div>
             </div>

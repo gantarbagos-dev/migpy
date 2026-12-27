@@ -488,6 +488,7 @@ export class MigPyEngine {
   private voteKickRunServerError: string | null = null;
   private adaptiveWavePenaltyMs = 0;
   private adaptiveThrottleHitsInLoop = 0;
+  private counterVoteThreats = new Map<string, { username: string; lastAtMs: number; score: number }>();
   private kickedTargets = new Map<string, string>();
   private kickAttemptedByRoom = new Map<string, Set<string>>();
   private targetAbsentSocketsByRoom = new Map<string, Set<string>>();
@@ -3314,6 +3315,11 @@ export class MigPyEngine {
         const matchedExplicitSquad = explicitJsonTarget
           ? this.isOwnSquadAccount(explicitJsonTarget)
           : undefined;
+        if (!isSelfInitiatedJson && initiatorCand) {
+          this.recordCounterVoteThreat(initiatorCand, 2);
+        } else if (!isSelfInitiatedJson && evMsgText) {
+          this.recordCounterVoteThreatFromText(evMsgText, 1);
+        }
         if (matchedExplicitSquad) {
           const synthText =
             evMsgText ||
@@ -3335,6 +3341,9 @@ export class MigPyEngine {
           });
         }
       } else if (!isSelfInitiatedJson && evMsgText) {
+        if (hasVoteKickHint) {
+          this.recordCounterVoteThreatFromText(evMsgText, 1);
+        }
         this.tryDetectAndSuicideSquadTarget(roomId, evMsgText, acc, {
           forceVoteContext: hasVoteKickHint,
         });
@@ -7345,6 +7354,63 @@ export class MigPyEngine {
     return { durationMs, target };
   }
 
+  private recordCounterVoteThreat(rawUser: string, weight = 1): void {
+    const clean = rawUser.trim().replace(/^@+/, '');
+    const lower = clean.toLowerCase();
+    if (!lower || !/^[a-z0-9._-]{2,32}$/.test(lower)) return;
+    if (
+      /^(someone|anyone|everyone|nobody|user|player|member|room|channel|system|admin|server|vote|votes|voting|kick|kicked|the|you|has|was|for|from|oleh|dari)$/.test(
+        lower
+      )
+    ) {
+      return;
+    }
+    if (this.isOwnSquadAccount(lower)) return;
+    const isWhitelisted = this.voteKickConfig.whitelist.some(
+      (w) => w.trim().toLowerCase() === lower
+    );
+    if (isWhitelisted) return;
+
+    const nowMs = Date.now();
+    // Prune expired threats (>90s)
+    for (const [k, v] of this.counterVoteThreats.entries()) {
+      if (nowMs - v.lastAtMs > 90_000) this.counterVoteThreats.delete(k);
+    }
+    const existing = this.counterVoteThreats.get(lower);
+    this.counterVoteThreats.set(lower, {
+      username: clean,
+      lastAtMs: nowMs,
+      score: Math.min(20, (existing?.score ?? 0) + Math.max(1, weight)),
+    });
+    if (this.counterVoteThreats.size > 64) {
+      let oldestKey: string | null = null;
+      let oldestAt = Infinity;
+      for (const [k, v] of this.counterVoteThreats.entries()) {
+        if (v.lastAtMs < oldestAt) {
+          oldestAt = v.lastAtMs;
+          oldestKey = k;
+        }
+      }
+      if (oldestKey) this.counterVoteThreats.delete(oldestKey);
+    }
+  }
+
+  private recordCounterVoteThreatFromText(text: string, weight = 1): void {
+    if (!text) return;
+    const patterns = [
+      /\b(?:by|oleh|from|dari)\s+@?([a-z0-9._-]{2,32})\b/i,
+      /\b@?([a-z0-9._-]{2,32})\s+(?:has\s+)?(?:started|initiated|called|opened|memulai)\s+(?:a\s+)?(?:vote|kick)/i,
+      /\b@?([a-z0-9._-]{2,32})\s+(?:voted|votes|voting)\s+(?:to\s+)?kick/i,
+    ];
+    for (const re of patterns) {
+      const m = re.exec(text);
+      if (m && m[1]) {
+        this.recordCounterVoteThreat(m[1], weight);
+        return;
+      }
+    }
+  }
+
   private handleDetectedServerVoteKick(params: {
     acc: InternalAccount;
     roomId: string;
@@ -7417,6 +7483,7 @@ export class MigPyEngine {
       isRestartedSameTargetVote;
 
     if (params.target && !this.isOwnSquadVoteInitiator(params.eventText)) {
+      this.recordCounterVoteThreatFromText(params.eventText, 2);
       this.tryAutoSuicideAssist(
         resolvedIncomingRoom,
         params.target,
@@ -8717,17 +8784,42 @@ export class MigPyEngine {
         this.scheduleFastEmit(loop === 1 ? 16 : 75);
 
         const baseOrderedTargets = orderTargets(activeLoopTargets, this.voteKickConfig.targetOrder);
-        // Prioritize active enemy-targeted squad suicide targets ahead of enemy targets during Kick All
+        // Prioritize active enemy-targeted squad suicide targets first, then Counter-Vote enemy voters!
         const suicidePriorityTargets = baseOrderedTargets.filter((t) =>
           liveSelfSet.has(t.trim().toLowerCase())
         );
-        const enemyOrderedTargets = baseOrderedTargets.filter(
+        const rawEnemyOrderedTargets = baseOrderedTargets.filter(
           (t) => !liveSelfSet.has(t.trim().toLowerCase())
         );
+        const cvNowMs = Date.now();
+        const counterVoteEntries: Array<{ target: string; score: number; lastAtMs: number }> = [];
+        const nonThreatEnemies: string[] = [];
+        for (const t of rawEnemyOrderedTargets) {
+          const threat = this.counterVoteThreats.get(t.trim().toLowerCase());
+          if (threat && cvNowMs - threat.lastAtMs <= 90_000) {
+            counterVoteEntries.push({ target: t, score: threat.score, lastAtMs: threat.lastAtMs });
+          } else {
+            nonThreatEnemies.push(t);
+          }
+        }
+        counterVoteEntries.sort((a, b) => b.score - a.score || b.lastAtMs - a.lastAtMs);
+        const enemyOrderedTargets =
+          counterVoteEntries.length > 0
+            ? [...counterVoteEntries.map((e) => e.target), ...nonThreatEnemies]
+            : rawEnemyOrderedTargets;
+        const counterVoteCount = counterVoteEntries.length;
         const orderedTargets =
           suicidePriorityTargets.length > 0
             ? [...suicidePriorityTargets, ...enemyOrderedTargets]
             : baseOrderedTargets;
+        const currentMicroWaveBatch =
+          this.adaptiveWavePenaltyMs >= 30 ? 1 : this.adaptiveWavePenaltyMs > 0 ? 2 : 3;
+        const cvLiveTag = counterVoteCount > 0 ? ` · CV ${counterVoteCount}` : '';
+        const adaptLiveTag =
+          this.adaptiveWavePenaltyMs > 0 ? ` · Adaptive +${this.adaptiveWavePenaltyMs}ms` : '';
+        this.voteKickRun.lastResult = isAutoLoop()
+          ? `Auto Loop #${loop} (MicroWave ${currentMicroWaveBatch}×${cvLiveTag}${adaptLiveTag})...`
+          : `Putaran ${loop}/${loops} (MicroWave ${currentMicroWaveBatch}×${cvLiveTag}${adaptLiveTag})...`;
         const resolvedRoomByAcc = new Map<string, string>();
         const resolveAccRoomCached = (acc: InternalAccount): string => {
           const cached = resolvedRoomByAcc.get(acc.id);
@@ -8922,12 +9014,11 @@ export class MigPyEngine {
         let sentTargetSlots = 0;
 
         {
-          const WAVE_TARGET_BATCH = 10;
           const pendingSuicideWave = suicidePriorityTargets.filter((t) => !this.isTargetKicked(t));
           const pendingEnemyWave = enemyOrderedTargets.filter((t) => !this.isTargetKicked(t));
           let sentAnyGlobalWave = false;
 
-          // Keep own-squad Suicide protection ahead of concurrent enemy waves
+          // Keep own-squad Suicide protection ahead of staggered micro-waves
           for (let sIdx = 0; sIdx < pendingSuicideWave.length; sIdx++) {
             if (isDuelCancelled()) break;
             const target = pendingSuicideWave[sIdx];
@@ -8950,13 +9041,14 @@ export class MigPyEngine {
             }
           }
 
-          for (
-            let waveStart = 0;
-            !allCompletedByKick && !isDuelCancelled() && waveStart < pendingEnemyWave.length;
-            waveStart += WAVE_TARGET_BATCH
-          ) {
-            const waveIdx = Math.floor(waveStart / WAVE_TARGET_BATCH);
-            const waveTargets = pendingEnemyWave.slice(waveStart, waveStart + WAVE_TARGET_BATCH);
+          let waveStart = 0;
+          let waveIdx = 0;
+          while (!allCompletedByKick && !isDuelCancelled() && waveStart < pendingEnemyWave.length) {
+            // Adaptive Staggered Micro-Wave batch size: 3 clean -> 2 throttled -> 1 heavy throttle
+            const microWaveBatch =
+              this.adaptiveWavePenaltyMs >= 30 ? 1 : this.adaptiveWavePenaltyMs > 0 ? 2 : 3;
+            const waveTargets = pendingEnemyWave.slice(waveStart, waveStart + microWaveBatch);
+            waveStart += microWaveBatch;
             const pendingWaveTargets = waveTargets.filter((t) => !this.isTargetKicked(t));
             if (pendingWaveTargets.length === 0) continue;
 
@@ -8970,8 +9062,7 @@ export class MigPyEngine {
             const effectiveWaveTargetDelayMs = delayTargetMs + wavePenaltyMs;
 
             if (delaySocketMs <= 0 && effectiveWaveTargetDelayMs <= 0) {
-              // True simultaneous 10-target blast: align each socket once by RTT/jitter lead,
-              // then fire all pending targets in the wave back-to-back without per-target queueing.
+              // Fast micro-wave blast (2-3 targets concurrently): align sockets once by p75 lead
               const orderedSockets: InternalAccount[] = [];
               for (let sockIdx = 0; sockIdx < loopTotalAccounts; sockIdx++) {
                 const acc = getRotatedSlotAccount(inShift, fbShift, sockIdx);
@@ -9035,8 +9126,7 @@ export class MigPyEngine {
                 }
               }
             } else {
-              // Concurrent multi-target launch: all targets in the 10-target wave run in parallel
-              // via Promise.all with optional/adaptive per-target start stagger.
+              // Concurrent micro-wave launch with per-target stagger (user delay + adaptive penalty)
               const waveTasks = pendingWaveTargets.map(async (target, tIdx) => {
                 const stopForTarget = () =>
                   isDuelCancelled() || this.isTargetKicked(target);
@@ -9071,7 +9161,7 @@ export class MigPyEngine {
             sentTargetSlots += waveTargetSentFlags.size;
             this.scheduleFastEmit(loop === 1 && waveIdx === 0 ? 16 : 65);
 
-            // Tighten adaptive pacing per wave so recovery is faster without over-braking
+            // Tighten adaptive pacing per micro-wave so recovery is faster without over-braking
             if (this.adaptiveThrottleHitsInLoop > 0) {
               this.adaptiveWavePenaltyMs = Math.min(
                 80,
@@ -9097,19 +9187,16 @@ export class MigPyEngine {
             }
 
             const hasPendingAfterWave = pendingEnemyWave
-              .slice(waveStart + WAVE_TARGET_BATCH)
+              .slice(waveStart)
               .some((t) => !this.isTargetKicked(t));
-            if (
-              sentAnyInWave &&
-              hasPendingAfterWave &&
-              effectiveWaveTargetDelayMs > 0 &&
-              !isDuelCancelled()
-            ) {
+            const microWaveGapMs = effectiveWaveTargetDelayMs > 0 ? effectiveWaveTargetDelayMs : 8;
+            if (sentAnyInWave && hasPendingAfterWave && microWaveGapMs > 0 && !isDuelCancelled()) {
               await waitPreciseMs(
-                effectiveWaveTargetDelayMs,
+                microWaveGapMs,
                 () => isDuelCancelled() || isLoopDoneByKick(activeTargetsSource, totalInRoom)
               );
             }
+            waveIdx += 1;
           }
           if (allCompletedByKick || abortedNoSockets) break;
         }

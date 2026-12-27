@@ -190,8 +190,14 @@ class LocalMigEngine {
     @Volatile private var vkLastResult: String? = null
     @Volatile private var adaptiveWavePenaltyMs: Int = 0
     private val adaptiveThrottleHitsInLoop = java.util.concurrent.atomic.AtomicInteger(0)
+    private val counterVoteThreats = ConcurrentHashMap<String, Pair<Long, Int>>()
     private val ABSENT_OR_ALREADY_ERROR_RE = Regex("(NOT_IN_ROOM|NOT_IN_CHANNEL|ALREADY_VOTED|ALREADY_KICKED|IMMUNE)", RegexOption.IGNORE_CASE)
     private val THROTTLE_ERROR_RE = Regex("(rate[\\s_-]*limit|too[\\s_-]*fast|slow[\\s_-]*down|flood|throttl|busy|try[\\s_-]*again|cooldown|limit[\\s_-]*exceed|vote_in_progress)", RegexOption.IGNORE_CASE)
+    private val VOTE_INITIATOR_PATTERNS = listOf(
+        Regex("\\b(?:by|oleh|from|dari)\\s+@?([a-z0-9._-]{2,32})\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b@?([a-z0-9._-]{2,32})\\s+(?:has\\s+)?(?:started|initiated|called|opened|memulai)\\s+(?:a\\s+)?(?:vote|kick)", RegexOption.IGNORE_CASE),
+        Regex("\\b@?([a-z0-9._-]{2,32})\\s+(?:voted|votes|voting)\\s+(?:to\\s+)?kick", RegexOption.IGNORE_CASE)
+    )
     private val cancelVoteKick = AtomicBoolean(false)
 
     // Vote timer state
@@ -1810,8 +1816,28 @@ class LocalMigEngine {
         vtDetectedRoomId = roomId
         vtDetectedTarget = target
         vtLastEventText = text
+        recordCounterVoteThreatFromText(text, 2)
         scheduleKickAllOnVoteTimer(roomId, durationMs)
         emitNow()
+    }
+
+    private fun recordCounterVoteThreatFromText(text: String, weight: Int) {
+        if (text.isBlank()) return
+        for (re in VOTE_INITIATOR_PATTERNS) {
+            val match = re.find(text) ?: continue
+            val raw = match.groupValues.getOrNull(1)?.trim()?.trimStart('@').orEmpty()
+            val lower = raw.lowercase(Locale.US)
+            if (lower.length < 2 || lower.length > 32) continue
+            if (lower in setOf("someone", "anyone", "everyone", "nobody", "user", "player", "member", "room", "channel", "system", "admin", "server", "vote", "votes", "voting", "kick", "kicked", "the", "you", "has", "was", "for", "from", "oleh", "dari")) continue
+            if (accounts.values.any { it.username.equals(lower, true) }) continue
+            if (vkWhitelist.any { it.trim().equals(lower, true) }) continue
+            val now = System.currentTimeMillis()
+            val expiredKeys = counterVoteThreats.entries.filter { now - it.value.first > 90_000L }.map { it.key }
+            for (k in expiredKeys) counterVoteThreats.remove(k)
+            val prev = counterVoteThreats[lower]
+            counterVoteThreats[lower] = Pair(now, min(20, (prev?.second ?: 0) + max(1, weight)))
+            return
+        }
     }
 
     private fun vtRunSeqIncrement() = voteRunSeq.incrementAndGet()
@@ -3103,7 +3129,25 @@ class LocalMigEngine {
                 val method = vkKickMethod
                 val baseOrdered = orderTargets(eligible, vkTargetOrder)
                 val suicidePriorityTargets = baseOrdered.filter { it.trim().lowercase(Locale.US) in liveSelfSet }
-                val enemyOrderedTargets = baseOrdered.filter { it.trim().lowercase(Locale.US) !in liveSelfSet }
+                val rawEnemyTargets = baseOrdered.filter { it.trim().lowercase(Locale.US) !in liveSelfSet }
+                val cvNow = System.currentTimeMillis()
+                val cvThreats = ArrayList<Triple<String, Int, Long>>()
+                val nonThreatEnemies = ArrayList<String>()
+                for (t in rawEnemyTargets) {
+                    val info = counterVoteThreats[t.trim().lowercase(Locale.US)]
+                    if (info != null && cvNow - info.first <= 90_000L) {
+                        cvThreats.add(Triple(t, info.second, info.first))
+                    } else {
+                        nonThreatEnemies.add(t)
+                    }
+                }
+                cvThreats.sortWith(compareByDescending<Triple<String, Int, Long>> { it.second }.thenByDescending { it.third })
+                val enemyOrderedTargets = if (cvThreats.isNotEmpty()) {
+                    cvThreats.map { it.first } + nonThreatEnemies
+                } else {
+                    rawEnemyTargets
+                }
+                val counterVoteCount = cvThreats.size
                 val orderedTargets = if (suicidePriorityTargets.isNotEmpty()) {
                     suicidePriorityTargets + enemyOrderedTargets
                 } else {
@@ -3213,20 +3257,26 @@ class LocalMigEngine {
 
                 vkCurrentLoop = loop
                 vkTotalLoops = if (isAuto) 0 else maxLoops
-                val liveAdaptiveTag = if (adaptiveWavePenaltyMs > 0) " [Adaptive +${adaptiveWavePenaltyMs}ms]" else ""
+                val liveBatchPreview = when {
+                    adaptiveWavePenaltyMs >= 30 -> 1
+                    adaptiveWavePenaltyMs > 0 -> 2
+                    else -> 3
+                }
+                val cvLiveTag = if (counterVoteCount > 0) " · CV $counterVoteCount" else ""
+                val liveAdaptiveTag = if (adaptiveWavePenaltyMs > 0) " · Adaptive +${adaptiveWavePenaltyMs}ms" else ""
                 vkLastResult = if (isAuto) {
-                    "Auto Loop putaran #$loop ($method)$liveAdaptiveTag..."
+                    "Auto Loop #$loop (MicroWave ${liveBatchPreview}×$cvLiveTag$liveAdaptiveTag)..."
                 } else {
-                    "Putaran $loop/$maxLoops ($method)$liveAdaptiveTag..."
+                    "Putaran $loop/$maxLoops (MicroWave ${liveBatchPreview}×$cvLiveTag$liveAdaptiveTag)..."
                 }
                 scheduleEmit(if (loop == 1) 25L else 80L)
 
-                // Wave only: fire up to 10 targets concurrently
+                // Staggered Micro-Wave + Counter-Vote (adaptive 3 -> 2 -> 1 targets per micro-wave)
                         val pendingSuicideWave = suicidePriorityTargets.filter { !isTargetKicked(it) }
                         val pendingEnemyWave = enemyOrderedTargets.filter { !isTargetKicked(it) }
                         var sentAnyGlobalWave = false
 
-                        // Keep own-squad Suicide protection ahead of concurrent enemy waves
+                        // Keep own-squad Suicide protection ahead of enemy micro-waves
                         for ((sIdx, target) in pendingSuicideWave.withIndex()) {
                             if (isCancelled()) break
                             if (isTargetKicked(target)) continue
@@ -3239,7 +3289,6 @@ class LocalMigEngine {
                             }
                         }
 
-                        val chunks = pendingEnemyWave.chunked(10)
                         class WaveSendTask(
                             val fireAtNs: Long,
                             val targetIdx: Int,
@@ -3248,8 +3297,16 @@ class LocalMigEngine {
                             val target: String
                         )
 
-                        for ((waveIdx, chunk) in chunks.withIndex()) {
-                            if (isCancelled() || allCompletedByKick) break
+                        var waveStart = 0
+                        var waveIdx = 0
+                        while (!isCancelled() && !allCompletedByKick && waveStart < pendingEnemyWave.size) {
+                            val microBatch = when {
+                                adaptiveWavePenaltyMs >= 30 -> 1
+                                adaptiveWavePenaltyMs > 0 -> 2
+                                else -> 3
+                            }
+                            val chunk = pendingEnemyWave.subList(waveStart, min(pendingEnemyWave.size, waveStart + microBatch))
+                            waveStart += microBatch
                             val pendingWave = chunk.filter { !isTargetKicked(it) }
                             if (pendingWave.isEmpty()) continue
                             val orderedSocks = rotatedSockets(loop + waveIdx - 1)
@@ -3269,7 +3326,7 @@ class LocalMigEngine {
                                         val offsetNs = if (sockDelay > 0.0) {
                                             sIdx * sockDelayNs
                                         } else if (useAlign) {
-                                            min(80, max(0, maxLead - (leadByAccId[acc.id] ?: 0))).toLong() * 1_000_000L
+                                            min(40, max(0, maxLead - (leadByAccId[acc.id] ?: 0))).toLong() * 1_000_000L
                                         } else {
                                             0L
                                         }
@@ -3297,26 +3354,32 @@ class LocalMigEngine {
                                 }
                             }
 
-                            scheduleEmit(80L)
+                            scheduleEmit(if (loop == 1 && waveIdx == 0) 20L else 65L)
+
+                            val throttleHits = adaptiveThrottleHitsInLoop.getAndSet(0)
+                            if (throttleHits > 0) {
+                                adaptiveWavePenaltyMs = min(80, adaptiveWavePenaltyMs + min(18, throttleHits * 6))
+                            } else if (adaptiveWavePenaltyMs > 0) {
+                                adaptiveWavePenaltyMs = max(0, adaptiveWavePenaltyMs - 3)
+                            }
+
                             if (!sentAnyInWave && !sentAnyGlobalWave && getSortedReadyAccounts().isEmpty()) {
                                 abortedNoSockets = true
                                 break
                             }
                             if (allCompletedByKick || abortedNoSockets) break
 
-                            val hasLaterWave = chunks.drop(waveIdx + 1).any { ch -> ch.any { !isTargetKicked(it) } }
-                            val interWaveDelay = targetDelay + adaptiveWavePenaltyMs.toDouble()
+                            val hasLaterWave = pendingEnemyWave.subList(waveStart, pendingEnemyWave.size).any { !isTargetKicked(it) }
+                            val interWaveDelay = if (targetDelay + adaptiveWavePenaltyMs.toDouble() > 0.0) {
+                                targetDelay + adaptiveWavePenaltyMs.toDouble()
+                            } else {
+                                8.0
+                            }
                             if (sentAnyInWave && hasLaterWave && interWaveDelay > 0.0 && !isCancelled()) {
                                 sleepPreciseMs(interWaveDelay)
                             }
+                            waveIdx++
                         }
-
-                val throttleHits = adaptiveThrottleHitsInLoop.getAndSet(0)
-                if (throttleHits > 0) {
-                    adaptiveWavePenaltyMs = min(120, adaptiveWavePenaltyMs + min(24, throttleHits * 8))
-                } else if (adaptiveWavePenaltyMs > 0) {
-                    adaptiveWavePenaltyMs = max(0, adaptiveWavePenaltyMs - 2)
-                }
 
                 if (allCompletedByKick || abortedNoSockets) break
                 if (!isCancelled()) {

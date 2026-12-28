@@ -768,7 +768,9 @@ async function startServer(): Promise<void> {
   app.post('/api/votekick/run', async (req: AuthenticatedRequest, res) => {
     try {
       const engine = getReqEngine(req);
-      const result = await engine.runVoteKick((req.body ?? {}) as Partial<VoteKickConfig>);
+      const result = await engine.runVoteKick((req.body ?? {}) as Partial<VoteKickConfig>, {
+        skipStartDelay: true,
+      });
       res.json({ ok: true, ...result, snapshot: engine.getSnapshot() });
     } catch (err) {
       res.status(400).json({ ok: false, error: (err as Error).message });

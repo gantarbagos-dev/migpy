@@ -9012,7 +9012,7 @@ export class MigPyEngine {
             : `Menunggu timer ${effectiveStartDelayMs}ms sebelum KICK ALL (${isAutoLoop() ? 'AUTO' : `${loops} loop`})...`
           : `Menjalankan OP_KICK (${isAutoLoop() ? 'AUTO sampai target habis' : `${loops} loop`})...`,
     };
-    this.scheduleFastEmit(0);
+    this.emitNow();
 
     try {
       // TIMER KICKALL (MS): compensated by active one-way RTT + jitter lead so burst lands on time

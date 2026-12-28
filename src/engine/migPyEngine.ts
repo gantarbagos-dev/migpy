@@ -4030,15 +4030,10 @@ export class MigPyEngine {
     };
   }
 
-  private computeAutoDelayMs(activeSocketCount: number, sync: KickSyncMetrics): number {
-    const rttMs = sync.rttMs !== null && sync.rttMs > 0 ? sync.rttMs : 0;
-    const jitterMs = sync.jitterMs !== null && sync.jitterMs > 0 ? sync.jitterMs : 0;
-    const socketBase = Math.max(0.5, Math.min(4, activeSocketCount * 0.15));
-    const jitterPart = Math.min(12, jitterMs * 0.35);
-    const rttPart = rttMs > 80 ? Math.min(15, (rttMs - 80) * 0.08) : 0;
-    const baseDelay = Math.min(25, Math.max(1, socketBase + jitterPart + rttPart));
-    const total = Math.min(200, Math.max(0.5, baseDelay + this.adaptiveWavePenaltyMs));
-    return Math.round(total * 100) / 100;
+  private computeAutoDelayMs(_activeSocketCount: number, _sync: KickSyncMetrics): number {
+    // Aggressive duel mode: 0ms when no server throttle error is active.
+    // Only add adaptive backoff when the server explicitly returns a rate-limit/throttle error.
+    return Math.min(40, Math.max(0, Math.round(this.adaptiveWavePenaltyMs * 100) / 100));
   }
 
   private applyLiveClockSkewToVoteTimer(): void {
@@ -9202,8 +9197,8 @@ export class MigPyEngine {
         this.voteKickRun.currentLoop = loop;
         this.voteKickRun.totalLoops = isAutoLoop() ? 0 : loops;
         this.voteKickRun.lastResult = isAutoLoop()
-          ? `Auto Loop #${loop}${isAutoDelay() && lastAutoDelayMs > 0 ? ` · Auto ${lastAutoDelayMs}ms` : ''}...`
-          : `Putaran ${loop}/${loops}${isAutoDelay() && lastAutoDelayMs > 0 ? ` · Auto ${lastAutoDelayMs}ms` : ''}...`;
+          ? `Auto Loop #${loop}${isAutoDelay() ? ` · Auto ${lastAutoDelayMs}ms` : ''}...`
+          : `Putaran ${loop}/${loops}${isAutoDelay() ? ` · Auto ${lastAutoDelayMs}ms` : ''}...`;
         if (loopStartPerfMs - lastBurstEmitPerfMs >= 180) {
           lastBurstEmitPerfMs = loopStartPerfMs;
           this.scheduleFastEmit(40);
@@ -9338,7 +9333,7 @@ export class MigPyEngine {
           if (orderedSockets.length === 0) return false;
           let sentAny = false;
 
-          if (delaySocketMs > 0) {
+          if (!isAutoDelay() && delaySocketMs > 0) {
             let pairSentCount = 0;
             for (let i = 0; i < orderedSockets.length; i++) {
               if (stopCheck()) break;
@@ -9406,7 +9401,7 @@ export class MigPyEngine {
               target,
               inShift,
               fbShift,
-              delaySocketMs <= 0,
+              isAutoDelay() || delaySocketMs <= 0,
               () => isDuelCancelled() || this.isTargetKicked(target),
               () => {
                 sentAnyGlobalWave = true;
@@ -9445,7 +9440,7 @@ export class MigPyEngine {
 
                 let sentAnyInTarget = false;
                 for (let sIdx = 0; sIdx < burstSockets.length; sIdx++) {
-                  if (stopRound() || this.isTargetKicked(target)) break;
+                  if (isDuelCancelled() || this.isTargetKicked(target)) break;
                   const acc = burstSockets[sIdx];
                   if (acc.phase !== 'ready' || !acc.udpSocket) continue;
                   try {
@@ -9467,18 +9462,22 @@ export class MigPyEngine {
                 const autoDelayActive = isAutoDelay();
                 if (autoDelayActive) {
                   if (this.adaptiveThrottleHitsInLoop > 0) {
-                    const penaltyStep = Math.min(40, this.adaptiveThrottleHitsInLoop * 4);
-                    this.adaptiveWavePenaltyMs = Math.min(150, this.adaptiveWavePenaltyMs + penaltyStep);
+                    const penaltyStep =
+                      this.adaptiveWavePenaltyMs === 0
+                        ? Math.min(4, this.adaptiveThrottleHitsInLoop)
+                        : Math.min(8, this.adaptiveThrottleHitsInLoop * 2);
+                    this.adaptiveWavePenaltyMs = Math.min(40, this.adaptiveWavePenaltyMs + penaltyStep);
                     this.adaptiveThrottleHitsInLoop = 0;
                     cleanBurstStreak = 0;
                   } else {
                     cleanBurstStreak += 1;
-                    if (this.adaptiveWavePenaltyMs > 0 && cleanBurstStreak >= 3) {
-                      const decay = Math.max(1, Math.round(this.adaptiveWavePenaltyMs * 0.25));
+                    if (this.adaptiveWavePenaltyMs > 0 && cleanBurstStreak >= 2) {
+                      const decay = Math.max(1, Math.ceil(this.adaptiveWavePenaltyMs * 0.5));
                       this.adaptiveWavePenaltyMs = Math.max(0, this.adaptiveWavePenaltyMs - decay);
                       cleanBurstStreak = 0;
                     }
                   }
+                  lastAutoDelayMs = Math.min(40, Math.max(0, this.adaptiveWavePenaltyMs));
                 } else {
                   this.adaptiveThrottleHitsInLoop = 0;
                   this.adaptiveWavePenaltyMs = 0;
@@ -9500,36 +9499,25 @@ export class MigPyEngine {
                 }
 
                 const hasNextTargetOrLoop = tIdx < enemyCount - 1 || isAutoLoop() || loop < loops;
-                if (sentAnyInTarget && hasNextTargetOrLoop && !isDuelCancelled()) {
-                  const liveGapSync = autoDelayActive || delaySocketMs > 0
-                    ? this.getKickSyncMetrics(roomId)
-                    : null;
-                  const targetGapMs = autoDelayActive && liveGapSync
-                    ? this.computeAutoDelayMs(burstSockets.length, liveGapSync)
-                    : delaySocketMs;
-                  if (autoDelayActive) {
-                    lastAutoDelayMs = targetGapMs;
-                  }
-                  if (targetGapMs > 0 && liveGapSync) {
-                    const kickGap = this.computeLatencyAlignedWaitMs(targetGapMs, roomId, {
-                      mode: 'gap',
-                      prevLeadMs: prevBurstLeadMs,
-                      sync: liveGapSync,
-                    });
-                    prevBurstLeadMs = kickGap.leadMs;
-                    lastGapAdjustMs = kickGap.adjustmentMs;
-                    if (kickGap.effectiveMs > 0) {
-                      const stepNs = BigInt(Math.max(1, Math.round(kickGap.effectiveMs * 1_000_000)));
-                      const nowNs = process.hrtime.bigint();
-                      const anchorStartNs: bigint =
-                        burstNextAnchorNs !== null && nowNs - burstNextAnchorNs <= stepNs
-                          ? burstNextAnchorNs
-                          : nowNs;
-                      await waitPreciseMs(kickGap.effectiveMs, stopRound, anchorStartNs);
-                      burstNextAnchorNs = anchorStartNs + stepNs;
-                    } else {
-                      burstNextAnchorNs = null;
-                    }
+                const targetGapMs = autoDelayActive ? lastAutoDelayMs : delaySocketMs;
+                if (sentAnyInTarget && hasNextTargetOrLoop && targetGapMs > 0 && !isDuelCancelled()) {
+                  const liveGapSync = this.getKickSyncMetrics(roomId);
+                  const kickGap = this.computeLatencyAlignedWaitMs(targetGapMs, roomId, {
+                    mode: 'gap',
+                    prevLeadMs: prevBurstLeadMs,
+                    sync: liveGapSync,
+                  });
+                  prevBurstLeadMs = kickGap.leadMs;
+                  lastGapAdjustMs = kickGap.adjustmentMs;
+                  if (kickGap.effectiveMs > 0) {
+                    const stepNs = BigInt(Math.max(1, Math.round(kickGap.effectiveMs * 1_000_000)));
+                    const nowNs = process.hrtime.bigint();
+                    const anchorStartNs: bigint =
+                      burstNextAnchorNs !== null && nowNs - burstNextAnchorNs <= stepNs
+                        ? burstNextAnchorNs
+                        : nowNs;
+                    await waitPreciseMs(kickGap.effectiveMs, stopRound, anchorStartNs);
+                    burstNextAnchorNs = anchorStartNs + stepNs;
                   } else {
                     burstNextAnchorNs = null;
                   }
@@ -9631,8 +9619,7 @@ export class MigPyEngine {
         if (finalSync.skewSamples > 0 && finalSync.skewMs !== 0) {
           syncTagParts.push(`Skew ${finalSync.skewMs > 0 ? '+' : ''}${finalSync.skewMs}ms`);
         }
-        const autoDelayTag =
-          isAutoDelay() && lastAutoDelayMs > 0 ? ` [Auto ${lastAutoDelayMs}ms]` : '';
+        const autoDelayTag = isAutoDelay() ? ` [Auto ${lastAutoDelayMs}ms]` : '';
         const adaptiveTag =
           this.adaptiveWavePenaltyMs > 0 ? ` [Adaptive +${this.adaptiveWavePenaltyMs}ms]` : '';
         const syncTag =

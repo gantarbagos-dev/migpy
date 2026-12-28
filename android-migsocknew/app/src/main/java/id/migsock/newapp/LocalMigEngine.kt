@@ -3247,48 +3247,27 @@ class LocalMigEngine {
                 val targetDelay = vkDelayTargetMs
                 val autoDelayActive = vkAutoDelay
 
-                fun computeAutoDelayMs(activeSockets: List<InternalAccount>): Double {
-                    var rttSum = 0.0
-                    var rttCnt = 0
-                    var jitterSum = 0.0
-                    var jitterCnt = 0
-                    for (a in activeSockets) {
-                        val r = a.rttAvgMs ?: a.latencyMs
-                        if (r != null && r > 0) {
-                            rttSum += r
-                            rttCnt++
-                        }
-                        val j = a.jitterMs
-                        if (j != null && j > 0) {
-                            jitterSum += j
-                            jitterCnt++
-                        }
-                    }
-                    val avgRtt = if (rttCnt > 0) rttSum / rttCnt else 0.0
-                    val avgJitter = if (jitterCnt > 0) jitterSum / jitterCnt else 0.0
-                    val socketBase = (activeSockets.size * 0.15).coerceIn(0.5, 4.0)
-                    val jitterPart = (avgJitter * 0.35).coerceAtMost(12.0)
-                    val rttPart = if (avgRtt > 80.0) ((avgRtt - 80.0) * 0.08).coerceAtMost(15.0) else 0.0
-                    val baseDelay = (socketBase + jitterPart + rttPart).coerceIn(1.0, 25.0)
-                    val total = (baseDelay + adaptiveWavePenaltyMs).coerceIn(0.5, 200.0)
-                    return kotlin.math.round(total * 100.0) / 100.0
+                fun computeAutoDelayMs(_activeSockets: List<InternalAccount>): Double {
+                    // Aggressive duel mode: 0ms when no server throttle error is active.
+                    return adaptiveWavePenaltyMs.coerceIn(0, 40).toDouble()
                 }
 
                 fun updateAdaptivePenalty() {
                     if (autoDelayActive) {
                         val hits = adaptiveThrottleHitsInLoop.getAndSet(0)
                         if (hits > 0) {
-                            val penaltyStep = min(40, hits * 4)
-                            adaptiveWavePenaltyMs = min(150, adaptiveWavePenaltyMs + penaltyStep)
+                            val penaltyStep = if (adaptiveWavePenaltyMs == 0) min(4, hits) else min(8, hits * 2)
+                            adaptiveWavePenaltyMs = min(40, adaptiveWavePenaltyMs + penaltyStep)
                             cleanBurstStreak = 0
                         } else {
                             cleanBurstStreak++
-                            if (adaptiveWavePenaltyMs > 0 && cleanBurstStreak >= 3) {
-                                val decay = max(1, kotlin.math.round(adaptiveWavePenaltyMs * 0.25).toInt())
+                            if (adaptiveWavePenaltyMs > 0 && cleanBurstStreak >= 2) {
+                                val decay = max(1, kotlin.math.ceil(adaptiveWavePenaltyMs * 0.5).toInt())
                                 adaptiveWavePenaltyMs = max(0, adaptiveWavePenaltyMs - decay)
                                 cleanBurstStreak = 0
                             }
                         }
+                        lastAutoDelayMs = adaptiveWavePenaltyMs.coerceIn(0, 40).toDouble()
                     } else {
                         adaptiveThrottleHitsInLoop.set(0)
                         adaptiveWavePenaltyMs = 0
@@ -3393,7 +3372,7 @@ class LocalMigEngine {
                             sentAny = true
                             pairSentCount++
                         }
-                        if (dispatched && sockDelay > 0.0 && pairSentCount >= 2 && i < orderedSocks.size - 1 && !isCancelled()) {
+                        if (dispatched && !autoDelayActive && sockDelay > 0.0 && pairSentCount >= 2 && i < orderedSocks.size - 1 && !isCancelled()) {
                             pairSentCount = 0
                             sleepPreciseMs(sockDelay)
                         }
@@ -3404,7 +3383,7 @@ class LocalMigEngine {
                 vkCurrentLoop = loop
                 vkTotalLoops = if (isAuto) 0 else maxLoops
                 val methodLabel = if (method == "wingchun") "Wingchun" else "Rotary"
-                val liveAutoDelayTag = if (autoDelayActive && lastAutoDelayMs > 0.0) " · Auto ${lastAutoDelayMs}ms" else ""
+                val liveAutoDelayTag = if (autoDelayActive) " · Auto ${lastAutoDelayMs}ms" else ""
                 val liveAdaptiveTag = if (adaptiveWavePenaltyMs > 0) " · Adaptive +${adaptiveWavePenaltyMs}ms" else ""
                 vkLastResult = if (isAuto) {
                     "Auto Loop #$loop ($methodLabel$liveAutoDelayTag$liveAdaptiveTag)..."
@@ -3463,7 +3442,7 @@ class LocalMigEngine {
                                             allCompletedByKick = true
                                             break
                                         }
-                                        if (sockDelay > 0.0 && dispatched && pairSentCount >= 2 && sIdx < orderedSocks.size - 1 && !isCancelled()) {
+                                        if (!autoDelayActive && sockDelay > 0.0 && dispatched && pairSentCount >= 2 && sIdx < orderedSocks.size - 1 && !isCancelled()) {
                                             pairSentCount = 0
                                             sleepPreciseMs(sockDelay)
                                         }
@@ -3568,7 +3547,7 @@ class LocalMigEngine {
             }
 
             if (voteKickRunId.get() == myRunId) {
-                val autoDelayTag = if (vkAutoDelay && lastAutoDelayMs > 0.0) " [Auto ${lastAutoDelayMs}ms]" else ""
+                val autoDelayTag = if (vkAutoDelay) " [Auto ${lastAutoDelayMs}ms]" else ""
                 val adaptiveTag = if (adaptiveWavePenaltyMs > 0) " [Adaptive +${adaptiveWavePenaltyMs}ms]" else ""
                 vkLastResult = when {
                     cancelVoteKick.get() -> "Dihentikan ($vkSent kick terkirim, loop $vkCurrentLoop/${if (vkAutoKickLoop) "∞" else max(1, vkLoopCount)})$autoDelayTag$adaptiveTag."

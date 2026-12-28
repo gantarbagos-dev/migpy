@@ -767,16 +767,6 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       return false;
     }).length;
   }, [accounts, roomInput, localCfg.roomId, rooms, activeRoomKey]);
-  const autoDelayEstimateMs = useMemo(() => {
-    const activeSockets = inRoomCount > 0 ? inRoomCount : readyCount;
-    const rttMs = kickSync?.rttMs && kickSync.rttMs > 0 ? kickSync.rttMs : 0;
-    const jitterMs = kickSync?.jitterMs && kickSync.jitterMs > 0 ? kickSync.jitterMs : 0;
-    const socketBase = Math.max(0.5, Math.min(4, activeSockets * 0.15));
-    const jitterPart = Math.min(12, jitterMs * 0.35);
-    const rttPart = rttMs > 80 ? Math.min(15, (rttMs - 80) * 0.08) : 0;
-    const baseDelay = Math.min(25, Math.max(1, socketBase + jitterPart + rttPart));
-    return Math.round(baseDelay * 100) / 100;
-  }, [inRoomCount, readyCount, kickSync?.rttMs, kickSync?.jitterMs]);
   const targetSet = useMemo(
     () => new Set(localCfg.targets.map((t) => t.toLowerCase())),
     [localCfg.targets]
@@ -1756,7 +1746,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                 spellCheck={false}
                 placeholder="0"
                 disabled={Boolean(localCfg.autoDelay)}
-                value={localCfg.autoDelay ? `AUTO (~${autoDelayEstimateMs}ms)` : numDrafts.delaySocketMs}
+                value={localCfg.autoDelay ? 'AUTO (0ms · Adaptif)' : numDrafts.delaySocketMs}
                 onFocus={() => {
                   focusedFieldRef.current = 'delaySocketMs';
                 }}
@@ -1771,7 +1761,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                 role="switch"
                 aria-checked={Boolean(localCfg.autoDelay)}
                 onClick={() => pushConfigPatch({ autoDelay: !localCfg.autoDelay })}
-                title="Auto delay adaptif berdasarkan RTT, jitter, jumlah socket, dan respons rate-limit server"
+                title="0ms saat normal, otomatis menambah jeda tipis hanya jika server mengembalikan error rate-limit/throttle"
                 className={`flex shrink-0 items-center gap-1.5 border-l px-2.5 text-[10px] font-bold uppercase tracking-wider transition-colors ${theme.inputBorder} ${
                   localCfg.autoDelay
                     ? 'bg-[#D6F943]/15 text-[#D6F943]'

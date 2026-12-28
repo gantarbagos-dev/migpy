@@ -90,7 +90,7 @@ function roundDelayMs(val: number): number {
 }
 
 const NUMERIC_MAX: Record<NumericFieldKey, number> = {
-  timerKickAllMs: 600_000,
+  timerKickAllMs: 5000,
   delaySocketMs: 10_000,
   loopCount: 5000,
 };
@@ -183,7 +183,7 @@ function normalizeDuelConfigPatch(raw: Record<string, unknown>): Partial<VoteKic
     'loopCount',
   ] as const;
   const numMaxMap: Record<(typeof numFields)[number], number> = {
-    timerKickAllMs: 600_000,
+    timerKickAllMs: 5000,
     kickLimitPerSec: 500,
     delaySocketMs: 10_000,
     delayTargetMs: 10_000,

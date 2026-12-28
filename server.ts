@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import express from 'express';
+import compression from 'compression';
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -96,6 +97,7 @@ async function startServer(): Promise<void> {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
   });
+  app.use(compression({ threshold: 1024, level: 6 }));
   app.use(express.json());
   app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
     if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.parse.failed') {
@@ -1080,7 +1082,20 @@ async function startServer(): Promise<void> {
   const uiWss = new WebSocketServer({
     server,
     path: '/api/ws',
-    perMessageDeflate: false,
+    perMessageDeflate: {
+      zlibDeflateOptions: {
+        chunkSize: 1024,
+        memLevel: 7,
+        level: 4,
+      },
+      zlibInflateOptions: {
+        chunkSize: 10 * 1024,
+      },
+      clientNoContextTakeover: true,
+      serverNoContextTakeover: true,
+      concurrencyLimit: 10,
+      threshold: 512,
+    },
     maxPayload: 256 * 1024,
   });
 

@@ -2910,7 +2910,7 @@ class LocalMigEngine {
             if (patch.has("roomId")) vkRoomId = patch.optString("roomId", "").trim()
             if (patch.has("timerKickAllMs")) {
                 val v = patch.optLong("timerKickAllMs", vkTimerKickAllMs)
-                vkTimerKickAllMs = v.coerceIn(0L, 600_000L)
+                vkTimerKickAllMs = v.coerceIn(0L, 5000L)
             }
             if (patch.has("kickLimitPerSec")) vkKickLimitPerSec = patch.optInt("kickLimitPerSec", vkKickLimitPerSec).coerceIn(1, 500)
             if (patch.has("delaySocketMs")) {

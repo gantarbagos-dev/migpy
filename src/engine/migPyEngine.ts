@@ -7015,7 +7015,7 @@ export class MigPyEngine {
       this.voteKickConfig.roomId = nextRoom;
     }
     if (typeof patch.timerKickAllMs === 'number' && Number.isFinite(patch.timerKickAllMs)) {
-      this.voteKickConfig.timerKickAllMs = Math.max(0, Math.min(600_000, Math.floor(patch.timerKickAllMs)));
+      this.voteKickConfig.timerKickAllMs = Math.max(0, Math.min(5000, Math.floor(patch.timerKickAllMs)));
     }
     if (typeof patch.kickLimitPerSec === 'number' && Number.isFinite(patch.kickLimitPerSec)) {
       this.voteKickConfig.kickLimitPerSec = Math.max(1, Math.min(500, Math.floor(patch.kickLimitPerSec)));

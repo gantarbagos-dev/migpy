@@ -139,6 +139,7 @@ class LocalMigEngine {
         @Volatile var profile: JSONObject? = null
         val messagesSent = AtomicInteger(0)
         val kicksSent = AtomicInteger(0)
+        @Volatile var lastKickTarget: String? = null
         @Volatile var connectedAt: String? = null
 
         @Volatile var authTimer: ScheduledFuture<*>? = null
@@ -195,6 +196,10 @@ class LocalMigEngine {
     @Volatile private var vkLastResult: String? = null
     @Volatile private var adaptiveWavePenaltyMs: Int = 0
     private val adaptiveThrottleHitsInLoop = java.util.concurrent.atomic.AtomicInteger(0)
+    private val kickCooldownUntilByAcc = ConcurrentHashMap<String, Long>()
+    private val kickThrottleStreakByAcc = ConcurrentHashMap<String, Int>()
+    private val kickThrottleAccIdsInBurst = ConcurrentHashMap.newKeySet<String>()
+    private val kickSkipTargetUntilByAcc = ConcurrentHashMap<String, Long>()
     private val counterVoteThreats = ConcurrentHashMap<String, Pair<Long, Int>>()
     private val ABSENT_OR_ALREADY_ERROR_RE = Regex("(NOT_IN_ROOM|NOT_IN_CHANNEL|ALREADY_VOTED|ALREADY_KICKED|VOTE_IN_PROGRESS|IMMUNE)", RegexOption.IGNORE_CASE)
     private val THROTTLE_ERROR_RE = Regex("(rate[\\s_-]*limit|too[\\s_-]*fast|slow[\\s_-]*down|flood|throttl|busy|try[\\s_-]*again|cooldown|limit[\\s_-]*exceed)", RegexOption.IGNORE_CASE)
@@ -1300,10 +1305,26 @@ class LocalMigEngine {
                     if (msg.contains("NOT_IN_ROOM", true) || msg.contains("SESSION", true) || msg.contains("TOKEN", true)) {
                         acc.cachedRoutingToken = null
                     }
+                    val nowErr = System.currentTimeMillis()
                     acc.lastError = msg
-                    acc.lastErrorAtMs = System.currentTimeMillis()
-                    if (vkRunning && !ABSENT_OR_ALREADY_ERROR_RE.containsMatchIn(msg) && THROTTLE_ERROR_RE.containsMatchIn(msg)) {
-                        adaptiveThrottleHitsInLoop.incrementAndGet()
+                    acc.lastErrorAtMs = nowErr
+                    if (vkRunning) {
+                        val isAlreadyVoted = msg.contains("ALREADY_VOTED", true)
+                        val isVoteInProgress = msg.contains("VOTE_IN_PROGRESS", true)
+                        val lastT = acc.lastKickTarget?.trim()?.lowercase(Locale.US)
+                        if ((isAlreadyVoted || isVoteInProgress) && !lastT.isNullOrEmpty()) {
+                            val pairKey = "${acc.id}|$lastT"
+                            val until = nowErr + if (isAlreadyVoted) 1500L else 600L
+                            val prevUntil = kickSkipTargetUntilByAcc[pairKey] ?: 0L
+                            if (until > prevUntil) kickSkipTargetUntilByAcc[pairKey] = until
+                        } else if (!ABSENT_OR_ALREADY_ERROR_RE.containsMatchIn(msg) && THROTTLE_ERROR_RE.containsMatchIn(msg)) {
+                            val nextStreak = min(5, (kickThrottleStreakByAcc[acc.id] ?: 0) + 1)
+                            kickThrottleStreakByAcc[acc.id] = nextStreak
+                            val perSocketBackoffMs = min(250L, kotlin.math.round(35.0 * Math.pow(1.6, (nextStreak - 1).toDouble())).toLong())
+                            kickCooldownUntilByAcc[acc.id] = nowErr + perSocketBackoffMs
+                            kickThrottleAccIdsInBurst.add(acc.id)
+                            adaptiveThrottleHitsInLoop.incrementAndGet()
+                        }
                     }
                     scheduleEmit(80)
                 }
@@ -3201,8 +3222,14 @@ class LocalMigEngine {
         var abortedNoSockets = false
         adaptiveWavePenaltyMs = 0
         adaptiveThrottleHitsInLoop.set(0)
+        kickCooldownUntilByAcc.clear()
+        kickThrottleStreakByAcc.clear()
+        kickThrottleAccIdsInBurst.clear()
+        kickSkipTargetUntilByAcc.clear()
         var lastAutoDelayMs = 0.0
         var cleanBurstStreak = 0
+        var learnedFloorMs = 0
+        var floorHoldBursts = 0
         val suicidedInRun = HashSet<String>()
         val roomKey = roomId.lowercase(Locale.US)
 
@@ -3248,31 +3275,54 @@ class LocalMigEngine {
                 val autoDelayActive = vkAutoDelay
 
                 fun computeAutoDelayMs(_activeSockets: List<InternalAccount>): Double {
-                    // Aggressive duel mode: 0ms when no server throttle error is active.
-                    return adaptiveWavePenaltyMs.coerceIn(0, 40).toDouble()
+                    // Aggressive duel mode: 0ms when no room-wide server throttle error is active.
+                    return adaptiveWavePenaltyMs.coerceIn(0, 30).toDouble()
                 }
 
-                fun updateAdaptivePenalty() {
+                fun updateAdaptivePenalty(activeCount: Int, sendFailCount: Int) {
                     if (autoDelayActive) {
+                        val distinctThrottled = kickThrottleAccIdsInBurst.size
+                        kickThrottleAccIdsInBurst.clear()
                         val hits = adaptiveThrottleHitsInLoop.getAndSet(0)
-                        if (hits > 0) {
-                            val penaltyStep = if (adaptiveWavePenaltyMs == 0) min(4, hits) else min(8, hits * 2)
-                            adaptiveWavePenaltyMs = min(40, adaptiveWavePenaltyMs + penaltyStep)
+                        val sendFailSpike = sendFailCount >= 2 || (activeCount > 0 && sendFailCount >= (activeCount + 1) / 2)
+                        val roomWidePressure = distinctThrottled >= 2 || sendFailSpike || (activeCount <= 1 && hits > 0)
+                        if (roomWidePressure) {
+                            val pressure = max(1, distinctThrottled)
+                            val penaltyStep = if (adaptiveWavePenaltyMs == 0) min(2, pressure) else min(6, pressure * 2)
+                            adaptiveWavePenaltyMs = min(30, adaptiveWavePenaltyMs + penaltyStep)
+                            learnedFloorMs = max(learnedFloorMs, min(20, adaptiveWavePenaltyMs))
+                            floorHoldBursts = 6
                             cleanBurstStreak = 0
-                        } else {
-                            cleanBurstStreak++
-                            if (adaptiveWavePenaltyMs > 0 && cleanBurstStreak >= 2) {
-                                val decay = max(1, kotlin.math.ceil(adaptiveWavePenaltyMs * 0.5).toInt())
-                                adaptiveWavePenaltyMs = max(0, adaptiveWavePenaltyMs - decay)
-                                cleanBurstStreak = 0
+                        } else if (hits == 0) {
+                            if (floorHoldBursts > 0) {
+                                floorHoldBursts--
+                            } else {
+                                cleanBurstStreak++
+                                if (adaptiveWavePenaltyMs > 0 && cleanBurstStreak >= 2) {
+                                    val decay = max(1, kotlin.math.ceil(adaptiveWavePenaltyMs * 0.5).toInt())
+                                    adaptiveWavePenaltyMs = max(0, adaptiveWavePenaltyMs - decay)
+                                    learnedFloorMs = min(learnedFloorMs, adaptiveWavePenaltyMs)
+                                    cleanBurstStreak = 0
+                                }
                             }
                         }
-                        lastAutoDelayMs = adaptiveWavePenaltyMs.coerceIn(0, 40).toDouble()
+                        lastAutoDelayMs = adaptiveWavePenaltyMs.coerceIn(0, 30).toDouble()
                     } else {
                         adaptiveThrottleHitsInLoop.set(0)
+                        kickThrottleAccIdsInBurst.clear()
                         adaptiveWavePenaltyMs = 0
                         cleanBurstStreak = 0
+                        learnedFloorMs = 0
+                        floorHoldBursts = 0
                     }
+                }
+
+                fun countCoolingSockets(nowMs: Long): Int {
+                    var c = 0
+                    for (until in kickCooldownUntilByAcc.values) {
+                        if (until > nowMs) c++
+                    }
+                    return c
                 }
 
                 // Slowest sockets (highest RTT) leave first in wave so packets converge on server
@@ -3328,12 +3378,17 @@ class LocalMigEngine {
                     if (acc.phase != "ready" || acc.udpSocket == null || acc.sessionKey == null) return false
                     val isSuicideTarget = lowerTarget in liveSelfSet
                     var votedSet: MutableSet<String>? = null
+                    val nowDispatch = System.currentTimeMillis()
                     if (isSuicideTarget) {
                         if (findMatchingJoinedRoom(acc, roomId) == null) return false
                         votedSet = suicideVotedByKey.getOrPut("$roomKey|$lowerTarget") { ConcurrentHashMap.newKeySet() }
                         if (acc.id in votedSet) return false
+                    } else if (autoDelayActive) {
+                        val skipUntil = kickSkipTargetUntilByAcc["${acc.id}|$lowerTarget"] ?: 0L
+                        if (skipUntil > nowDispatch) return false
                     }
                     if (isTargetKicked(cleanTarget)) return false
+                    acc.lastKickTarget = cleanTarget
                     val ok = sendKickCommand(acc, roomId, cleanTarget, "kicked by migsockteam", true)
                     if (isSuicideTarget && ok) {
                         votedSet?.add(acc.id)
@@ -3383,8 +3438,14 @@ class LocalMigEngine {
                 vkCurrentLoop = loop
                 vkTotalLoops = if (isAuto) 0 else maxLoops
                 val methodLabel = if (method == "wingchun") "Wingchun" else "Rotary"
-                val liveAutoDelayTag = if (autoDelayActive) " · Auto ${lastAutoDelayMs}ms" else ""
-                val liveAdaptiveTag = if (adaptiveWavePenaltyMs > 0) " · Adaptive +${adaptiveWavePenaltyMs}ms" else ""
+                val liveAutoDelayTag = if (autoDelayActive) {
+                    val cooling = countCoolingSockets(System.currentTimeMillis())
+                    val parts = mutableListOf("Auto ${lastAutoDelayMs}ms")
+                    if (learnedFloorMs > 0) parts.add("floor ${learnedFloorMs}ms")
+                    if (cooling > 0) parts.add("${cooling}s cd")
+                    " · ${parts.joinToString(" · ")}"
+                } else ""
+                val liveAdaptiveTag = if (!autoDelayActive && adaptiveWavePenaltyMs > 0) " · Adaptive +${adaptiveWavePenaltyMs}ms" else ""
                 vkLastResult = if (isAuto) {
                     "Auto Loop #$loop ($methodLabel$liveAutoDelayTag$liveAdaptiveTag)..."
                 } else {
@@ -3448,7 +3509,7 @@ class LocalMigEngine {
                                         }
                                     }
                                     scheduleEmit(if (loop == 1) 20L else 65L)
-                                    updateAdaptivePenalty()
+                                    updateAdaptivePenalty(orderedSocks.size, 0)
                                     if (!sentAnyInLoop && !sentAnyGlobalWave && getSortedReadyAccounts().isEmpty()) {
                                         abortedNoSockets = true
                                     }
@@ -3482,19 +3543,38 @@ class LocalMigEngine {
                                 }
 
                                 var sentAnyInRound = false
+                                var sendFailInRound = 0
                                 val roundStartNs = System.nanoTime()
-                                val sockDelayNs = if (sockDelay > 0.0) (sockDelay * 1_000_000.0).toLong() else 0L
+                                val sockDelayNs = if (!autoDelayActive && sockDelay > 0.0) (sockDelay * 1_000_000.0).toLong() else 0L
                                 val tasks = ArrayList<RoundSendTask>(orderedSocks.size)
 
                                 for ((sIdx, acc) in orderedSocks.withIndex()) {
-                                    val offsetNs = if (sockDelay > 0.0) (sIdx / 2) * sockDelayNs else 0L
+                                    val offsetNs = if (!autoDelayActive && sockDelay > 0.0) (sIdx / 2) * sockDelayNs else 0L
                                     tasks.add(RoundSendTask(roundStartNs + offsetNs, sIdx, acc, target))
                                 }
                                 tasks.sortWith(compareBy<RoundSendTask> { it.fireAtNs }.thenBy { it.socketIdx })
 
+                                val roundNowMs = System.currentTimeMillis()
+                                var deferredTask: RoundSendTask? = null
+                                var soonestCooldown = Long.MAX_VALUE
                                 for (task in tasks) {
                                     if (isCancelled() || allCompletedByKick) break
                                     if (isTargetKicked(task.target)) continue
+                                    if (autoDelayActive) {
+                                        val cdUntil = kickCooldownUntilByAcc[task.acc.id] ?: 0L
+                                        if (cdUntil > roundNowMs) {
+                                            if (cdUntil < soonestCooldown) {
+                                                soonestCooldown = cdUntil
+                                                deferredTask = task
+                                            }
+                                            continue
+                                        }
+                                        val prevStreak = kickThrottleStreakByAcc[task.acc.id] ?: 0
+                                        if (prevStreak > 0 && cdUntil > 0L && cdUntil <= roundNowMs) {
+                                            kickThrottleStreakByAcc[task.acc.id] = prevStreak - 1
+                                            kickCooldownUntilByAcc.remove(task.acc.id)
+                                        }
+                                    }
                                     val remainNs = task.fireAtNs - System.nanoTime()
                                     if (remainNs >= 1_000_000L) {
                                         sleepPreciseMs(remainNs / 1_000_000.0)
@@ -3503,16 +3583,26 @@ class LocalMigEngine {
                                     if (dispatchBurstKick(task.acc, task.target)) {
                                         sentAnyInRound = true
                                         sentAnyGlobalWave = true
+                                    } else {
+                                        sendFailInRound++
                                     }
                                     if (areAllTargetsDone()) {
                                         allCompletedByKick = true
                                         break
                                     }
                                 }
+                                if (!sentAnyInRound && deferredTask != null && !isCancelled() && !isTargetKicked(deferredTask.target)) {
+                                    if (dispatchBurstKick(deferredTask.acc, deferredTask.target)) {
+                                        sentAnyInRound = true
+                                        sentAnyGlobalWave = true
+                                    } else {
+                                        sendFailInRound++
+                                    }
+                                }
 
                                 scheduleEmit(if (loop == 1 && roundIdx == 0) 20L else 65L)
 
-                                updateAdaptivePenalty()
+                                updateAdaptivePenalty(orderedSocks.size, sendFailInRound)
 
                                 if (!sentAnyInRound && !sentAnyGlobalWave && getSortedReadyAccounts().isEmpty()) {
                                     abortedNoSockets = true

@@ -96,13 +96,6 @@ async function startServer(): Promise<void> {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
   });
-  try {
-    const compressionMod = await import('compression');
-    const compression = compressionMod.default;
-    app.use(compression({ threshold: 1024, level: 6 }));
-  } catch {
-    console.warn('Package "compression" belum terpasang; server berjalan tanpa kompresi HTTP. Jalankan "npm install" untuk mengaktifkannya.');
-  }
   app.use(express.json());
   app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
     if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.parse.failed') {
@@ -1087,20 +1080,7 @@ async function startServer(): Promise<void> {
   const uiWss = new WebSocketServer({
     server,
     path: '/api/ws',
-    perMessageDeflate: {
-      zlibDeflateOptions: {
-        chunkSize: 1024,
-        memLevel: 7,
-        level: 4,
-      },
-      zlibInflateOptions: {
-        chunkSize: 10 * 1024,
-      },
-      clientNoContextTakeover: true,
-      serverNoContextTakeover: true,
-      concurrencyLimit: 10,
-      threshold: 512,
-    },
+    perMessageDeflate: false,
     maxPayload: 256 * 1024,
   });
 
@@ -1413,6 +1393,13 @@ async function startServer(): Promise<void> {
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     if (fs.existsSync(distDir)) {
+      try {
+        const compressionMod = await import('compression');
+        const compression = compressionMod.default;
+        app.use(compression({ threshold: 1024, level: 6 }));
+      } catch {
+        // Optional static asset compression; server runs normally without it
+      }
       app.use(express.static(distDir));
       app.get('*', (_req, res) => {
         res.sendFile(path.join(distDir, 'index.html'));

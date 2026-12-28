@@ -490,6 +490,10 @@ export class MigPyEngine {
   private voteKickRunServerError: string | null = null;
   private adaptiveWavePenaltyMs = 0;
   private adaptiveThrottleHitsInLoop = 0;
+  private kickCooldownUntilByAcc = new Map<string, number>();
+  private kickThrottleStreakByAcc = new Map<string, number>();
+  private kickThrottleAccIdsInBurst = new Set<string>();
+  private kickSkipTargetUntilByAcc = new Map<string, number>();
   private counterVoteThreats = new Map<string, { username: string; lastAtMs: number; score: number }>();
   private kickedTargets = new Map<string, string>();
   private kickAttemptedByRoom = new Map<string, Set<string>>();
@@ -7448,14 +7452,30 @@ export class MigPyEngine {
     const formatted = `${acc.username}: ${msg}`;
     this.voteKickRunServerError = formatted;
     this.voteKickRun.lastResult = formatted;
-    if (
-      this.voteKickRun.running &&
-      !/(NOT_IN_ROOM|NOT_IN_CHANNEL|ALREADY_VOTED|ALREADY_KICKED|VOTE_IN_PROGRESS|IMMUNE)/i.test(msg) &&
-      /(rate[\s_-]*limit|too[\s_-]*fast|slow[\s_-]*down|flood|throttl|busy|try[\s_-]*again|cooldown|limit[\s_-]*exceed)/i.test(
-        msg
-      )
-    ) {
-      this.adaptiveThrottleHitsInLoop += 1;
+    if (this.voteKickRun.running) {
+      const upperMsg = msg.toUpperCase();
+      const isAlreadyVoted = /ALREADY_VOTED/.test(upperMsg);
+      const isVoteInProgress = /VOTE_IN_PROGRESS/.test(upperMsg);
+      if ((isAlreadyVoted || isVoteInProgress) && acc.lastKickTarget) {
+        const pairKey = `${acc.id}|${acc.lastKickTarget.trim().toLowerCase()}`;
+        const skipMs = isAlreadyVoted ? 1500 : 600;
+        const until = nowErr + skipMs;
+        if (until > (this.kickSkipTargetUntilByAcc.get(pairKey) ?? 0)) {
+          this.kickSkipTargetUntilByAcc.set(pairKey, until);
+        }
+      } else if (
+        !/(NOT_IN_ROOM|NOT_IN_CHANNEL|ALREADY_KICKED|IMMUNE)/i.test(msg) &&
+        /(rate[\s_-]*limit|too[\s_-]*fast|slow[\s_-]*down|flood|throttl|busy|try[\s_-]*again|cooldown|limit[\s_-]*exceed)/i.test(
+          msg
+        )
+      ) {
+        const nextStreak = Math.min(5, (this.kickThrottleStreakByAcc.get(acc.id) ?? 0) + 1);
+        this.kickThrottleStreakByAcc.set(acc.id, nextStreak);
+        const perSocketBackoffMs = Math.min(250, Math.round(35 * Math.pow(1.6, nextStreak - 1)));
+        this.kickCooldownUntilByAcc.set(acc.id, nowErr + perSocketBackoffMs);
+        this.kickThrottleAccIdsInBurst.add(acc.id);
+        this.adaptiveThrottleHitsInLoop += 1;
+      }
     }
   }
 
@@ -9068,6 +9088,10 @@ export class MigPyEngine {
     this.voteKickRunServerError = null;
     this.adaptiveWavePenaltyMs = 0;
     this.adaptiveThrottleHitsInLoop = 0;
+    this.kickCooldownUntilByAcc.clear();
+    this.kickThrottleStreakByAcc.clear();
+    this.kickThrottleAccIdsInBurst.clear();
+    this.kickSkipTargetUntilByAcc.clear();
     const isDuelCancelled = () =>
       this.cancelVoteKick || this.destroyed || this.voteKickRunId !== myRunId;
 
@@ -9111,7 +9135,16 @@ export class MigPyEngine {
       let lastGapAdjustMs = 0;
       let lastAutoDelayMs = 0;
       let cleanBurstStreak = 0;
+      let learnedFloorMs = 0;
+      let floorHoldBursts = 0;
       let burstNextAnchorNs: bigint | null = null;
+      const countCoolingSockets = (nowMs: number): number => {
+        let count = 0;
+        for (const until of this.kickCooldownUntilByAcc.values()) {
+          if (until > nowMs) count += 1;
+        }
+        return count;
+      };
       const getLowerUsername = (acc: InternalAccount): string => {
         let lower = lowerUsernameByAcc.get(acc.id);
         if (lower === undefined) {
@@ -9196,9 +9229,18 @@ export class MigPyEngine {
         }
         this.voteKickRun.currentLoop = loop;
         this.voteKickRun.totalLoops = isAutoLoop() ? 0 : loops;
+        const liveAutoTag = isAutoDelay()
+          ? (() => {
+              const cooling = countCoolingSockets(waveNowMs);
+              const parts = [`Auto ${lastAutoDelayMs}ms`];
+              if (learnedFloorMs > 0) parts.push(`floor ${learnedFloorMs}ms`);
+              if (cooling > 0) parts.push(`${cooling}s cd`);
+              return ` · ${parts.join(' · ')}`;
+            })()
+          : '';
         this.voteKickRun.lastResult = isAutoLoop()
-          ? `Auto Loop #${loop}${isAutoDelay() ? ` · Auto ${lastAutoDelayMs}ms` : ''}...`
-          : `Putaran ${loop}/${loops}${isAutoDelay() ? ` · Auto ${lastAutoDelayMs}ms` : ''}...`;
+          ? `Auto Loop #${loop}${liveAutoTag}...`
+          : `Putaran ${loop}/${loops}${liveAutoTag}...`;
         if (loopStartPerfMs - lastBurstEmitPerfMs >= 180) {
           lastBurstEmitPerfMs = loopStartPerfMs;
           this.scheduleFastEmit(40);
@@ -9249,6 +9291,9 @@ export class MigPyEngine {
             suicideVotedSet = this.getOrCreateSuicideVotedSet(`${kickRoomKey}|${lowerTarget}`);
             // Never cast a duplicate vote from the same socket in the same enemy vote round
             if (suicideVotedSet.has(acc.id)) return false;
+          } else if (isAutoDelay()) {
+            const pairSkipUntil = this.kickSkipTargetUntilByAcc.get(`${acc.id}|${lowerTarget}`) ?? 0;
+            if (pairSkipUntil > waveNowMs) return false;
           }
           const resolvedRoom = resolveAccRoomCached(acc);
           const initiator = acc.userId || acc.username;
@@ -9438,11 +9483,31 @@ export class MigPyEngine {
                 const target = pendingEnemyTargets[tIdx];
                 if (!target || this.isTargetKicked(target)) continue;
 
+                const autoDelayActive = isAutoDelay();
+                const targetNowMs = Date.now();
                 let sentAnyInTarget = false;
+                let sendFailuresInTarget = 0;
+                let deferredSocket: InternalAccount | null = null;
+                let soonestCooldownUntil = Infinity;
                 for (let sIdx = 0; sIdx < burstSockets.length; sIdx++) {
                   if (isDuelCancelled() || this.isTargetKicked(target)) break;
                   const acc = burstSockets[sIdx];
                   if (acc.phase !== 'ready' || !acc.udpSocket) continue;
+                  if (autoDelayActive) {
+                    const accCooldownUntil = this.kickCooldownUntilByAcc.get(acc.id) ?? 0;
+                    if (accCooldownUntil > targetNowMs) {
+                      if (accCooldownUntil < soonestCooldownUntil) {
+                        soonestCooldownUntil = accCooldownUntil;
+                        deferredSocket = acc;
+                      }
+                      continue;
+                    }
+                    const prevStreak = this.kickThrottleStreakByAcc.get(acc.id) ?? 0;
+                    if (prevStreak > 0 && accCooldownUntil > 0 && accCooldownUntil <= targetNowMs) {
+                      this.kickThrottleStreakByAcc.set(acc.id, prevStreak - 1);
+                      this.kickCooldownUntilByAcc.delete(acc.id);
+                    }
+                  }
                   try {
                     if (dispatchBurstKick(acc, target, true)) {
                       sentAnyInTarget = true;
@@ -9450,6 +9515,21 @@ export class MigPyEngine {
                     }
                   } catch {
                     this.voteKickRun.failed += 1;
+                    sendFailuresInTarget += 1;
+                  }
+                }
+                // Fallback: never leave the entire target silent if every socket is cooling down
+                if (!sentAnyInTarget && deferredSocket && !isDuelCancelled() && !this.isTargetKicked(target)) {
+                  if (deferredSocket.phase === 'ready' && deferredSocket.udpSocket) {
+                    try {
+                      if (dispatchBurstKick(deferredSocket, target, true)) {
+                        sentAnyInTarget = true;
+                        sentAnyGlobalWave = true;
+                      }
+                    } catch {
+                      this.voteKickRun.failed += 1;
+                      sendFailuresInTarget += 1;
+                    }
                   }
                 }
                 if (sentAnyInTarget) sentTargetSlots += 1;
@@ -9459,29 +9539,48 @@ export class MigPyEngine {
                   this.scheduleFastEmit(40);
                 }
 
-                const autoDelayActive = isAutoDelay();
                 if (autoDelayActive) {
-                  if (this.adaptiveThrottleHitsInLoop > 0) {
+                  const distinctThrottled = this.kickThrottleAccIdsInBurst.size;
+                  const hits = this.adaptiveThrottleHitsInLoop;
+                  this.kickThrottleAccIdsInBurst.clear();
+                  this.adaptiveThrottleHitsInLoop = 0;
+                  const sendFailSpike =
+                    sendFailuresInTarget >= 2 ||
+                    (burstSockets.length > 0 && sendFailuresInTarget >= Math.ceil(burstSockets.length / 2));
+                  // Only raise global delay on multi-socket/room-wide throttle or send-error spikes.
+                  // Single-socket throttles stay isolated to that socket's own cooldown!
+                  const roomWidePressure = distinctThrottled >= 2 || sendFailSpike || (burstSockets.length <= 1 && hits > 0);
+                  if (roomWidePressure) {
+                    const pressure = Math.max(1, distinctThrottled, sendFailSpike ? 1 : 0);
                     const penaltyStep =
                       this.adaptiveWavePenaltyMs === 0
-                        ? Math.min(4, this.adaptiveThrottleHitsInLoop)
-                        : Math.min(8, this.adaptiveThrottleHitsInLoop * 2);
-                    this.adaptiveWavePenaltyMs = Math.min(40, this.adaptiveWavePenaltyMs + penaltyStep);
-                    this.adaptiveThrottleHitsInLoop = 0;
+                        ? Math.min(2, pressure)
+                        : Math.min(6, pressure * 2);
+                    this.adaptiveWavePenaltyMs = Math.min(30, this.adaptiveWavePenaltyMs + penaltyStep);
+                    learnedFloorMs = Math.max(learnedFloorMs, Math.min(20, this.adaptiveWavePenaltyMs));
+                    floorHoldBursts = 6;
                     cleanBurstStreak = 0;
-                  } else {
-                    cleanBurstStreak += 1;
-                    if (this.adaptiveWavePenaltyMs > 0 && cleanBurstStreak >= 2) {
-                      const decay = Math.max(1, Math.ceil(this.adaptiveWavePenaltyMs * 0.5));
-                      this.adaptiveWavePenaltyMs = Math.max(0, this.adaptiveWavePenaltyMs - decay);
-                      cleanBurstStreak = 0;
+                  } else if (hits === 0) {
+                    if (floorHoldBursts > 0) {
+                      floorHoldBursts -= 1;
+                    } else {
+                      cleanBurstStreak += 1;
+                      if (this.adaptiveWavePenaltyMs > 0 && cleanBurstStreak >= 2) {
+                        const decay = Math.max(1, Math.ceil(this.adaptiveWavePenaltyMs * 0.5));
+                        this.adaptiveWavePenaltyMs = Math.max(0, this.adaptiveWavePenaltyMs - decay);
+                        learnedFloorMs = Math.min(learnedFloorMs, this.adaptiveWavePenaltyMs);
+                        cleanBurstStreak = 0;
+                      }
                     }
                   }
-                  lastAutoDelayMs = Math.min(40, Math.max(0, this.adaptiveWavePenaltyMs));
+                  lastAutoDelayMs = Math.min(30, Math.max(0, this.adaptiveWavePenaltyMs));
                 } else {
                   this.adaptiveThrottleHitsInLoop = 0;
+                  this.kickThrottleAccIdsInBurst.clear();
                   this.adaptiveWavePenaltyMs = 0;
                   cleanBurstStreak = 0;
+                  learnedFloorMs = 0;
+                  floorHoldBursts = 0;
                 }
 
                 if (
@@ -9619,7 +9718,15 @@ export class MigPyEngine {
         if (finalSync.skewSamples > 0 && finalSync.skewMs !== 0) {
           syncTagParts.push(`Skew ${finalSync.skewMs > 0 ? '+' : ''}${finalSync.skewMs}ms`);
         }
-        const autoDelayTag = isAutoDelay() ? ` [Auto ${lastAutoDelayMs}ms]` : '';
+        const autoDelayTag = isAutoDelay()
+          ? (() => {
+              const cooling = countCoolingSockets(Date.now());
+              const parts = [`Auto ${lastAutoDelayMs}ms`];
+              if (learnedFloorMs > 0) parts.push(`floor ${learnedFloorMs}ms`);
+              if (cooling > 0) parts.push(`${cooling}s cd`);
+              return ` [${parts.join(' · ')}]`;
+            })()
+          : '';
         const adaptiveTag =
           this.adaptiveWavePenaltyMs > 0 ? ` [Adaptive +${this.adaptiveWavePenaltyMs}ms]` : '';
         const syncTag =

@@ -1393,13 +1393,6 @@ async function startServer(): Promise<void> {
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     if (fs.existsSync(distDir)) {
-      try {
-        const compressionMod = await import('compression');
-        const compression = compressionMod.default;
-        app.use(compression({ threshold: 1024, level: 6 }));
-      } catch {
-        // Optional static asset compression; server runs normally without it
-      }
       app.use(express.static(distDir));
       app.get('*', (_req, res) => {
         res.sendFile(path.join(distDir, 'index.html'));

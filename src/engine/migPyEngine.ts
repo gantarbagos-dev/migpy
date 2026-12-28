@@ -96,6 +96,7 @@ interface InternalAccount {
   rttMinMs?: number | null;
   rttAvgMs?: number | null;
   jitterMs?: number | null;
+  lastRttUpdatedAtMs?: number | null;
   clockSkewMs?: number | null;
   clockSkewRttMs?: number | null;
   clockSkewUpdatedAtMs?: number | null;
@@ -3788,6 +3789,7 @@ export class MigPyEngine {
     acc.rttMinMs = minVal;
     acc.rttAvgMs = Math.round(sum / nextSamples.length);
     acc.jitterMs = nextSamples.length > 1 ? Math.round(diffSum / (nextSamples.length - 1)) : 0;
+    acc.lastRttUpdatedAtMs = Date.now();
   }
 
   private recordClockSkewSample(
@@ -3829,6 +3831,27 @@ export class MigPyEngine {
     }
   }
 
+  private computeAccountBlendedRttMs(acc: InternalAccount): number | null {
+    const live = typeof acc.latencyMs === 'number' && Number.isFinite(acc.latencyMs) && acc.latencyMs > 0 ? acc.latencyMs : null;
+    const avg = typeof acc.rttAvgMs === 'number' && Number.isFinite(acc.rttAvgMs) && acc.rttAvgMs > 0 ? acc.rttAvgMs : null;
+    const min = typeof acc.rttMinMs === 'number' && Number.isFinite(acc.rttMinMs) && acc.rttMinMs > 0 ? acc.rttMinMs : null;
+    let weightedSum = 0;
+    let weightTotal = 0;
+    if (live !== null) {
+      weightedSum += live * 0.5;
+      weightTotal += 0.5;
+    }
+    if (avg !== null) {
+      weightedSum += avg * 0.3;
+      weightTotal += 0.3;
+    }
+    if (min !== null) {
+      weightedSum += min * 0.2;
+      weightTotal += 0.2;
+    }
+    return weightTotal > 0 ? weightedSum / weightTotal : null;
+  }
+
   private getKickSyncMetrics(roomId?: string): KickSyncMetrics {
     const nowMs = Date.now();
     const cleanRoom = (roomId || '').trim();
@@ -3837,11 +3860,19 @@ export class MigPyEngine {
       ? readyAccounts.filter((a) => Boolean(this.findMatchingJoinedRoom(a, cleanRoom)))
       : readyAccounts;
     const pool = inRoom.length > 0 ? inRoom : readyAccounts;
+    const freshPool = pool.filter(
+      (a) => a.lastRttUpdatedAtMs != null && nowMs - a.lastRttUpdatedAtMs < 120_000
+    );
+    const metricPool = freshPool.length > 0 ? freshPool : pool;
 
+    const liveList: number[] = [];
     const rttList: number[] = [];
     const minList: number[] = [];
     const jitterList: number[] = [];
-    for (const acc of pool) {
+    for (const acc of metricPool) {
+      if (typeof acc.latencyMs === 'number' && Number.isFinite(acc.latencyMs) && acc.latencyMs > 0) {
+        liveList.push(acc.latencyMs);
+      }
       const rtt = acc.rttAvgMs ?? acc.latencyMs;
       if (typeof rtt === 'number' && Number.isFinite(rtt) && rtt > 0) rttList.push(rtt);
       if (typeof acc.rttMinMs === 'number' && Number.isFinite(acc.rttMinMs) && acc.rttMinMs > 0) {
@@ -3854,6 +3885,10 @@ export class MigPyEngine {
       }
     }
 
+    const avgLiveMs =
+      liveList.length > 0
+        ? liveList.reduce((s, v) => s + v, 0) / liveList.length
+        : null;
     const rttMs =
       rttList.length > 0
         ? Math.round(rttList.reduce((s, v) => s + v, 0) / rttList.length)
@@ -3863,14 +3898,28 @@ export class MigPyEngine {
       jitterList.length > 0
         ? Math.round(jitterList.reduce((s, v) => s + v, 0) / jitterList.length)
         : null;
-    const effectiveOneWayBase = minRttMs ?? rttMs;
+    let blendSum = 0;
+    let blendWeight = 0;
+    if (avgLiveMs !== null) {
+      blendSum += avgLiveMs * 0.5;
+      blendWeight += 0.5;
+    }
+    if (rttMs !== null) {
+      blendSum += rttMs * 0.3;
+      blendWeight += 0.3;
+    }
+    if (minRttMs !== null) {
+      blendSum += minRttMs * 0.2;
+      blendWeight += 0.2;
+    }
+    const effectiveOneWayBase = blendWeight > 0 ? blendSum / blendWeight : null;
     const oneWayMs =
       effectiveOneWayBase !== null
         ? Math.min(140, Math.max(0, Math.round(effectiveOneWayBase * 0.5)))
         : 0;
     const jitterLeadMs =
-      jitterMs !== null && jitterMs > 0 ? Math.min(35, Math.round(jitterMs * 0.25)) : 0;
-    const leadMs = Math.min(150, oneWayMs + jitterLeadMs);
+      jitterMs !== null && jitterMs > 0 ? Math.min(40, Math.round(jitterMs * 0.5)) : 0;
+    const leadMs = Math.min(180, oneWayMs + jitterLeadMs);
 
     const freshSamples = this.clockSkewSamples.filter((s) => nowMs - s.atMs < 180_000);
     this.clockSkewSamples = freshSamples;
@@ -3911,12 +3960,22 @@ export class MigPyEngine {
   }
 
   private getAccountKickLeadMs(acc: InternalAccount, fallback: KickSyncMetrics): number {
-    const baseRtt = acc.rttMinMs ?? acc.latencyMs ?? fallback.minRttMs ?? fallback.rttMs;
+    const isFresh =
+      acc.lastRttUpdatedAtMs != null && Date.now() - acc.lastRttUpdatedAtMs < 120_000;
+    const blendedOwn = this.computeAccountBlendedRttMs(acc);
+    const fallbackRtt = fallback.rttMs ?? fallback.minRttMs;
+    const baseRtt =
+      blendedOwn !== null && isFresh
+        ? blendedOwn
+        : fallbackRtt ?? blendedOwn;
     if (baseRtt === null || !Number.isFinite(baseRtt) || baseRtt <= 0) return 0;
-    const jitter = acc.jitterMs ?? fallback.jitterMs ?? 0;
+    const jitter =
+      typeof acc.jitterMs === 'number' && Number.isFinite(acc.jitterMs) && acc.jitterMs >= 0 && isFresh
+        ? acc.jitterMs
+        : (fallback.jitterMs ?? 0);
     const oneWay = baseRtt * 0.5;
-    const jitterBuf = jitter > 0 ? Math.min(35, jitter * 0.25) : 0;
-    return Math.min(150, Math.max(0, Math.round(oneWay + jitterBuf)));
+    const jitterBuf = jitter > 0 ? Math.min(40, jitter * 0.5) : 0;
+    return Math.min(180, Math.max(0, Math.round(oneWay + jitterBuf)));
   }
 
   private computeLatencyAlignedWaitMs(
@@ -3929,9 +3988,9 @@ export class MigPyEngine {
       prevLeadMs?: number | null;
       sync?: KickSyncMetrics;
     }
-  ): { effectiveMs: number; leadMs: number } {
+  ): { effectiveMs: number; leadMs: number; adjustmentMs: number } {
     if (!Number.isFinite(baseDelayMs) || baseDelayMs <= 0) {
-      return { effectiveMs: 0, leadMs: 0 };
+      return { effectiveMs: 0, leadMs: 0, adjustmentMs: 0 };
     }
     const sync = options?.sync ?? this.getKickSyncMetrics(roomId);
     const mode = options?.mode ?? 'countdown';
@@ -3941,16 +4000,17 @@ export class MigPyEngine {
       const leadMs = options?.toAcc
         ? this.getAccountKickLeadMs(options.toAcc, sync)
         : (sync.leadMs ?? sync.oneWayMs);
-      const effectiveLead = Math.min(150, Math.max(0, leadMs));
+      const effectiveLead = Math.min(180, Math.max(0, leadMs));
       return {
         effectiveMs: roundSubMs(baseDelayMs - effectiveLead),
         leadMs: effectiveLead,
+        adjustmentMs: -Math.min(effectiveLead, baseDelayMs),
       };
     }
 
     const fromLead =
       typeof options?.prevLeadMs === 'number' && Number.isFinite(options.prevLeadMs)
-        ? Math.min(150, Math.max(0, options.prevLeadMs))
+        ? Math.min(180, Math.max(0, options.prevLeadMs))
         : options?.fromAcc
           ? this.getAccountKickLeadMs(options.fromAcc, sync)
           : (sync.leadMs ?? sync.oneWayMs);
@@ -3965,6 +4025,7 @@ export class MigPyEngine {
     return {
       effectiveMs: roundSubMs(baseDelayMs + adjustment),
       leadMs: toLead,
+      adjustmentMs: roundSubMs(Math.abs(adjustment)) * (adjustment < 0 ? -1 : 1),
     };
   }
 
@@ -8922,6 +8983,8 @@ export class MigPyEngine {
       }
       void this.ensureAccountSessionFresh(acc);
     }
+    // Non-blocking ping refresh so live RTT/latency/jitter participate from the start of Kick All
+    this.maybeAutoPingRoom(roomId, 3_000);
 
     const collectEligibleTargets = (selfSet: Set<string>): string[] => {
       const whitelistSet = new Set(this.voteKickConfig.whitelist.map((w) => w.toLowerCase()));
@@ -9032,6 +9095,9 @@ export class MigPyEngine {
       let lastBurstEmitPerfMs = getPerfNow();
       let lastYieldPerfMs = lastBurstEmitPerfMs;
       let lastRejoinCheckPerfMs = 0;
+      let lastPingProbePerfMs = getPerfNow();
+      let prevBurstLeadMs: number = kickSyncAtStart.leadMs ?? kickSyncAtStart.oneWayMs;
+      let lastGapAdjustMs = 0;
       let burstNextAnchorNs: bigint | null = null;
       const getLowerUsername = (acc: InternalAccount): string => {
         let lower = lowerUsernameByAcc.get(acc.id);
@@ -9098,6 +9164,10 @@ export class MigPyEngine {
         if (loop === 1 || loopStartPerfMs - lastRejoinCheckPerfMs >= 500) {
           lastRejoinCheckPerfMs = loopStartPerfMs;
           this.triggerRejoinForMissingDesiredSockets(roomId);
+        }
+        if (loopStartPerfMs - lastPingProbePerfMs >= 3_000) {
+          lastPingProbePerfMs = loopStartPerfMs;
+          this.maybeAutoPingRoom(roomId, 3_000);
         }
         const { inRoom: loopInRoom, fallback: loopFallback } = this.splitKickAccountsForRoom(roomId);
         const totalInRoom = loopInRoom.length;
@@ -9211,12 +9281,17 @@ export class MigPyEngine {
         const maxSocketLeadMs = allLoopLeadValues.length > 0 ? Math.max(...allLoopLeadValues) : 0;
         const minSocketLeadMs = allLoopLeadValues.length > 0 ? Math.min(...allLoopLeadValues) : 0;
         const leadSpreadMs = Math.max(0, maxSocketLeadMs - minSocketLeadMs);
-        const hasLatencySpread = leadSpreadMs >= 2;
-        if (hasLatencySpread) {
-          // Slowest sockets (highest one-way RTT + jitter) always leave first so packets converge on server
-          loopInRoom.sort((a, b) => (leadByAccId.get(b.id) ?? 0) - (leadByAccId.get(a.id) ?? 0));
-          loopFallback.sort((a, b) => (leadByAccId.get(b.id) ?? 0) - (leadByAccId.get(a.id) ?? 0));
-        }
+        const hasLatencySpread = leadSpreadMs > 0;
+        const compareByNetworkPriority = (a: InternalAccount, b: InternalAccount): number => {
+          const leadDiff = (leadByAccId.get(b.id) ?? 0) - (leadByAccId.get(a.id) ?? 0);
+          if (leadDiff !== 0) return leadDiff;
+          const jitterDiff = (b.jitterMs ?? 0) - (a.jitterMs ?? 0);
+          if (jitterDiff !== 0) return jitterDiff;
+          return (b.latencyMs ?? b.rttAvgMs ?? 0) - (a.latencyMs ?? a.rttAvgMs ?? 0);
+        };
+        // Slowest / highest-jitter sockets always leave first so packets converge at the server
+        loopInRoom.sort(compareByNetworkPriority);
+        loopFallback.sort(compareByNetworkPriority);
 
         const getRotatedSlotAccount = (inShift: number, fbShift: number, idx: number): InternalAccount => {
           if (hasLatencySpread && delaySocketMs <= 0) {
@@ -9390,10 +9465,14 @@ export class MigPyEngine {
 
                 const hasNextTargetOrLoop = tIdx < enemyCount - 1 || isAutoLoop() || loop < loops;
                 if (sentAnyInTarget && hasNextTargetOrLoop && delaySocketMs > 0 && !isDuelCancelled()) {
+                  const liveGapSync = this.getKickSyncMetrics(roomId);
                   const kickGap = this.computeLatencyAlignedWaitMs(delaySocketMs, roomId, {
                     mode: 'gap',
-                    prevLeadMs: loopSync.leadMs ?? loopSync.oneWayMs,
+                    prevLeadMs: prevBurstLeadMs,
+                    sync: liveGapSync,
                   });
+                  prevBurstLeadMs = kickGap.leadMs;
+                  lastGapAdjustMs = kickGap.adjustmentMs;
                   if (kickGap.effectiveMs > 0) {
                     const stepNs = BigInt(Math.max(1, Math.round(kickGap.effectiveMs * 1_000_000)));
                     const nowNs = process.hrtime.bigint();
@@ -9449,9 +9528,12 @@ export class MigPyEngine {
               readyAccounts: loopTotalAccounts,
               inRoomAccounts: totalInRoom,
               syncRttMs: loopSync.rttMs,
+              syncMinRttMs: loopSync.minRttMs,
               syncJitterMs: loopSync.jitterMs,
               syncSkewMs: loopSync.skewMs,
+              syncOneWayMs: loopSync.oneWayMs,
               syncLeadMs: loopSync.leadMs ?? loopSync.oneWayMs,
+              syncGapAdjustMs: lastGapAdjustMs,
               leadSpreadMs,
               ...(startDelayMs > 0 ? { effectiveStartDelayMs } : {}),
               ...(missingUsernames.length > 0 ? { missingUsernames: missingUsernames.slice(0, 10) } : {}),

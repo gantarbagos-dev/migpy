@@ -643,6 +643,7 @@ const EMPTY_SNAPSHOT: MigPyEngineSnapshot = {
     suicideEnabled: false,
     suicideCount: 1,
     autoKickLoop: false,
+    autoDelay: false,
   },
   voteKickRun: {
     running: false,
@@ -862,7 +863,8 @@ function stabilizeSnapshot(
     sameStringArray(prev.voteKickConfig.whitelist, next.voteKickConfig.whitelist) &&
     Boolean(prev.voteKickConfig.suicideEnabled) === Boolean(next.voteKickConfig.suicideEnabled) &&
     (prev.voteKickConfig.suicideCount ?? 1) === (next.voteKickConfig.suicideCount ?? 1) &&
-    Boolean(prev.voteKickConfig.autoKickLoop) === Boolean(next.voteKickConfig.autoKickLoop)
+    Boolean(prev.voteKickConfig.autoKickLoop) === Boolean(next.voteKickConfig.autoKickLoop) &&
+    Boolean(prev.voteKickConfig.autoDelay) === Boolean(next.voteKickConfig.autoDelay)
       ? prev.voteKickConfig
       : next.voteKickConfig;
   const voteKickRun = shallowEqualFlat(

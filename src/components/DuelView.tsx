@@ -126,7 +126,8 @@ function isDefaultServerDuelConfig(cfg: VoteKickConfig): boolean {
     cfg.kickMethod === 'burst' &&
     !cfg.suicideEnabled &&
     (cfg.suicideCount ?? 1) === 1 &&
-    !cfg.autoKickLoop
+    !cfg.autoKickLoop &&
+    !cfg.autoDelay
   );
 }
 
@@ -161,6 +162,7 @@ function saveActiveDuelConfig(cfg: VoteKickConfig): void {
       suicideEnabled: Boolean(cfg.suicideEnabled),
       suicideCount: Math.max(1, Math.min(10, Math.floor(cfg.suicideCount ?? 1))),
       autoKickLoop: Boolean(cfg.autoKickLoop),
+      autoDelay: Boolean(cfg.autoDelay),
     };
     localStorage.setItem(DUEL_ACTIVE_CFG_KEY, JSON.stringify(toSave));
   } catch {
@@ -237,6 +239,13 @@ function normalizeDuelConfigPatch(raw: Record<string, unknown>): Partial<VoteKic
     const lower = raw.autoKickLoop.trim().toLowerCase();
     if (lower === 'true' || lower === '1') out.autoKickLoop = true;
     else if (lower === 'false' || lower === '0') out.autoKickLoop = false;
+  }
+  if (typeof raw.autoDelay === 'boolean') {
+    out.autoDelay = raw.autoDelay;
+  } else if (typeof raw.autoDelay === 'string') {
+    const lower = raw.autoDelay.trim().toLowerCase();
+    if (lower === 'true' || lower === '1') out.autoDelay = true;
+    else if (lower === 'false' || lower === '0') out.autoDelay = false;
   }
   return out;
 }
@@ -600,6 +609,9 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         autoKickLoop: pending.autoKickLoop
           ? prev.autoKickLoop
           : Boolean(voteKickConfig.autoKickLoop),
+        autoDelay: pending.autoDelay
+          ? prev.autoDelay
+          : Boolean(voteKickConfig.autoDelay),
         // Keep locally edited or in-flight numeric fields until server acknowledges
         timerKickAllMs:
           pending.timerKickAllMs ||
@@ -632,6 +644,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         Boolean(prev.suicideEnabled) === Boolean(next.suicideEnabled) &&
         (prev.suicideCount ?? 1) === (next.suicideCount ?? 1) &&
         Boolean(prev.autoKickLoop) === Boolean(next.autoKickLoop) &&
+        Boolean(prev.autoDelay) === Boolean(next.autoDelay) &&
         prev.targets.length === next.targets.length &&
         prev.targets.every((t, i) => t === next.targets[i]) &&
         prev.whitelist.length === next.whitelist.length &&
@@ -754,6 +767,16 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       return false;
     }).length;
   }, [accounts, roomInput, localCfg.roomId, rooms, activeRoomKey]);
+  const autoDelayEstimateMs = useMemo(() => {
+    const activeSockets = inRoomCount > 0 ? inRoomCount : readyCount;
+    const rttMs = kickSync?.rttMs && kickSync.rttMs > 0 ? kickSync.rttMs : 0;
+    const jitterMs = kickSync?.jitterMs && kickSync.jitterMs > 0 ? kickSync.jitterMs : 0;
+    const socketBase = Math.max(0.5, Math.min(4, activeSockets * 0.15));
+    const jitterPart = Math.min(12, jitterMs * 0.35);
+    const rttPart = rttMs > 80 ? Math.min(15, (rttMs - 80) * 0.08) : 0;
+    const baseDelay = Math.min(25, Math.max(1, socketBase + jitterPart + rttPart));
+    return Math.round(baseDelay * 100) / 100;
+  }, [inRoomCount, readyCount, kickSync?.rttMs, kickSync?.jitterMs]);
   const targetSet = useMemo(
     () => new Set(localCfg.targets.map((t) => t.toLowerCase())),
     [localCfg.targets]
@@ -997,6 +1020,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       suicideEnabled: Boolean(latestCfg.suicideEnabled),
       suicideCount: Math.max(1, Math.min(10, Math.floor(latestCfg.suicideCount ?? 1))),
       autoKickLoop: Boolean(latestCfg.autoKickLoop),
+      autoDelay: Boolean(latestCfg.autoDelay),
     };
     const syncedKeys = Object.keys(fullConfig) as Array<keyof VoteKickConfig>;
     const normalizeLoose = (s: string) => s.trim().toLowerCase().replace(/[\s-]+/g, '-');
@@ -1174,6 +1198,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         suicideEnabled: Boolean(latestCfg.suicideEnabled),
         suicideCount: Math.max(1, Math.min(10, Math.floor(latestCfg.suicideCount ?? 1))),
         autoKickLoop: Boolean(latestCfg.autoKickLoop),
+        autoDelay: Boolean(latestCfg.autoDelay),
       };
       setLocalCfg((prev) => {
         const merged = { ...prev, ...fullPatch };
@@ -1194,7 +1219,8 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         voteKickConfig.kickMethod !== fullPatch.kickMethod ||
         Boolean(voteKickConfig.suicideEnabled) !== Boolean(fullPatch.suicideEnabled) ||
         (voteKickConfig.suicideCount ?? 1) !== fullPatch.suicideCount ||
-        Boolean(voteKickConfig.autoKickLoop) !== Boolean(fullPatch.autoKickLoop);
+        Boolean(voteKickConfig.autoKickLoop) !== Boolean(fullPatch.autoKickLoop) ||
+        Boolean(voteKickConfig.autoDelay) !== Boolean(fullPatch.autoDelay);
       if (needsConfigUpdate) {
         await apiRequest('/api/votekick/config', 'POST', fullPatch);
       }
@@ -1709,28 +1735,66 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
             />
           </label>
 
-          {/* Row 2: DELAY KICK */}
-          <label className="block space-y-1">
-            <span className={`block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}>
+          {/* Row 2: DELAY KICK + attached AUTO DELAY toggle */}
+          <div className="block space-y-1">
+            <label
+              htmlFor="duel-delay-input"
+              className={`block text-[10px] font-bold uppercase tracking-wider truncate ${theme.textMuted}`}
+            >
               DELAY KICK (MS)
-            </span>
-            <input
-              type="text"
-              inputMode="decimal"
-              autoComplete="off"
-              autoCorrect="off"
-              autoCapitalize="off"
-              spellCheck={false}
-              placeholder="0"
-              value={numDrafts.delaySocketMs}
-              onFocus={() => {
-                focusedFieldRef.current = 'delaySocketMs';
-              }}
-              onBlur={() => handleNumericBlur('delaySocketMs')}
-              onChange={(e) => handleNumericDraftChange('delaySocketMs', e.target.value)}
-              className={`h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
-            />
-          </label>
+            </label>
+            <div
+              className={`flex h-10 w-full items-stretch overflow-hidden rounded-lg border focus-within:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+            >
+              <input
+                id="duel-delay-input"
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                placeholder="0"
+                disabled={Boolean(localCfg.autoDelay)}
+                value={localCfg.autoDelay ? `AUTO (~${autoDelayEstimateMs}ms)` : numDrafts.delaySocketMs}
+                onFocus={() => {
+                  focusedFieldRef.current = 'delaySocketMs';
+                }}
+                onBlur={() => handleNumericBlur('delaySocketMs')}
+                onChange={(e) => handleNumericDraftChange('delaySocketMs', e.target.value)}
+                className={`min-w-0 flex-1 bg-transparent px-3 font-mono text-sm tabular-nums outline-none ${
+                  localCfg.autoDelay ? 'opacity-70 text-[#D6F943] cursor-not-allowed' : ''
+                }`}
+              />
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(localCfg.autoDelay)}
+                onClick={() => pushConfigPatch({ autoDelay: !localCfg.autoDelay })}
+                title="Auto delay adaptif berdasarkan RTT, jitter, jumlah socket, dan respons rate-limit server"
+                className={`flex shrink-0 items-center gap-1.5 border-l px-2.5 text-[10px] font-bold uppercase tracking-wider transition-colors ${theme.inputBorder} ${
+                  localCfg.autoDelay
+                    ? 'bg-[#D6F943]/15 text-[#D6F943]'
+                    : `${theme.textMuted} hover:bg-slate-500/10`
+                }`}
+              >
+                <span>AUTO DELAY</span>
+                <span
+                  className={`inline-flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${
+                    localCfg.autoDelay ? 'bg-[#D6F943]' : 'bg-slate-600/70'
+                  }`}
+                >
+                  <span
+                    className={`h-3 w-3 rounded-full transition-transform ${
+                      localCfg.autoDelay
+                        ? 'translate-x-3 bg-slate-950'
+                        : 'translate-x-0 bg-slate-200'
+                    }`}
+                  />
+                </span>
+              </button>
+            </div>
+          </div>
 
           {/* Row 3: LOOP + attached AUTO LOOP toggle */}
           <div className="block space-y-1">

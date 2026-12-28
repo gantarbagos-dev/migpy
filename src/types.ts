@@ -127,6 +127,7 @@ export interface VoteKickConfig {
   suicideEnabled?: boolean;
   suicideCount?: number;
   autoKickLoop?: boolean;
+  autoDelay?: boolean;
 }
 
 export interface VoteKickRunState {

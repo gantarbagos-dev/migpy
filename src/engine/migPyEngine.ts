@@ -472,6 +472,7 @@ export class MigPyEngine {
     suicideEnabled: false,
     suicideCount: 1,
     autoKickLoop: false,
+    autoDelay: false,
   };
 
   private voteKickRun: VoteKickRunState = {
@@ -4029,6 +4030,17 @@ export class MigPyEngine {
     };
   }
 
+  private computeAutoDelayMs(activeSocketCount: number, sync: KickSyncMetrics): number {
+    const rttMs = sync.rttMs !== null && sync.rttMs > 0 ? sync.rttMs : 0;
+    const jitterMs = sync.jitterMs !== null && sync.jitterMs > 0 ? sync.jitterMs : 0;
+    const socketBase = Math.max(0.5, Math.min(4, activeSocketCount * 0.15));
+    const jitterPart = Math.min(12, jitterMs * 0.35);
+    const rttPart = rttMs > 80 ? Math.min(15, (rttMs - 80) * 0.08) : 0;
+    const baseDelay = Math.min(25, Math.max(1, socketBase + jitterPart + rttPart));
+    const total = Math.min(200, Math.max(0.5, baseDelay + this.adaptiveWavePenaltyMs));
+    return Math.round(total * 100) / 100;
+  }
+
   private applyLiveClockSkewToVoteTimer(): void {
     if (
       this.destroyed ||
@@ -7026,6 +7038,9 @@ export class MigPyEngine {
     if (typeof patch.autoKickLoop === 'boolean') {
       this.voteKickConfig.autoKickLoop = patch.autoKickLoop;
     }
+    if (typeof patch.autoDelay === 'boolean') {
+      this.voteKickConfig.autoDelay = patch.autoDelay;
+    }
     if (patch.targetOrder === 'ascending' || patch.targetOrder === 'descending' || patch.targetOrder === 'random') {
       this.voteKickConfig.targetOrder = patch.targetOrder;
     }
@@ -9040,6 +9055,7 @@ export class MigPyEngine {
     const loops = Math.max(1, this.voteKickConfig.loopCount);
     const delaySocketMs = Math.max(0, this.voteKickConfig.delaySocketMs ?? 0);
     const isAutoLoop = () => Boolean(this.voteKickConfig.autoKickLoop);
+    const isAutoDelay = () => Boolean(this.voteKickConfig.autoDelay);
     const startDelayMs = options?.skipStartDelay ? 0 : Math.max(0, this.voteKickConfig.timerKickAllMs);
     const kickSyncAtStart = this.getKickSyncMetrics(roomId);
     const startWait = options?.skipStartDelay
@@ -9098,6 +9114,8 @@ export class MigPyEngine {
       let lastPingProbePerfMs = getPerfNow();
       let prevBurstLeadMs: number = kickSyncAtStart.leadMs ?? kickSyncAtStart.oneWayMs;
       let lastGapAdjustMs = 0;
+      let lastAutoDelayMs = 0;
+      let cleanBurstStreak = 0;
       let burstNextAnchorNs: bigint | null = null;
       const getLowerUsername = (acc: InternalAccount): string => {
         let lower = lowerUsernameByAcc.get(acc.id);
@@ -9184,8 +9202,8 @@ export class MigPyEngine {
         this.voteKickRun.currentLoop = loop;
         this.voteKickRun.totalLoops = isAutoLoop() ? 0 : loops;
         this.voteKickRun.lastResult = isAutoLoop()
-          ? `Auto Loop #${loop}...`
-          : `Putaran ${loop}/${loops}...`;
+          ? `Auto Loop #${loop}${isAutoDelay() && lastAutoDelayMs > 0 ? ` · Auto ${lastAutoDelayMs}ms` : ''}...`
+          : `Putaran ${loop}/${loops}${isAutoDelay() && lastAutoDelayMs > 0 ? ` · Auto ${lastAutoDelayMs}ms` : ''}...`;
         if (loopStartPerfMs - lastBurstEmitPerfMs >= 180) {
           lastBurstEmitPerfMs = loopStartPerfMs;
           this.scheduleFastEmit(40);
@@ -9446,8 +9464,26 @@ export class MigPyEngine {
                   this.scheduleFastEmit(40);
                 }
 
-                this.adaptiveThrottleHitsInLoop = 0;
-                this.adaptiveWavePenaltyMs = 0;
+                const autoDelayActive = isAutoDelay();
+                if (autoDelayActive) {
+                  if (this.adaptiveThrottleHitsInLoop > 0) {
+                    const penaltyStep = Math.min(40, this.adaptiveThrottleHitsInLoop * 4);
+                    this.adaptiveWavePenaltyMs = Math.min(150, this.adaptiveWavePenaltyMs + penaltyStep);
+                    this.adaptiveThrottleHitsInLoop = 0;
+                    cleanBurstStreak = 0;
+                  } else {
+                    cleanBurstStreak += 1;
+                    if (this.adaptiveWavePenaltyMs > 0 && cleanBurstStreak >= 3) {
+                      const decay = Math.max(1, Math.round(this.adaptiveWavePenaltyMs * 0.25));
+                      this.adaptiveWavePenaltyMs = Math.max(0, this.adaptiveWavePenaltyMs - decay);
+                      cleanBurstStreak = 0;
+                    }
+                  }
+                } else {
+                  this.adaptiveThrottleHitsInLoop = 0;
+                  this.adaptiveWavePenaltyMs = 0;
+                  cleanBurstStreak = 0;
+                }
 
                 if (
                   !sentAnyInTarget &&
@@ -9464,24 +9500,36 @@ export class MigPyEngine {
                 }
 
                 const hasNextTargetOrLoop = tIdx < enemyCount - 1 || isAutoLoop() || loop < loops;
-                if (sentAnyInTarget && hasNextTargetOrLoop && delaySocketMs > 0 && !isDuelCancelled()) {
-                  const liveGapSync = this.getKickSyncMetrics(roomId);
-                  const kickGap = this.computeLatencyAlignedWaitMs(delaySocketMs, roomId, {
-                    mode: 'gap',
-                    prevLeadMs: prevBurstLeadMs,
-                    sync: liveGapSync,
-                  });
-                  prevBurstLeadMs = kickGap.leadMs;
-                  lastGapAdjustMs = kickGap.adjustmentMs;
-                  if (kickGap.effectiveMs > 0) {
-                    const stepNs = BigInt(Math.max(1, Math.round(kickGap.effectiveMs * 1_000_000)));
-                    const nowNs = process.hrtime.bigint();
-                    const anchorStartNs: bigint =
-                      burstNextAnchorNs !== null && nowNs - burstNextAnchorNs <= stepNs
-                        ? burstNextAnchorNs
-                        : nowNs;
-                    await waitPreciseMs(kickGap.effectiveMs, stopRound, anchorStartNs);
-                    burstNextAnchorNs = anchorStartNs + stepNs;
+                if (sentAnyInTarget && hasNextTargetOrLoop && !isDuelCancelled()) {
+                  const liveGapSync = autoDelayActive || delaySocketMs > 0
+                    ? this.getKickSyncMetrics(roomId)
+                    : null;
+                  const targetGapMs = autoDelayActive && liveGapSync
+                    ? this.computeAutoDelayMs(burstSockets.length, liveGapSync)
+                    : delaySocketMs;
+                  if (autoDelayActive) {
+                    lastAutoDelayMs = targetGapMs;
+                  }
+                  if (targetGapMs > 0 && liveGapSync) {
+                    const kickGap = this.computeLatencyAlignedWaitMs(targetGapMs, roomId, {
+                      mode: 'gap',
+                      prevLeadMs: prevBurstLeadMs,
+                      sync: liveGapSync,
+                    });
+                    prevBurstLeadMs = kickGap.leadMs;
+                    lastGapAdjustMs = kickGap.adjustmentMs;
+                    if (kickGap.effectiveMs > 0) {
+                      const stepNs = BigInt(Math.max(1, Math.round(kickGap.effectiveMs * 1_000_000)));
+                      const nowNs = process.hrtime.bigint();
+                      const anchorStartNs: bigint =
+                        burstNextAnchorNs !== null && nowNs - burstNextAnchorNs <= stepNs
+                          ? burstNextAnchorNs
+                          : nowNs;
+                      await waitPreciseMs(kickGap.effectiveMs, stopRound, anchorStartNs);
+                      burstNextAnchorNs = anchorStartNs + stepNs;
+                    } else {
+                      burstNextAnchorNs = null;
+                    }
                   } else {
                     burstNextAnchorNs = null;
                   }
@@ -9535,6 +9583,13 @@ export class MigPyEngine {
               syncLeadMs: loopSync.leadMs ?? loopSync.oneWayMs,
               syncGapAdjustMs: lastGapAdjustMs,
               leadSpreadMs,
+              ...(isAutoDelay()
+                ? {
+                    autoDelay: true,
+                    autoDelayMs: lastAutoDelayMs,
+                    adaptivePenaltyMs: this.adaptiveWavePenaltyMs,
+                  }
+                : {}),
               ...(startDelayMs > 0 ? { effectiveStartDelayMs } : {}),
               ...(missingUsernames.length > 0 ? { missingUsernames: missingUsernames.slice(0, 10) } : {}),
               targets: orderedTargets.length,
@@ -9576,19 +9631,21 @@ export class MigPyEngine {
         if (finalSync.skewSamples > 0 && finalSync.skewMs !== 0) {
           syncTagParts.push(`Skew ${finalSync.skewMs > 0 ? '+' : ''}${finalSync.skewMs}ms`);
         }
+        const autoDelayTag =
+          isAutoDelay() && lastAutoDelayMs > 0 ? ` [Auto ${lastAutoDelayMs}ms]` : '';
         const adaptiveTag =
           this.adaptiveWavePenaltyMs > 0 ? ` [Adaptive +${this.adaptiveWavePenaltyMs}ms]` : '';
         const syncTag =
           syncTagParts.length > 0 ? ` [${syncTagParts.join(' · ')}]` : '';
         this.voteKickRun.lastResult = this.cancelVoteKick
-          ? `Dihentikan (${this.voteKickRun.sent} kick terkirim, loop ${this.voteKickRun.currentLoop}/${isAutoLoop() ? '∞' : loops})${adaptiveTag}.`
+          ? `Dihentikan (${this.voteKickRun.sent} kick terkirim, loop ${this.voteKickRun.currentLoop}/${isAutoLoop() ? '∞' : loops})${autoDelayTag}${adaptiveTag}.`
           : abortedNoSockets
             ? `Dihentikan: semua socket terputus (${this.voteKickRun.sent} kick terkirim).`
             : this.voteKickRunServerError
-              ? `${this.voteKickRunServerError}${adaptiveTag}`
+              ? `${this.voteKickRunServerError}${autoDelayTag}${adaptiveTag}`
               : allCompletedByKick
-                ? `Selesai lebih cepat: semua target sudah ditandai KICKED (${this.voteKickRun.sent} kick terkirim)${syncTag}${adaptiveTag}.`
-                : `Selesai ${loops} putaran (${this.voteKickRun.sent} kick terkirim)${syncTag}${adaptiveTag}.`;
+                ? `Selesai lebih cepat: semua target sudah ditandai KICKED (${this.voteKickRun.sent} kick terkirim)${syncTag}${autoDelayTag}${adaptiveTag}.`
+                : `Selesai ${loops} putaran (${this.voteKickRun.sent} kick terkirim)${syncTag}${autoDelayTag}${adaptiveTag}.`;
       }
       if (latestTargets.some((t) => !selfSet.has(t.toLowerCase()) && !this.isTargetKicked(t))) {
         this.scheduleDuelPostRunVerify(roomId, myVerifyEpoch);

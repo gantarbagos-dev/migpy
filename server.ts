@@ -1,7 +1,6 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import express from 'express';
-import compression from 'compression';
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -97,7 +96,13 @@ async function startServer(): Promise<void> {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
   });
-  app.use(compression({ threshold: 1024, level: 6 }));
+  try {
+    const compressionMod = await import('compression');
+    const compression = compressionMod.default;
+    app.use(compression({ threshold: 1024, level: 6 }));
+  } catch {
+    console.warn('Package "compression" belum terpasang; server berjalan tanpa kompresi HTTP. Jalankan "npm install" untuk mengaktifkannya.');
+  }
   app.use(express.json());
   app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
     if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.parse.failed') {

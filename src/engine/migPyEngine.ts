@@ -137,9 +137,6 @@ interface InternalAccount {
     token: Buffer;
     refreshAfterMs: number;
   } | null;
-  udpConnectedIp?: string | null;
-  udpConnectedPort?: number | null;
-  udpConnecting?: boolean;
   connectedAt: string | null;
 }
 
@@ -1339,9 +1336,6 @@ export class MigPyEngine {
       }
       acc.udpSocket = null;
     }
-    acc.udpConnectedIp = null;
-    acc.udpConnectedPort = null;
-    acc.udpConnecting = false;
     acc.udpSessionId = null;
     acc.sessionKey = null;
     acc.joinedRooms.clear();
@@ -1421,11 +1415,7 @@ export class MigPyEngine {
       // Keep OS default if kernel caps UDP buffers lower
     }
     this.ensureResolvedUdpHost();
-    acc.udpConnectedIp = null;
-    acc.udpConnectedPort = null;
-    acc.udpConnecting = false;
     acc.udpSocket = sock;
-    this.tryConnectUdpSocket(acc, sock);
 
     sock.on('error', (err) => {
       if (acc.udpSocket !== sock) return;
@@ -1510,34 +1500,6 @@ export class MigPyEngine {
     this.emitNow();
   }
 
-  private tryConnectUdpSocket(acc: InternalAccount, sock: dgram.Socket): void {
-    if (
-      this.destroyed ||
-      acc.udpSocket !== sock ||
-      acc.udpConnecting ||
-      (acc.udpConnectedIp && acc.udpConnectedPort === this.config.udpPort)
-    ) {
-      return;
-    }
-    const cached = this.resolvedUdpHost;
-    if (!cached || cached.host !== this.config.udpHost.trim() || net.isIP(cached.ip) !== 4) {
-      return;
-    }
-    const targetIp = cached.ip;
-    const targetPort = this.config.udpPort;
-    acc.udpConnecting = true;
-    try {
-      sock.connect(targetPort, targetIp, () => {
-        if (this.destroyed || acc.udpSocket !== sock) return;
-        acc.udpConnecting = false;
-        acc.udpConnectedIp = targetIp;
-        acc.udpConnectedPort = targetPort;
-      });
-    } catch {
-      acc.udpConnecting = false;
-    }
-  }
-
   private ensureResolvedUdpHost(): void {
     const host = this.config.udpHost.trim();
     if (!host) return;
@@ -1557,18 +1519,12 @@ export class MigPyEngine {
       this.udpHostResolveInFlight = false;
       if (!err && address && net.isIP(address) === 4 && this.config.udpHost.trim() === host) {
         this.resolvedUdpHost = { host, ip: address, expiresAtMs: Date.now() + 60_000 };
-        for (const acc of this.accounts.values()) {
-          if (acc.udpSocket) this.tryConnectUdpSocket(acc, acc.udpSocket);
-        }
-        if (this.guardAccount?.udpSocket) {
-          this.tryConnectUdpSocket(this.guardAccount, this.guardAccount.udpSocket);
-        }
       }
     });
   }
 
   private getFastUdpHost(): string {
-    const host = this.config.udpHost;
+    const host = this.config.udpHost.trim();
     const cached = this.resolvedUdpHost;
     if (cached && cached.host === host) {
       if (Date.now() >= cached.expiresAtMs) {
@@ -1590,50 +1546,24 @@ export class MigPyEngine {
   ): void {
     const sock = acc.udpSocket;
     if (!sock) throw new Error('Socket UDP belum aktif.');
-    const isConnected =
-      Boolean(acc.udpConnectedIp) && acc.udpConnectedPort === this.config.udpPort;
-    if (isConnected) {
-      if (opts?.onSendError) {
-        sock.send(packet, (err) => {
-          if (err) {
-            acc.lastError = `Gagal kirim datagram ${frameType}: ${err.message}`;
-            opts.onSendError?.(err);
-            this.scheduleEmit();
-          }
-        });
-      } else if (opts?.skipLog) {
-        sock.send(packet);
-      } else {
-        sock.send(packet, (err) => {
-          if (err) {
-            acc.lastError = `Gagal kirim datagram ${frameType}: ${err.message}`;
-            this.scheduleEmit();
-          }
-        });
-      }
+    const targetHost = this.getFastUdpHost();
+    if (opts?.onSendError) {
+      sock.send(packet, this.config.udpPort, targetHost, (err) => {
+        if (err) {
+          acc.lastError = `Gagal kirim datagram ${frameType}: ${err.message}`;
+          opts.onSendError?.(err);
+          this.scheduleEmit();
+        }
+      });
+    } else if (opts?.skipLog) {
+      sock.send(packet, this.config.udpPort, targetHost);
     } else {
-      const targetHost = this.getFastUdpHost();
-      if (opts?.onSendError) {
-        sock.send(packet, this.config.udpPort, targetHost, (err) => {
-          if (err) {
-            acc.lastError = `Gagal kirim datagram ${frameType}: ${err.message}`;
-            opts.onSendError?.(err);
-            this.scheduleEmit();
-          }
-        });
-      } else if (opts?.skipLog) {
-        sock.send(packet, this.config.udpPort, targetHost);
-      } else {
-        sock.send(packet, this.config.udpPort, targetHost, (err) => {
-          if (err) {
-            acc.lastError = `Gagal kirim datagram ${frameType}: ${err.message}`;
-            this.scheduleEmit();
-          }
-        });
-      }
-      if (!acc.udpConnecting) {
-        this.tryConnectUdpSocket(acc, sock);
-      }
+      sock.send(packet, this.config.udpPort, targetHost, (err) => {
+        if (err) {
+          acc.lastError = `Gagal kirim datagram ${frameType}: ${err.message}`;
+          this.scheduleEmit();
+        }
+      });
     }
     if (!opts?.skipLog && opcode !== MIGPY_OPCODES.OP_HEARTBEAT) {
       this.addLog({

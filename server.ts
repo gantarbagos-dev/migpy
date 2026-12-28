@@ -35,6 +35,9 @@ interface ClientSession {
   lastSentInstanceId: string;
   lastSentSnapshotSeq: number;
   lastSentFieldJson: Record<string, string> | null;
+  lastWsSentAtMs: number;
+  burstThrottleTimer: ReturnType<typeof setTimeout> | null;
+  pendingBurstSnapshot: unknown;
 }
 
 interface AuthenticatedRequest extends express.Request {
@@ -54,6 +57,7 @@ const WS_BACKPRESSURE_CRITICAL_BYTES = 256 * 1024;
 const WS_BACKPRESSURE_BASE_DELAY_MS = 120;
 const WS_BACKPRESSURE_MAX_DELAY_MS = 1_000;
 const WS_BACKPRESSURE_MAX_RETRIES = 25;
+const WS_KICK_BURST_THROTTLE_MS = 220;
 const FEATURE_LOCK_PIN = (process.env.FEATURE_LOCK_PIN || '080390').trim();
 
 function extractBearerToken(req: express.Request): string | null {
@@ -165,6 +169,14 @@ async function startServer(): Promise<void> {
     };
   })();
 
+  const clearBurstThrottle = (session: ClientSession): void => {
+    session.pendingBurstSnapshot = null;
+    if (session.burstThrottleTimer) {
+      clearTimeout(session.burstThrottleTimer);
+      session.burstThrottleTimer = null;
+    }
+  };
+
   const clearBackpressure = (session: ClientSession): void => {
     session.pendingBackpressureSnapshot = null;
     session.backpressureRetries = 0;
@@ -172,6 +184,7 @@ async function startServer(): Promise<void> {
       clearTimeout(session.backpressureTimer);
       session.backpressureTimer = null;
     }
+    clearBurstThrottle(session);
   };
 
   const destroySession = async (sessionId: string): Promise<void> => {
@@ -242,6 +255,9 @@ async function startServer(): Promise<void> {
       lastSentInstanceId: '',
       lastSentSnapshotSeq: 0,
       lastSentFieldJson: null,
+      lastWsSentAtMs: 0,
+      burstThrottleTimer: null,
+      pendingBurstSnapshot: null,
     };
     const sendFullWsSnapshot = (client: WebSocket, snapshot: unknown) => {
       if (session.destroyed || client.readyState !== WebSocket.OPEN) return;
@@ -256,6 +272,7 @@ async function startServer(): Promise<void> {
         session.lastSentInstanceId = typeof snapObj.engineInstanceId === 'string' ? snapObj.engineInstanceId : '';
         session.lastSentSnapshotSeq = typeof snapObj.snapshotSeq === 'number' ? snapObj.snapshotSeq : 0;
         session.lastSentFieldJson = nextFieldJson;
+        session.lastWsSentAtMs = Date.now();
       } catch {
         // ignore send errors
       }
@@ -266,6 +283,31 @@ async function startServer(): Promise<void> {
         clearBackpressure(session);
         return;
       }
+      if (!snapshot || typeof snapshot !== 'object') {
+        return;
+      }
+      const snapObj = snapshot as Record<string, unknown>;
+      const vkRun = snapObj.voteKickRun as { running?: boolean } | undefined;
+      const isKickRunning = Boolean(vkRun?.running);
+      if (isKickRunning && session.lastWsSentAtMs > 0) {
+        const elapsed = Date.now() - session.lastWsSentAtMs;
+        if (elapsed < WS_KICK_BURST_THROTTLE_MS) {
+          session.pendingBurstSnapshot = snapshot;
+          if (!session.burstThrottleTimer) {
+            session.burstThrottleTimer = setTimeout(() => {
+              session.burstThrottleTimer = null;
+              const pending = session.pendingBurstSnapshot;
+              session.pendingBurstSnapshot = null;
+              if (pending !== null) {
+                sendWsSnapshot(pending);
+              }
+            }, WS_KICK_BURST_THROTTLE_MS - elapsed);
+          }
+          return;
+        }
+      }
+      clearBurstThrottle(session);
+
       if (client.bufferedAmount > WS_BACKPRESSURE_HIGH_WATER_BYTES) {
         session.pendingBackpressureSnapshot = snapshot;
         if (session.backpressureRetries >= WS_BACKPRESSURE_MAX_RETRIES) {
@@ -295,10 +337,6 @@ async function startServer(): Promise<void> {
         return;
       }
       clearBackpressure(session);
-      if (!snapshot || typeof snapshot !== 'object') {
-        return;
-      }
-      const snapObj = snapshot as Record<string, unknown>;
       const instId = typeof snapObj.engineInstanceId === 'string' ? snapObj.engineInstanceId : '';
       const snapSeq = typeof snapObj.snapshotSeq === 'number' ? snapObj.snapshotSeq : 0;
       const serverTimeMs = typeof snapObj.serverTimeMs === 'number' ? snapObj.serverTimeMs : Date.now();
@@ -308,33 +346,34 @@ async function startServer(): Promise<void> {
         return;
       }
       const nextFieldJson: Record<string, string> = {};
-      const patch: Record<string, unknown> = {};
+      const patchPairs: string[] = [];
       let changedCount = 0;
       for (const key of Object.keys(snapObj)) {
         if (key === 'engineInstanceId' || key === 'snapshotSeq' || key === 'serverTimeMs') continue;
-        const encoded = JSON.stringify(snapObj[key]) ?? 'undefined';
+        const rawEncoded = JSON.stringify(snapObj[key]);
+        const encoded = rawEncoded ?? 'undefined';
         nextFieldJson[key] = encoded;
         if (prevMap[key] !== encoded) {
-          patch[key] = snapObj[key];
           changedCount += 1;
+          if (rawEncoded !== undefined) {
+            patchPairs.push(`${JSON.stringify(key)}:${rawEncoded}`);
+          }
         }
       }
       if (changedCount === 0) {
         return;
       }
+      if (patchPairs.length === 0) {
+        session.lastSentFieldJson = nextFieldJson;
+        return;
+      }
       try {
         client.send(
-          JSON.stringify({
-            type: 'snapshot_delta',
-            engineInstanceId: instId,
-            snapshotSeq: snapSeq,
-            prevSeq: session.lastSentSnapshotSeq,
-            serverTimeMs,
-            patch,
-          })
+          `{"type":"snapshot_delta","engineInstanceId":${JSON.stringify(instId)},"snapshotSeq":${snapSeq},"prevSeq":${session.lastSentSnapshotSeq},"serverTimeMs":${serverTimeMs},"patch":{${patchPairs.join(',')}}}`
         );
         session.lastSentSnapshotSeq = snapSeq;
         session.lastSentFieldJson = nextFieldJson;
+        session.lastWsSentAtMs = Date.now();
       } catch {
         // ignore send errors
       }
@@ -749,17 +788,25 @@ async function startServer(): Promise<void> {
     }
   });
 
+  const maybeSnapshot = (req: AuthenticatedRequest, engine: MigPyEngine) => {
+    const ws = req.migSession?.activeWs;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      return undefined;
+    }
+    return engine.getSnapshot();
+  };
+
   app.post('/api/rooms/events/clear', (req: AuthenticatedRequest, res) => {
     const engine = getReqEngine(req);
     engine.clearRoomEvents();
-    res.json({ ok: true, snapshot: engine.getSnapshot() });
+    res.json({ ok: true, snapshot: maybeSnapshot(req, engine) });
   });
 
   app.post('/api/votekick/config', (req: AuthenticatedRequest, res) => {
     try {
       const engine = getReqEngine(req);
       const voteKickConfig = engine.updateVoteKickConfig((req.body ?? {}) as Partial<VoteKickConfig>);
-      res.json({ ok: true, voteKickConfig, snapshot: engine.getSnapshot() });
+      res.json({ ok: true, voteKickConfig, snapshot: maybeSnapshot(req, engine) });
     } catch (err) {
       res.status(400).json({ ok: false, error: (err as Error).message });
     }
@@ -771,7 +818,7 @@ async function startServer(): Promise<void> {
       const result = await engine.runVoteKick((req.body ?? {}) as Partial<VoteKickConfig>, {
         skipStartDelay: true,
       });
-      res.json({ ok: true, ...result, snapshot: engine.getSnapshot() });
+      res.json({ ok: true, ...result, snapshot: maybeSnapshot(req, engine) });
     } catch (err) {
       res.status(400).json({ ok: false, error: (err as Error).message });
     }
@@ -780,7 +827,7 @@ async function startServer(): Promise<void> {
   app.post('/api/votekick/stop', (req: AuthenticatedRequest, res) => {
     const engine = getReqEngine(req);
     engine.stopVoteKick();
-    res.json({ ok: true, snapshot: engine.getSnapshot() });
+    res.json({ ok: true, snapshot: maybeSnapshot(req, engine) });
   });
 
   app.post('/api/votekick/suicide', async (req: AuthenticatedRequest, res) => {
@@ -789,7 +836,7 @@ async function startServer(): Promise<void> {
       const result = await engine.runSuicideVote(
         (req.body ?? {}) as { roomId?: string; count?: number }
       );
-      res.json({ ok: true, ...result, snapshot: engine.getSnapshot() });
+      res.json({ ok: true, ...result, snapshot: maybeSnapshot(req, engine) });
     } catch (err) {
       res.status(400).json({ ok: false, error: (err as Error).message });
     }
@@ -798,14 +845,14 @@ async function startServer(): Promise<void> {
   app.post('/api/votekick/timer/reset', (req: AuthenticatedRequest, res) => {
     const engine = getReqEngine(req);
     const voteTimer = engine.resetServerVoteTimer();
-    res.json({ ok: true, voteTimer, snapshot: engine.getSnapshot() });
+    res.json({ ok: true, voteTimer, snapshot: maybeSnapshot(req, engine) });
   });
 
   app.post('/api/votekick/kicked/clear', (req: AuthenticatedRequest, res) => {
     const engine = getReqEngine(req);
     const { username } = (req.body ?? {}) as { username?: string };
     const kickedTargets = engine.clearKickedTargets(username);
-    res.json({ ok: true, kickedTargets, snapshot: engine.getSnapshot() });
+    res.json({ ok: true, kickedTargets, snapshot: maybeSnapshot(req, engine) });
   });
 
   app.post('/api/votekick/kicked/mark', (req: AuthenticatedRequest, res) => {
@@ -816,7 +863,7 @@ async function startServer(): Promise<void> {
       return;
     }
     engine.markTargetKicked(username, roomId);
-    res.json({ ok: true, snapshot: engine.getSnapshot() });
+    res.json({ ok: true, snapshot: maybeSnapshot(req, engine) });
   });
 
   app.post('/api/flood/run', (req: AuthenticatedRequest, res) => {
@@ -848,7 +895,7 @@ async function startServer(): Promise<void> {
         delayFastrollMs,
         delayRollfloodMs,
       });
-      res.json({ ok: true, floodRun, snapshot: engine.getSnapshot() });
+      res.json({ ok: true, floodRun, snapshot: maybeSnapshot(req, engine) });
     } catch (err) {
       res.status(400).json({ ok: false, error: (err as Error).message });
     }
@@ -857,7 +904,7 @@ async function startServer(): Promise<void> {
   app.post('/api/flood/stop', (req: AuthenticatedRequest, res) => {
     const engine = getReqEngine(req);
     const floodRun = engine.stopFlood();
-    res.json({ ok: true, floodRun, snapshot: engine.getSnapshot() });
+    res.json({ ok: true, floodRun, snapshot: maybeSnapshot(req, engine) });
   });
 
   app.post('/api/guard/login', async (req: AuthenticatedRequest, res) => {
@@ -1069,7 +1116,7 @@ async function startServer(): Promise<void> {
   app.post('/api/logs/clear', (req: AuthenticatedRequest, res) => {
     const engine = getReqEngine(req);
     engine.clearLogs();
-    res.json({ ok: true, snapshot: engine.getSnapshot() });
+    res.json({ ok: true, snapshot: maybeSnapshot(req, engine) });
   });
 
   app.use('/api', (_req, res) => {

@@ -663,6 +663,7 @@ export class MigPyEngine {
       this.broadcastTimer = null;
     }
     if (this.fastBroadcastTimer) return;
+    const effectiveDelay = this.voteKickRun.running ? Math.max(200, delayMs) : Math.max(50, delayMs);
     this.fastBroadcastTimer = setTimeout(() => {
       this.fastBroadcastTimer = null;
       if (this.destroyed || this.listeners.size === 0) return;
@@ -674,7 +675,7 @@ export class MigPyEngine {
           // ignore
         }
       }
-    }, Math.max(50, delayMs));
+    }, effectiveDelay);
   }
 
   private emitNow(): void {

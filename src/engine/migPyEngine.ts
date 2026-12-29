@@ -4170,8 +4170,13 @@ export class MigPyEngine {
   private sendPingForAccount(acc: InternalAccount): void {
     if (acc.phase !== 'ready' || !acc.udpSocket || !acc.udpSessionId || !acc.sessionKey) return;
     const pingBody = encodePingBody(acc.clientNonce);
-    if (acc.lastPingSentPerfMs !== null) {
-      // Previous OP_PING received no OP_PONG before the next probe — record as dropped
+    const wallNow = Date.now();
+    if (
+      acc.lastPingSentPerfMs !== null &&
+      acc.lastPingSentWallMs != null &&
+      wallNow - acc.lastPingSentWallMs >= 1_500
+    ) {
+      // Previous OP_PING timed out (>=1.5s) with no OP_PONG — record as dropped
       const win = acc.pingWindow ?? (acc.pingWindow = []);
       win.push(false);
       if (win.length > 20) win.shift();
@@ -4179,7 +4184,6 @@ export class MigPyEngine {
       acc.packetLossPct = Math.round((lost / win.length) * 100);
     }
     acc.lastPingSentPerfMs = getPerfNow();
-    const wallNow = Date.now();
     acc.lastPingSentWallMs = wallNow;
     acc.lastAutoPingAtMs = wallNow;
     acc.lastPingSentAt = nowIso();
@@ -9603,6 +9607,10 @@ export class MigPyEngine {
                 const targetNowMs = Date.now();
                 let sentAnyInTarget = false;
                 let sendFailuresInTarget = 0;
+                let sendErrBefore = 0;
+                for (let k = 0; k < burstSockets.length; k++) {
+                  sendErrBefore += burstSockets[k].udpSendErrors ?? 0;
+                }
                 let deferredSocket: InternalAccount | null = null;
                 let soonestCooldownUntil = Infinity;
                 for (let sIdx = 0; sIdx < burstSockets.length; sIdx++) {
@@ -9633,6 +9641,16 @@ export class MigPyEngine {
                     this.voteKickRun.failed += 1;
                     sendFailuresInTarget += 1;
                   }
+                  if (
+                    !autoDelayActive &&
+                    delaySocketMs <= 0 &&
+                    burstSockets.length >= 6 &&
+                    (sIdx + 1) % 4 === 0 &&
+                    sIdx < burstSockets.length - 1 &&
+                    !isDuelCancelled()
+                  ) {
+                    await new Promise<void>((resolve) => setImmediate(resolve));
+                  }
                 }
                 // Fallback: never leave the entire target silent if every socket is cooling down
                 if (!sentAnyInTarget && deferredSocket && !isDuelCancelled() && !this.isTargetKicked(target)) {
@@ -9647,6 +9665,14 @@ export class MigPyEngine {
                       sendFailuresInTarget += 1;
                     }
                   }
+                }
+                let sendErrAfter = 0;
+                for (let k = 0; k < burstSockets.length; k++) {
+                  sendErrAfter += burstSockets[k].udpSendErrors ?? 0;
+                }
+                if (sendErrAfter > sendErrBefore && !isDuelCancelled()) {
+                  // Kernel UDP send buffer signaled backpressure/drop — brief drain pause
+                  await waitPreciseMs(2, stopRound);
                 }
                 if (sentAnyInTarget) sentTargetSlots += 1;
                 const postTargetPerfMs = getPerfNow();

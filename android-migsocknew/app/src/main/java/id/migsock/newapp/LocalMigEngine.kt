@@ -3671,6 +3671,9 @@ class LocalMigEngine {
                                 scheduleEmit(if (loop == 1 && roundIdx == 0) 20L else 65L)
 
                                 updateAdaptivePenalty(orderedSocks.size, sendFailInRound)
+                                if (sendFailInRound > 0 && !isCancelled()) {
+                                    sleepPreciseMs(2.0)
+                                }
 
                                 if (!sentAnyInRound && !sentAnyGlobalWave && getSortedReadyAccounts().isEmpty()) {
                                     abortedNoSockets = true

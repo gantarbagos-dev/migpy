@@ -1119,10 +1119,16 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     pendingConfigEpochRef.current.targets = seq;
     setLocalCfg((prev) => ({ ...prev, targets: [] }));
     try {
-      const res = await apiRequest<{ remaining?: number; totalReady?: number }>('/api/rooms/leave', 'POST', {
-        roomId,
-        accountId: 'ALL',
-      });
+      const res = await apiRequest<{ remaining?: number; totalReady?: number }>(
+        '/api/rooms/leave',
+        'POST',
+        {
+          roomId,
+          accountId: 'ALL',
+        },
+        true,
+        { timeoutMs: 10_000 }
+      );
       if (pendingConfigEpochRef.current.targets === seq) {
         delete pendingConfigEpochRef.current.targets;
       }
@@ -1302,7 +1308,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
   const handleKickAllOrStop = async () => {
     if (voteKickRun.running) {
       try {
-        await apiRequest('/api/votekick/stop', 'POST');
+        await apiRequest('/api/votekick/stop', 'POST', undefined, true, { timeoutMs: 10_000 });
         onNotify('success', 'KICK ALL dihentikan.');
       } catch (err) {
         onNotify('error', (err as Error).message);
@@ -1734,6 +1740,32 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
                 Lead{' '}
                 <span className="font-bold text-amber-400">
                   {kickSync.leadMs}ms
+                </span>
+              </span>
+            )}
+            <span>
+              Loss{' '}
+              <span
+                className={
+                  kickSync && typeof kickSync.lossPct === 'number'
+                    ? kickSync.lossPct === 0
+                      ? 'font-bold text-emerald-400'
+                      : kickSync.lossPct < 10
+                        ? 'font-bold text-amber-400'
+                        : 'font-bold text-rose-400'
+                    : theme.textMuted
+                }
+              >
+                {kickSync && typeof kickSync.lossPct === 'number'
+                  ? `${kickSync.lossPct}%`
+                  : '—'}
+              </span>
+            </span>
+            {kickSync && (kickSync.udpSendErrors ?? 0) > 0 && (
+              <span>
+                Drop{' '}
+                <span className="font-bold text-rose-400">
+                  {kickSync.udpSendErrors}
                 </span>
               </span>
             )}

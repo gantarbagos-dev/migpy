@@ -1087,6 +1087,7 @@ class LocalMigEngine {
                 soTimeout = 0
                 receiveBufferSize = 256 * 1024
                 sendBufferSize = 256 * 1024
+                try { trafficClass = 0x10 } catch (_: Throwable) {}
             }
         } catch (err: Throwable) {
             handleAuthFailure(acc, "Gagal membuka socket UDP: ${err.message}")
@@ -2672,6 +2673,7 @@ class LocalMigEngine {
         val roomLower = clean.lowercase(Locale.US)
         cancelVoteKick.set(true)
         voteKickRunId.incrementAndGet()
+        vkRunning = false
 
         val targets = accounts.values.sortedWith(
             compareBy({ it.slotIndex ?: Int.MAX_VALUE }, { it.username.lowercase(Locale.US) })

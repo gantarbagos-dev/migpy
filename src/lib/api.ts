@@ -529,7 +529,8 @@ export async function apiRequest<T = unknown>(
   url: string,
   method: 'GET' | 'POST' | 'DELETE' = 'POST',
   body?: unknown,
-  retryOnExpired = true
+  retryOnExpired = true,
+  options?: { timeoutMs?: number }
 ): Promise<T> {
   const reqEpoch = connectionEpoch;
   const reqBaseUrl = activeBaseUrl;
@@ -547,6 +548,15 @@ export async function apiRequest<T = unknown>(
     headers['Content-Type'] = 'application/json';
   }
 
+  const timeoutMs = options?.timeoutMs;
+  const controller =
+    typeof timeoutMs === 'number' && timeoutMs > 0 ? new AbortController() : null;
+  const timeoutTimer = controller
+    ? setTimeout(() => {
+        controller.abort();
+      }, timeoutMs)
+    : null;
+
   let res: Response;
   try {
     res = await fetch(buildApiUrl(url, reqBaseUrl), {
@@ -554,11 +564,17 @@ export async function apiRequest<T = unknown>(
       cache: 'no-store',
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: controller?.signal,
     });
-  } catch {
+  } catch (err) {
+    if (timeoutTimer) clearTimeout(timeoutTimer);
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Permintaan timeout. Silakan coba lagi.');
+    }
     const label = reqMode === 'localhost' ? 'Localhost' : 'Server';
     throw new Error(`Koneksi ${label} tidak terhubung.`);
   }
+  if (timeoutTimer) clearTimeout(timeoutTimer);
 
   const data = (await res.json()) as T & {
     ok?: boolean;

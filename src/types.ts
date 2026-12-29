@@ -68,6 +68,7 @@ export interface MigPyAccountState {
   rttAvgMs?: number | null;
   jitterMs?: number | null;
   clockSkewMs?: number | null;
+  packetLossPct?: number | null;
   reconnectAttempt: number;
   authRetryCount: number;
   autoReconnect: boolean;
@@ -228,6 +229,8 @@ export interface KickSyncMetrics {
   skewSamples: number;
   source: 'pong' | 'packet' | 'none';
   updatedAtMs: number | null;
+  lossPct?: number | null;
+  udpSendErrors?: number;
 }
 
 export interface GuardBanRunState {

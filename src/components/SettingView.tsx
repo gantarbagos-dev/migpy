@@ -422,7 +422,9 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
   const handleLogoutAll = async () => {
     setBusyAction('logout_all');
     try {
-      await apiRequest('/api/accounts/disconnect-all', 'POST');
+      await apiRequest('/api/accounts/disconnect-all', 'POST', undefined, true, {
+        timeoutMs: 12_000,
+      });
       onNotify('success', 'Seluruh sesi akun telah logout.');
     } catch (err) {
       onNotify('error', (err as Error).message);

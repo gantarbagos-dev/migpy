@@ -103,6 +103,9 @@ interface InternalAccount {
   clockSkewMs?: number | null;
   clockSkewRttMs?: number | null;
   clockSkewUpdatedAtMs?: number | null;
+  pingWindow?: boolean[];
+  packetLossPct?: number | null;
+  udpSendErrors?: number;
   lastAutoPingAtMs?: number | null;
   joinedRooms: Set<string>;
   desiredRooms: Set<string>;
@@ -166,19 +169,23 @@ async function waitPreciseMs(
   if (!Number.isFinite(ms) || ms <= 0 || shouldCancel()) return;
   const startNs = anchorStartNs ?? process.hrtime.bigint();
   const targetNs = startNs + BigInt(Math.max(0, Math.round(ms * 1_000_000)));
+  let shortYields = 0;
 
   while (!shouldCancel()) {
     const remainingNs = targetNs - process.hrtime.bigint();
     if (remainingNs <= 0n) break;
     const remainingMs = Number(remainingNs) / 1_000_000;
-    if (remainingMs <= 2.5) {
-      // Short bounded micro-wait only for final <=2.5ms so timer wakeups stay sub-millisecond tight
-      while (!shouldCancel() && process.hrtime.bigint() < targetNs) {
-        // bounded <=2.5ms precision spin
+    if (remainingMs <= 1.5) {
+      // Always yield to libuv poll phase (HTTP/WS/UDP) — never block the event loop with a CPU spin
+      shortYields += 1;
+      if (shortYields >= 2) {
+        await sleep(1);
+        break;
       }
-      break;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      continue;
     }
-    const coarseMs = Math.min(25, Math.max(1, Math.floor(remainingMs - 2)));
+    const coarseMs = Math.min(25, Math.max(1, Math.floor(remainingMs - 1)));
     await sleep(coarseMs);
   }
 }
@@ -767,6 +774,7 @@ export class MigPyEngine {
       rttAvgMs: a.rttAvgMs ?? null,
       jitterMs: a.jitterMs ?? null,
       clockSkewMs: a.clockSkewMs ?? null,
+      packetLossPct: a.packetLossPct ?? null,
       reconnectAttempt: a.reconnectAttempt,
       authRetryCount: a.authRetryCount,
       autoReconnect: a.autoReconnect,
@@ -1420,6 +1428,9 @@ export class MigPyEngine {
     acc.clientNonce = crypto.randomBytes(16);
     acc.lastError = null;
     acc.lastErrorCode = null;
+    acc.pingWindow = [];
+    acc.packetLossPct = null;
+    acc.udpSendErrors = 0;
     if (suppressEmit) {
       this.scheduleFastEmit(25);
     } else {
@@ -1604,16 +1615,22 @@ export class MigPyEngine {
     if (opts?.onSendError) {
       sock.send(packet, this.config.udpPort, targetHost, (err) => {
         if (err) {
+          acc.udpSendErrors = (acc.udpSendErrors ?? 0) + 1;
           acc.lastError = `Gagal kirim datagram ${frameType}: ${err.message}`;
           opts.onSendError?.(err);
           this.scheduleEmit();
         }
       });
     } else if (opts?.skipLog) {
-      sock.send(packet, this.config.udpPort, targetHost);
+      sock.send(packet, this.config.udpPort, targetHost, (err) => {
+        if (err) {
+          acc.udpSendErrors = (acc.udpSendErrors ?? 0) + 1;
+        }
+      });
     } else {
       sock.send(packet, this.config.udpPort, targetHost, (err) => {
         if (err) {
+          acc.udpSendErrors = (acc.udpSendErrors ?? 0) + 1;
           acc.lastError = `Gagal kirim datagram ${frameType}: ${err.message}`;
           this.scheduleEmit();
         }
@@ -2099,6 +2116,11 @@ export class MigPyEngine {
       if (acc.lastPingSentPerfMs !== null) {
         measuredRttMs = Math.max(1, Math.round(recvPerfMs - acc.lastPingSentPerfMs));
         this.recordRttSample(acc, measuredRttMs);
+        const win = acc.pingWindow ?? (acc.pingWindow = []);
+        win.push(true);
+        if (win.length > 20) win.shift();
+        const lost = win.reduce((n, ok) => n + (ok ? 0 : 1), 0);
+        acc.packetLossPct = Math.round((lost / win.length) * 100);
         acc.lastPingSentPerfMs = null;
         acc.lastPingSentWallMs = null;
       }
@@ -4000,6 +4022,19 @@ export class MigPyEngine {
       }
     }
 
+    const lossList: number[] = [];
+    let totalSendErrors = 0;
+    for (const acc of metricPool) {
+      if (typeof acc.packetLossPct === 'number' && Number.isFinite(acc.packetLossPct)) {
+        lossList.push(acc.packetLossPct);
+      }
+      totalSendErrors += acc.udpSendErrors ?? 0;
+    }
+    const lossPct =
+      lossList.length > 0
+        ? Math.round(lossList.reduce((s, v) => s + v, 0) / lossList.length)
+        : null;
+
     return {
       rttMs,
       minRttMs,
@@ -4011,6 +4046,8 @@ export class MigPyEngine {
       skewSamples: skewPool.length,
       source: bestSkew ? bestSkew.source : 'none',
       updatedAtMs: bestSkew?.atMs ?? null,
+      lossPct,
+      udpSendErrors: totalSendErrors,
     };
   }
 
@@ -4133,6 +4170,14 @@ export class MigPyEngine {
   private sendPingForAccount(acc: InternalAccount): void {
     if (acc.phase !== 'ready' || !acc.udpSocket || !acc.udpSessionId || !acc.sessionKey) return;
     const pingBody = encodePingBody(acc.clientNonce);
+    if (acc.lastPingSentPerfMs !== null) {
+      // Previous OP_PING received no OP_PONG before the next probe — record as dropped
+      const win = acc.pingWindow ?? (acc.pingWindow = []);
+      win.push(false);
+      if (win.length > 20) win.shift();
+      const lost = win.reduce((n, ok) => n + (ok ? 0 : 1), 0);
+      acc.packetLossPct = Math.round((lost / win.length) * 100);
+    }
     acc.lastPingSentPerfMs = getPerfNow();
     const wallNow = Date.now();
     acc.lastPingSentWallMs = wallNow;
@@ -5571,6 +5616,7 @@ export class MigPyEngine {
     // Immediately abort any running KickAll and cancel queued retry timers before leave work
     this.cancelVoteKick = true;
     this.voteKickRunId += 1;
+    this.voteKickRun.running = false;
     const targets = Array.from(this.accounts.values());
     for (const acc of targets) {
       this.clearPendingKickRetry(acc);
@@ -7309,13 +7355,15 @@ export class MigPyEngine {
           if (diffMs <= 0) {
             this.triggerAutoKickAllFromVoteTimer(Math.round(rem), cur.baseThreshold);
           } else if (diffMs <= 2.5) {
-            const targetNs = process.hrtime.bigint() + BigInt(Math.round(diffMs * 1_000_000));
-            while (!this.destroyed && this.voteTimerEpoch === myEpoch && process.hrtime.bigint() < targetNs) {
-              // bounded <=2.5ms final precision window
-            }
-            if (this.destroyed || this.voteTimerEpoch !== myEpoch || !this.voteTimer.running) return;
-            const finalRem = Math.max(0, deadlinePerfMs - getPerfNow());
-            this.triggerAutoKickAllFromVoteTimer(Math.round(finalRem), cur.baseThreshold);
+            this.voteTimerTriggerTimer = setTimeout(
+              () => {
+                this.voteTimerTriggerTimer = null;
+                if (this.destroyed || this.voteTimerEpoch !== myEpoch || !this.voteTimer.running) return;
+                const finalRem = Math.max(0, deadlinePerfMs - getPerfNow());
+                this.triggerAutoKickAllFromVoteTimer(Math.round(finalRem), cur.baseThreshold);
+              },
+              Math.max(1, Math.ceil(diffMs))
+            );
           } else {
             this.voteTimerTriggerTimer = setTimeout(
               finishCheck,
@@ -9690,6 +9738,15 @@ export class MigPyEngine {
                   }
                 } else {
                   burstNextAnchorNs = null;
+                  if (
+                    sentAnyInTarget &&
+                    burstSockets.length >= 6 &&
+                    tIdx < enemyCount - 1 &&
+                    !isDuelCancelled()
+                  ) {
+                    // Micro-pace large zero-delay multi-target bursts so OS/NIC UDP queue never overflows in one tick
+                    await new Promise<void>((resolve) => setImmediate(resolve));
+                  }
                 }
               }
             }
@@ -13181,6 +13238,10 @@ export class MigPyEngine {
   }
 
   public async disconnectAll(roomIdHint?: string): Promise<void> {
+    // Immediately abort any active KickAll loop before leave/logout work
+    this.cancelVoteKick = true;
+    this.voteKickRunId += 1;
+    this.voteKickRun.running = false;
     const fallbackRooms = new Map<string, string>();
     const addFallbackRoom = (r?: string | null) => {
       const clean = r?.trim();

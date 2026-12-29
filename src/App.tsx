@@ -460,7 +460,7 @@ export default function App() {
     };
   }, []);
 
-  const allowExtraSlots = slotMode === 'flood';
+  const allowExtraSlots = connectionMode === 'localhost' && slotMode === 'flood';
   const featureUnlockedRef = useRef<boolean>(false);
   featureUnlockedRef.current = featureUnlocked;
   const allowExtraSlotsRef = useRef<boolean>(allowExtraSlots);
@@ -488,14 +488,15 @@ export default function App() {
   }, []);
 
   const handleChangeSlotMode = useCallback((nextMode: 'duel' | 'flood') => {
-    setSlotMode(nextMode);
-    allowExtraSlotsRef.current = nextMode === 'flood';
+    const effectiveMode = connectionMode === 'localhost' ? nextMode : 'duel';
+    setSlotMode(effectiveMode);
+    allowExtraSlotsRef.current = effectiveMode === 'flood';
     try {
-      localStorage.setItem('migpy_slot_mode_v1', nextMode);
+      localStorage.setItem('migpy_slot_mode_v1', effectiveMode);
     } catch {
       // ignore
     }
-    if (nextMode === 'duel') {
+    if (effectiveMode === 'duel') {
       setSlots((prev) => {
         if (prev.length <= MAX_LOGIN_SLOTS) return prev;
         const clamped = clampSlotsToMaxTen(prev);
@@ -503,7 +504,7 @@ export default function App() {
         return clamped;
       });
     }
-  }, [persistSlotsIfEnabled]);
+  }, [connectionMode, persistSlotsIfEnabled]);
 
   useEffect(() => {
     if (!allowExtraSlots) {

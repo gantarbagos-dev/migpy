@@ -628,14 +628,12 @@ async function startServer(): Promise<void> {
   app.post('/api/accounts/login-batch', async (req: AuthenticatedRequest, res) => {
     try {
       const engine = getReqEngine(req);
-      const { slots, slotMode } = (req.body ?? {}) as {
+      const { slots } = (req.body ?? {}) as {
         slots?: Array<{ slotIndex: number; username: string; password: string; invisible?: boolean }>;
-        slotMode?: string;
       };
-      const allowExtraSlots = String(slotMode ?? '').toLowerCase() === 'flood';
       const result = await engine.loginSlotsBatch(
         Array.isArray(slots) ? slots : [],
-        { maxSlots: allowExtraSlots ? null : 10 }
+        { maxSlots: 10 }
       );
       res.json({ ok: true, ...result, snapshot: engine.getSnapshot() });
     } catch (err) {

@@ -466,7 +466,7 @@ export class MigPyEngine {
     kickLimitPerSec: 50,
     delaySocketMs: 1,
     delayTargetMs: 0,
-    delayMs: 50,
+    delayMs: 5,
     loopCount: 120,
     targetOrder: 'ascending',
     kickMethod: 'burst',
@@ -7080,7 +7080,7 @@ export class MigPyEngine {
       this.voteKickConfig.delayTargetMs = Math.max(0, Math.min(10_000, Math.round(patch.delayTargetMs * 10_000) / 10_000));
     }
     if (typeof patch.delayMs === 'number' && Number.isFinite(patch.delayMs)) {
-      this.voteKickConfig.delayMs = Math.max(0, Math.min(10_000, Math.floor(patch.delayMs)));
+      this.voteKickConfig.delayMs = Math.max(0, Math.min(10_000, Math.round(patch.delayMs * 10_000) / 10_000));
     }
     if (typeof patch.loopCount === 'number' && Number.isFinite(patch.loopCount)) {
       this.voteKickConfig.loopCount = Math.max(1, Math.min(5000, Math.floor(patch.loopCount)));
@@ -9130,7 +9130,10 @@ export class MigPyEngine {
 
     const loops = Math.max(1, this.voteKickConfig.loopCount);
     const delaySocketMs = Math.max(0, this.voteKickConfig.delaySocketMs ?? 0);
-    const delayLoopMs = Math.max(0, Math.min(10_000, Math.floor(this.voteKickConfig.delayMs ?? 0)));
+    const delayLoopMs = Math.max(
+      0,
+      Math.min(10_000, Math.round((this.voteKickConfig.delayMs ?? 0) * 10_000) / 10_000)
+    );
     const isAutoLoop = () => Boolean(this.voteKickConfig.autoKickLoop);
     const isAutoDelay = () => Boolean(this.voteKickConfig.autoDelay);
     const startDelayMs = options?.skipStartDelay ? 0 : Math.max(0, this.voteKickConfig.timerKickAllMs);

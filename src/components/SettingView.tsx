@@ -173,7 +173,7 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
   onLogoutAccess,
   onNotify,
 }) => {
-  const canExpandSlots = slotMode === 'flood' || allowExtraSlots;
+  const canExpandSlots = connectionMode === 'localhost' && (slotMode === 'flood' || allowExtraSlots);
   const [prefix, setPrefix] = useState('');
   const [suffix, setSuffix] = useState('');
   const [rangeStart, setRangeStart] = useState('00');
@@ -389,7 +389,8 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
   };
 
   const handleLoginAll = async () => {
-    const filled = slots.filter((s) => s.username.trim() && s.password);
+    const candidateSlots = canExpandSlots ? slots : slots.slice(0, MAX_LOGIN_SLOTS);
+    const filled = candidateSlots.filter((s) => s.username.trim() && s.password);
     if (filled.length === 0) {
       onNotify('error', 'Isi minimal 1 username dan password pada tabel.');
       return;

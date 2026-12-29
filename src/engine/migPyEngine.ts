@@ -7451,12 +7451,15 @@ export class MigPyEngine {
       const upperMsg = msg.toUpperCase();
       const isAlreadyVoted = /ALREADY_VOTED/.test(upperMsg);
       const isVoteInProgress = /VOTE_IN_PROGRESS/.test(upperMsg);
-      if ((isAlreadyVoted || isVoteInProgress) && acc.lastKickTarget) {
-        const pairKey = `${acc.id}|${acc.lastKickTarget.trim().toLowerCase()}`;
-        const skipMs = isAlreadyVoted ? 1500 : 600;
-        const until = nowErr + skipMs;
-        if (until > (this.kickSkipTargetUntilByAcc.get(pairKey) ?? 0)) {
-          this.kickSkipTargetUntilByAcc.set(pairKey, until);
+      if (isAlreadyVoted || isVoteInProgress) {
+        const unambiguousTarget = this.getUnambiguousLastKickTarget(acc);
+        if (unambiguousTarget) {
+          const pairKey = `${acc.id}|${unambiguousTarget.trim().toLowerCase()}`;
+          const skipMs = isAlreadyVoted ? 1500 : 600;
+          const until = nowErr + skipMs;
+          if (until > (this.kickSkipTargetUntilByAcc.get(pairKey) ?? 0)) {
+            this.kickSkipTargetUntilByAcc.set(pairKey, until);
+          }
         }
       } else if (
         !/(NOT_IN_ROOM|NOT_IN_CHANNEL|ALREADY_KICKED|IMMUNE)/i.test(msg) &&
@@ -9087,6 +9090,9 @@ export class MigPyEngine {
     this.kickThrottleStreakByAcc.clear();
     this.kickThrottleAccIdsInBurst.clear();
     this.kickSkipTargetUntilByAcc.clear();
+    for (const acc of initialAccounts) {
+      acc.lastKickTargetAmbiguousUntilMs = undefined;
+    }
     const isDuelCancelled = () =>
       this.cancelVoteKick || this.destroyed || this.voteKickRunId !== myRunId;
 

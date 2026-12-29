@@ -140,6 +140,8 @@ class LocalMigEngine {
         val messagesSent = AtomicInteger(0)
         val kicksSent = AtomicInteger(0)
         @Volatile var lastKickTarget: String? = null
+        @Volatile var lastKickTargetAtMs: Long = 0L
+        @Volatile var lastKickTargetAmbiguousUntilMs: Long = 0L
         @Volatile var connectedAt: String? = null
 
         @Volatile var authTimer: ScheduledFuture<*>? = null
@@ -1312,12 +1314,20 @@ class LocalMigEngine {
                     if (vkRunning) {
                         val isAlreadyVoted = msg.contains("ALREADY_VOTED", true)
                         val isVoteInProgress = msg.contains("VOTE_IN_PROGRESS", true)
-                        val lastT = acc.lastKickTarget?.trim()?.lowercase(Locale.US)
-                        if ((isAlreadyVoted || isVoteInProgress) && !lastT.isNullOrEmpty()) {
-                            val pairKey = "${acc.id}|$lastT"
-                            val until = nowErr + if (isAlreadyVoted) 1500L else 600L
-                            val prevUntil = kickSkipTargetUntilByAcc[pairKey] ?: 0L
-                            if (until > prevUntil) kickSkipTargetUntilByAcc[pairKey] = until
+                        if (isAlreadyVoted || isVoteInProgress) {
+                            val remainingTargets = vkTargets.filter { it.isNotBlank() && !isTargetKicked(it) }
+                            val unambiguousTarget = when {
+                                remainingTargets.size == 1 -> remainingTargets[0].trim().lowercase(Locale.US)
+                                acc.lastKickTarget.isNullOrBlank() || acc.lastKickTargetAtMs <= 0L || nowErr - acc.lastKickTargetAtMs >= 15_000L -> null
+                                acc.lastKickTargetAmbiguousUntilMs > nowErr -> null
+                                else -> acc.lastKickTarget?.trim()?.lowercase(Locale.US)
+                            }
+                            if (!unambiguousTarget.isNullOrEmpty()) {
+                                val pairKey = "${acc.id}|$unambiguousTarget"
+                                val until = nowErr + if (isAlreadyVoted) 1500L else 600L
+                                val prevUntil = kickSkipTargetUntilByAcc[pairKey] ?: 0L
+                                if (until > prevUntil) kickSkipTargetUntilByAcc[pairKey] = until
+                            }
                         } else if (!ABSENT_OR_ALREADY_ERROR_RE.containsMatchIn(msg) && THROTTLE_ERROR_RE.containsMatchIn(msg)) {
                             val nextStreak = min(5, (kickThrottleStreakByAcc[acc.id] ?: 0) + 1)
                             kickThrottleStreakByAcc[acc.id] = nextStreak
@@ -3223,6 +3233,9 @@ class LocalMigEngine {
         var abortedNoSockets = false
         adaptiveWavePenaltyMs = 0
         adaptiveThrottleHitsInLoop.set(0)
+        for (acc in accounts.values) {
+            acc.lastKickTargetAmbiguousUntilMs = 0L
+        }
         kickCooldownUntilByAcc.clear()
         kickThrottleStreakByAcc.clear()
         kickThrottleAccIdsInBurst.clear()
@@ -3389,7 +3402,12 @@ class LocalMigEngine {
                         if (skipUntil > nowDispatch) return false
                     }
                     if (isTargetKicked(cleanTarget)) return false
+                    val prevTarget = acc.lastKickTarget
+                    if (!prevTarget.isNullOrBlank() && !prevTarget.equals(cleanTarget, ignoreCase = true) && acc.lastKickTargetAtMs > 0L && nowDispatch - acc.lastKickTargetAtMs < 2500L) {
+                        acc.lastKickTargetAmbiguousUntilMs = nowDispatch + 2500L
+                    }
                     acc.lastKickTarget = cleanTarget
+                    acc.lastKickTargetAtMs = nowDispatch
                     val ok = sendKickCommand(acc, roomId, cleanTarget, "kicked by migsockteam", true)
                     if (isSuicideTarget && ok) {
                         votedSet?.add(acc.id)

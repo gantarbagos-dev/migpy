@@ -885,7 +885,9 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       if (!dirtyFieldsRef.current.has(key)) return;
       if (opts?.onlyReadyDrafts && !isDraftReadyForLiveSave(key, drafts[key])) return;
       dirtyPatch[key] = merged[key];
-      dirtyFieldsRef.current.delete(key);
+      if (!opts?.skipPost) {
+        dirtyFieldsRef.current.delete(key);
+      }
       hasDirty = true;
     });
     if (hasDirty && !opts?.skipPost) {
@@ -1285,6 +1287,16 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       return;
     }
     const latestCfg = flushDirtyNumericPatch(undefined, { skipPost: true });
+    const clampedDrafts: Record<NumericFieldKey, string> = {
+      timerKickAllMs: String(latestCfg.timerKickAllMs),
+      delaySocketMs: String(latestCfg.delaySocketMs ?? 0),
+      loopCount: String(latestCfg.loopCount),
+    };
+    const submittedDirtyKeys = Array.from(dirtyFieldsRef.current);
+    latestDraftsRef.current = clampedDrafts;
+    setNumDrafts(clampedDrafts);
+    setLocalCfg(latestCfg);
+    saveActiveDuelConfig(latestCfg);
     const roomId = roomInput.trim();
     const filteredTargets = latestCfg.targets.filter((t) => {
       const clean = t.trim();
@@ -1296,6 +1308,11 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         targets: filteredTargets,
         roomId,
       });
+      for (const k of submittedDirtyKeys) {
+        if (latestDraftsRef.current[k] === clampedDrafts[k]) {
+          dirtyFieldsRef.current.delete(k);
+        }
+      }
       onNotify('success', 'Eksekusi KICK ALL selesai.');
     } catch (err) {
       onNotify('error', (err as Error).message);

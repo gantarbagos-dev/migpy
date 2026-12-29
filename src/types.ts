@@ -8,7 +8,11 @@ export type UiThemeId =
   | 'amethyst'
   | 'daylight'
   | 'nordic'
-  | 'sand';
+  | 'sand'
+  | 'mint'
+  | 'blossom'
+  | 'lavender'
+  | 'paper';
 
 export type MigPySessionPhase =
   | 'disconnected'

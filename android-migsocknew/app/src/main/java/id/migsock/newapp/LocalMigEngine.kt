@@ -145,6 +145,9 @@ class LocalMigEngine {
         @Volatile var connectedAt: String? = null
 
         @Volatile var authTimer: ScheduledFuture<*>? = null
+        @Volatile var handshakeResendTimer: ScheduledFuture<*>? = null
+        @Volatile var lastHelloEnv: ByteArray? = null
+        @Volatile var lastProofEnv: ByteArray? = null
         @Volatile var reconnectTimer: ScheduledFuture<*>? = null
         @Volatile var heartbeatTimer: ScheduledFuture<*>? = null
         @Volatile var watchdogTimer: ScheduledFuture<*>? = null
@@ -766,6 +769,15 @@ class LocalMigEngine {
         val failedByIndex = arrayOfNulls<JSONObject>(uniqueSlots.size)
         val futures = uniqueSlots.mapIndexed { idx, item ->
             workerExecutor.submit(Runnable {
+                if (idx > 0) {
+                    try {
+                        Thread.sleep(idx * 65L)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return@Runnable
+                    }
+                }
+                if (destroyed.get()) return@Runnable
                 val slotIndex = if (item.has("slotIndex") && !item.isNull("slotIndex")) item.optInt("slotIndex") else null
                 val u = item.optString("username", "").trim()
                 val p = item.optString("password", "")
@@ -1046,6 +1058,9 @@ class LocalMigEngine {
 
     private fun closeUdpSocketOnly(acc: InternalAccount) {
         acc.authTimer?.cancel(false); acc.authTimer = null
+        acc.handshakeResendTimer?.cancel(false); acc.handshakeResendTimer = null
+        acc.lastHelloEnv = null
+        acc.lastProofEnv = null
         acc.reconnectTimer?.cancel(false); acc.reconnectTimer = null
         acc.heartbeatTimer?.cancel(false); acc.heartbeatTimer = null
         acc.watchdogTimer?.cancel(false); acc.watchdogTimer = null
@@ -1113,7 +1128,30 @@ class LocalMigEngine {
             bodyFieldNumber = 10,
             bodyBytes = helloBody
         )
+        acc.lastHelloEnv = helloEnv
+        acc.lastProofEnv = null
         sendDatagram(acc, helloEnv, MigPyProtocol.OP_HELLO, "OP_HELLO (v4)")
+
+        val resendCount = AtomicInteger(0)
+        acc.handshakeResendTimer = scheduler.scheduleAtFixedRate(Runnable {
+            if (destroyed.get() || acc.manualDisconnect || acc.udpSocket !== sock || acc.phase == "ready") {
+                acc.handshakeResendTimer?.cancel(false)
+                acc.handshakeResendTimer = null
+                return@Runnable
+            }
+            if (resendCount.incrementAndGet() > 6) {
+                acc.handshakeResendTimer?.cancel(false)
+                acc.handshakeResendTimer = null
+                return@Runnable
+            }
+            val proof = acc.lastProofEnv
+            val hello = acc.lastHelloEnv
+            if (acc.phase == "udp_challenge" && proof != null) {
+                sendDatagram(acc, proof, MigPyProtocol.OP_HELLO_PROOF, "OP_HELLO_PROOF (retry)", true)
+            } else if (acc.phase == "udp_hello" && hello != null) {
+                sendDatagram(acc, hello, MigPyProtocol.OP_HELLO, "OP_HELLO (retry)", true)
+            }
+        }, 1500L, 1500L, TimeUnit.MILLISECONDS)
     }
 
     private fun handleAuthFailure(acc: InternalAccount, reason: String) {
@@ -1125,7 +1163,7 @@ class LocalMigEngine {
         }
         val nextRetry = acc.authRetryCount + 1
         if (nextRetry < authMaxRetries) {
-            val backoff = 2000L * (1L shl acc.authRetryCount.coerceAtMost(4))
+            val backoff = 1000L * (1L shl acc.authRetryCount.coerceAtMost(4))
             acc.phase = "reconnecting"
             acc.lastError = "$reason Mencoba ulang ($nextRetry/$authMaxRetries)..."
             emitNow()
@@ -1234,6 +1272,7 @@ class LocalMigEngine {
                     bodyFieldNumber = 11,
                     bodyBytes = proofBody
                 )
+                acc.lastProofEnv = proofEnv
                 sendDatagram(acc, proofEnv, MigPyProtocol.OP_HELLO_PROOF, "OP_HELLO_PROOF (v4)")
                 scheduleEmit(25)
             }
@@ -1241,6 +1280,10 @@ class LocalMigEngine {
             MigPyProtocol.OP_HELLO_OK -> {
                 acc.authTimer?.cancel(false)
                 acc.authTimer = null
+                acc.handshakeResendTimer?.cancel(false)
+                acc.handshakeResendTimer = null
+                acc.lastHelloEnv = null
+                acc.lastProofEnv = null
                 val sid = env[4]?.varint ?: 0L
                 val okBuf = env[13]?.bytes ?: ByteArray(0)
                 val okFields = MigPyProtocol.parseProtobufMap(okBuf)

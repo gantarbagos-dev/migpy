@@ -83,6 +83,9 @@ interface InternalAccount {
   autoReconnect: boolean;
   manualDisconnect: boolean;
   authTimer: ReturnType<typeof setTimeout> | null;
+  handshakeResendTimer?: ReturnType<typeof setInterval> | null;
+  lastHelloEnv?: Buffer | null;
+  lastProofEnv?: Buffer | null;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   heartbeatTimer: ReturnType<typeof setInterval> | null;
   watchdogTimer: ReturnType<typeof setInterval> | null;
@@ -1170,16 +1173,19 @@ export class MigPyEngine {
       });
     }
 
-    const tasks = uniqueSlots.map((slot) =>
-      this.loginAccount({
+    const tasks = uniqueSlots.map(async (slot, idx) => {
+      if (idx > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, idx * 65));
+      }
+      return this.loginAccount({
         username: slot.username,
         password: slot.password,
         invisible: Boolean(slot.invisible),
         slotIndex: slot.slotIndex,
         connectUdp: true,
         suppressEmit: true,
-      })
-    );
+      });
+    });
     this.emitNow();
 
     const results = await Promise.allSettled(tasks);
@@ -1272,6 +1278,12 @@ export class MigPyEngine {
       clearTimeout(acc.authTimer);
       acc.authTimer = null;
     }
+    if (acc.handshakeResendTimer) {
+      clearInterval(acc.handshakeResendTimer);
+      acc.handshakeResendTimer = null;
+    }
+    acc.lastHelloEnv = null;
+    acc.lastProofEnv = null;
     if (acc.reconnectTimer) {
       clearTimeout(acc.reconnectTimer);
       acc.reconnectTimer = null;
@@ -1478,6 +1490,41 @@ export class MigPyEngine {
       username: acc.username,
       token: '[REDACTED]',
     });
+
+    acc.lastHelloEnv = helloEnv;
+    acc.lastProofEnv = null;
+    let resendCount = 0;
+    acc.handshakeResendTimer = setInterval(() => {
+      if (
+        this.destroyed ||
+        acc.manualDisconnect ||
+        acc.udpSocket !== sock ||
+        acc.phase === 'ready' ||
+        resendCount >= 6
+      ) {
+        if (acc.handshakeResendTimer) {
+          clearInterval(acc.handshakeResendTimer);
+          acc.handshakeResendTimer = null;
+        }
+        return;
+      }
+      resendCount += 1;
+      try {
+        if (acc.phase === 'udp_challenge' && acc.lastProofEnv) {
+          this.sendDatagram(acc, acc.lastProofEnv, MIGPY_OPCODES.HELLO_PROOF, 'OP_HELLO_PROOF (retry)', {
+            attempt: resendCount,
+            token: '[REDACTED]',
+          });
+        } else if (acc.phase === 'udp_hello' && acc.lastHelloEnv) {
+          this.sendDatagram(acc, acc.lastHelloEnv, MIGPY_OPCODES.HELLO, 'OP_HELLO (retry)', {
+            attempt: resendCount,
+            token: '[REDACTED]',
+          });
+        }
+      } catch {
+        // ignore transient resend error; authTimer handles ultimate failure
+      }
+    }, 1500);
   }
 
   private handleAuthOrConnectionFailure(acc: InternalAccount, reason: string): void {
@@ -1489,7 +1536,7 @@ export class MigPyEngine {
     }
     const nextRetry = acc.authRetryCount + 1;
     if (nextRetry < this.config.authMaxRetries) {
-      const backoffMs = 2000 * Math.pow(2, acc.authRetryCount);
+      const backoffMs = 1000 * Math.pow(2, acc.authRetryCount);
       acc.phase = 'reconnecting';
       acc.lastError = `${reason} Mencoba ulang (${nextRetry}/${this.config.authMaxRetries})...`;
       this.emitNow();
@@ -1934,6 +1981,7 @@ export class MigPyEngine {
         cookieBytes: cookie.length,
         token: '[REDACTED]',
       });
+      acc.lastProofEnv = proofEnv;
       this.emitNow();
       return;
     }
@@ -1944,6 +1992,12 @@ export class MigPyEngine {
         clearTimeout(acc.authTimer);
         acc.authTimer = null;
       }
+      if (acc.handshakeResendTimer) {
+        clearInterval(acc.handshakeResendTimer);
+        acc.handshakeResendTimer = null;
+      }
+      acc.lastHelloEnv = null;
+      acc.lastProofEnv = null;
       const sessionIdVal = typeof env[4] === 'bigint' ? env[4] : 0n;
       const okBuf = env[13] instanceof Buffer ? env[13] : Buffer.alloc(0);
       const okFields = parseProtobufMap(okBuf);
@@ -7446,7 +7500,14 @@ export class MigPyEngine {
     if (!isKickContext) return;
     const formatted = `${acc.username}: ${msg}`;
     this.voteKickRunServerError = formatted;
-    this.voteKickRun.lastResult = formatted;
+    if (this.voteKickRun.running && this.voteKickRun.currentLoop > 0) {
+      const loopLabel = this.voteKickRun.totalLoops > 0
+        ? `Putaran ${this.voteKickRun.currentLoop}/${this.voteKickRun.totalLoops}`
+        : `Auto Loop #${this.voteKickRun.currentLoop}`;
+      this.voteKickRun.lastResult = `${loopLabel} · ${formatted}`;
+    } else {
+      this.voteKickRun.lastResult = formatted;
+    }
     if (this.voteKickRun.running) {
       const upperMsg = msg.toUpperCase();
       const isAlreadyVoted = /ALREADY_VOTED/.test(upperMsg);
@@ -9129,7 +9190,6 @@ export class MigPyEngine {
       const resolvedRoomByAcc = new Map<string, string>();
       const kickRoomKey = this.getSuicideRoomKey(roomId);
       let lastBurstEmitPerfMs = getPerfNow();
-      let lastYieldPerfMs = lastBurstEmitPerfMs;
       let lastRejoinCheckPerfMs = 0;
       let lastPingProbePerfMs = getPerfNow();
       let prevBurstLeadMs: number = kickSyncAtStart.leadMs ?? kickSyncAtStart.oneWayMs;
@@ -9698,11 +9758,7 @@ export class MigPyEngine {
             allCompletedByKick = true;
             break;
           }
-          const nowYieldPerfMs = getPerfNow();
-          if (nowYieldPerfMs - lastYieldPerfMs >= 4) {
-            lastYieldPerfMs = nowYieldPerfMs;
-            await new Promise<void>((resolve) => setImmediate(resolve));
-          }
+          await new Promise<void>((resolve) => setImmediate(resolve));
         }
       }
 

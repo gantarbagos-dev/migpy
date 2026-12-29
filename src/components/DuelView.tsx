@@ -1656,6 +1656,15 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
               )}
             </span>
             <div>
+              {(voteKickRun.running || voteKickRun.currentLoop > 0) && (
+                <>
+                  Loop{' '}
+                  <span className="font-bold text-sky-400">
+                    {voteKickRun.currentLoop}/{voteKickRun.totalLoops > 0 ? voteKickRun.totalLoops : '∞'}
+                  </span>
+                  {' · '}
+                </>
+              )}
               Votes <span className="font-bold text-rose-400">{voteKickRun.sent}</span>
               {' · '}
               Sukses <span className="font-bold text-emerald-400">{voteKickRun.succeeded}</span>

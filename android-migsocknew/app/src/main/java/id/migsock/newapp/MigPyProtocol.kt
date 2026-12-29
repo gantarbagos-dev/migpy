@@ -178,8 +178,12 @@ object MigPyProtocol {
         return map
     }
 
+    private val hmacThreadLocal = object : ThreadLocal<Mac>() {
+        override fun initialValue(): Mac = Mac.getInstance("HmacSHA256")
+    }
+
     fun hmacSha256(key: ByteArray, vararg chunks: ByteArray): ByteArray {
-        val mac = Mac.getInstance("HmacSHA256")
+        val mac = hmacThreadLocal.get() ?: Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(key, "HmacSHA256"))
         for (chunk in chunks) {
             if (chunk.isNotEmpty()) {
@@ -307,12 +311,11 @@ object MigPyProtocol {
         val suffix = suffixOut.toByteArray()
 
         val digest = hmacSha256(sessionKey, prefix, EMPTY_AUTH_TAG_FIELD, suffix)
-        val authTag = digest.copyOfRange(0, 16)
 
         val out = ByteArrayOutputStream(prefix.size + 18 + suffix.size)
         out.write(prefix)
         out.write(AUTH_TAG_FIELD_HEADER)
-        out.write(authTag)
+        out.write(digest, 0, 16)
         out.write(suffix)
         return out.toByteArray()
     }

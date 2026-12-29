@@ -24,6 +24,7 @@ interface ClientSession {
   pendingBackpressureSnapshot: unknown;
   backpressureRetries: number;
   flushSnapshot: (snapshot: unknown) => void;
+  sendFullSnapshot: (client: WebSocket, snapshot: unknown) => void;
   unsubscribe: () => void;
   createdAt: number;
   lastActivityAt: number;
@@ -244,6 +245,7 @@ async function startServer(): Promise<void> {
       pendingBackpressureSnapshot: null,
       backpressureRetries: 0,
       flushSnapshot: () => {},
+      sendFullSnapshot: () => {},
       unsubscribe: () => {},
       createdAt: now,
       lastActivityAt: now,
@@ -263,12 +265,18 @@ async function startServer(): Promise<void> {
       if (session.destroyed || client.readyState !== WebSocket.OPEN) return;
       const snapObj = snapshot as Record<string, unknown>;
       const nextFieldJson: Record<string, string> = {};
+      const dataPairs: string[] = [];
       for (const key of Object.keys(snapObj)) {
-        if (key === 'engineInstanceId' || key === 'snapshotSeq' || key === 'serverTimeMs') continue;
-        nextFieldJson[key] = JSON.stringify(snapObj[key]) ?? 'undefined';
+        const rawEncoded = JSON.stringify(snapObj[key]);
+        if (key !== 'engineInstanceId' && key !== 'snapshotSeq' && key !== 'serverTimeMs') {
+          nextFieldJson[key] = rawEncoded ?? 'undefined';
+        }
+        if (rawEncoded !== undefined) {
+          dataPairs.push(`${JSON.stringify(key)}:${rawEncoded}`);
+        }
       }
       try {
-        client.send(JSON.stringify({ type: 'snapshot', data: snapshot }));
+        client.send(`{"type":"snapshot","data":{${dataPairs.join(',')}}}`);
         session.lastSentInstanceId = typeof snapObj.engineInstanceId === 'string' ? snapObj.engineInstanceId : '';
         session.lastSentSnapshotSeq = typeof snapObj.snapshotSeq === 'number' ? snapObj.snapshotSeq : 0;
         session.lastSentFieldJson = nextFieldJson;
@@ -379,6 +387,7 @@ async function startServer(): Promise<void> {
       }
     };
     session.flushSnapshot = sendWsSnapshot;
+    session.sendFullSnapshot = sendFullWsSnapshot;
     session.unsubscribe = engine.subscribe((snapshot) => {
       sendWsSnapshot(snapshot);
     });
@@ -1226,21 +1235,7 @@ async function startServer(): Promise<void> {
           clearBackpressure(session);
 
           if (ws.readyState === WebSocket.OPEN) {
-            const snap = session.engine.getSnapshot();
-            const snapObj = snap as unknown as Record<string, unknown>;
-            const nextFieldJson: Record<string, string> = {};
-            for (const key of Object.keys(snapObj)) {
-              if (key === 'engineInstanceId' || key === 'snapshotSeq' || key === 'serverTimeMs') continue;
-              nextFieldJson[key] = JSON.stringify(snapObj[key]) ?? 'undefined';
-            }
-            try {
-              ws.send(JSON.stringify({ type: 'snapshot', data: snap }));
-              session.lastSentInstanceId = typeof snapObj.engineInstanceId === 'string' ? snapObj.engineInstanceId : '';
-              session.lastSentSnapshotSeq = typeof snapObj.snapshotSeq === 'number' ? snapObj.snapshotSeq : 0;
-              session.lastSentFieldJson = nextFieldJson;
-            } catch {
-              // ignore send errors
-            }
+            session.sendFullSnapshot(ws, session.engine.getSnapshot());
           }
           return;
         }
@@ -1257,20 +1252,7 @@ async function startServer(): Promise<void> {
               return;
             }
             clearBackpressure(boundSession);
-            const snapObj = snap as unknown as Record<string, unknown>;
-            const nextFieldJson: Record<string, string> = {};
-            for (const key of Object.keys(snapObj)) {
-              if (key === 'engineInstanceId' || key === 'snapshotSeq' || key === 'serverTimeMs') continue;
-              nextFieldJson[key] = JSON.stringify(snapObj[key]) ?? 'undefined';
-            }
-            try {
-              ws.send(JSON.stringify({ type: 'snapshot', data: snap }));
-              boundSession.lastSentInstanceId = typeof snapObj.engineInstanceId === 'string' ? snapObj.engineInstanceId : '';
-              boundSession.lastSentSnapshotSeq = typeof snapObj.snapshotSeq === 'number' ? snapObj.snapshotSeq : 0;
-              boundSession.lastSentFieldJson = nextFieldJson;
-            } catch {
-              // ignore send errors
-            }
+            boundSession.sendFullSnapshot(ws, snap);
           }
           return;
         }
@@ -1440,8 +1422,24 @@ async function startServer(): Promise<void> {
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir));
+      const assetsDir = path.join(distDir, 'assets') + path.sep;
+      app.use(
+        express.static(distDir, {
+          etag: true,
+          lastModified: true,
+          setHeaders: (res, filePath) => {
+            if (filePath.startsWith(assetsDir)) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            } else if (filePath.endsWith('.html')) {
+              res.setHeader('Cache-Control', 'no-cache');
+            } else {
+              res.setHeader('Cache-Control', 'public, max-age=86400');
+            }
+          },
+        })
+      );
       app.get('*', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(path.join(distDir, 'index.html'));
       });
     }

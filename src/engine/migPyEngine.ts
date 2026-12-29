@@ -4035,12 +4035,6 @@ export class MigPyEngine {
     };
   }
 
-  private computeAutoDelayMs(_activeSocketCount: number, _sync: KickSyncMetrics): number {
-    // Aggressive duel mode: 0ms when no server throttle error is active.
-    // Only add adaptive backoff when the server explicitly returns a rate-limit/throttle error.
-    return Math.min(40, Math.max(0, Math.round(this.adaptiveWavePenaltyMs * 100) / 100));
-  }
-
   private applyLiveClockSkewToVoteTimer(): void {
     if (
       this.destroyed ||

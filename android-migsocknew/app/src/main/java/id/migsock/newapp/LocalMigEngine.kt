@@ -310,11 +310,12 @@ class LocalMigEngine {
     private fun scheduleEmit(delayMs: Long = 140L) {
         if (destroyed.get()) return
         if (!emitPending.compareAndSet(false, true)) return
+        val effectiveDelay = if (vkRunning) maxOf(220L, delayMs) else delayMs
         try {
             scheduler.schedule(Runnable {
                 emitPending.set(false)
                 emitNow()
-            }, delayMs, TimeUnit.MILLISECONDS)
+            }, effectiveDelay, TimeUnit.MILLISECONDS)
         } catch (_: Throwable) {
             emitPending.set(false)
         }

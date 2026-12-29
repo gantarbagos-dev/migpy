@@ -458,34 +458,65 @@ export function encodeRoomMessageBody(roomId: string, text: string): Buffer {
   return Buffer.concat([encodeStringField(1, roomId), encodeBytesField(2, wireMsg)]);
 }
 
+const KICK_UTF8_CACHE_MAX = 512;
+const kickUtf8Cache = new Map<string, Buffer>();
+
+function getCachedKickUtf8(value: string): Buffer {
+  let cached = kickUtf8Cache.get(value);
+  if (cached) return cached;
+  cached = Buffer.from(value, 'utf8');
+  if (kickUtf8Cache.size >= KICK_UTF8_CACHE_MAX) {
+    const oldestKey = kickUtf8Cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      kickUtf8Cache.delete(oldestKey);
+    }
+  }
+  kickUtf8Cache.set(value, cached);
+  return cached;
+}
+
+function writeCachedBytesField(
+  buf: Buffer,
+  offset: number,
+  fieldNumber: number,
+  valueBytes: Buffer
+): number {
+  offset = writeBytesFieldHeader(buf, offset, fieldNumber, valueBytes.length);
+  if (valueBytes.length > 0) {
+    valueBytes.copy(buf, offset);
+    offset += valueBytes.length;
+  }
+  return offset;
+}
+
 export function encodeKickCommandBody(params: {
   roomId: string;
   target: string;
   initiator?: string;
   reason?: string;
 }): Buffer {
-  const roomLen = Buffer.byteLength(params.roomId, 'utf8');
-  const initLen = params.initiator ? Buffer.byteLength(params.initiator, 'utf8') : 0;
-  const targetLen = Buffer.byteLength(params.target, 'utf8');
-  const reasonLen = params.reason ? Buffer.byteLength(params.reason, 'utf8') : 0;
+  const roomBytes = getCachedKickUtf8(params.roomId);
+  const initBytes = params.initiator ? getCachedKickUtf8(params.initiator) : null;
+  const targetBytes = getCachedKickUtf8(params.target);
+  const reasonBytes = params.reason ? Buffer.from(params.reason, 'utf8') : null;
 
-  let totalLen = 1 + varintByteLengthNumber(roomLen) + roomLen;
-  if (params.initiator) {
-    totalLen += 1 + varintByteLengthNumber(initLen) + initLen;
+  let totalLen = 1 + varintByteLengthNumber(roomBytes.length) + roomBytes.length;
+  if (initBytes) {
+    totalLen += 1 + varintByteLengthNumber(initBytes.length) + initBytes.length;
   }
-  totalLen += 1 + varintByteLengthNumber(targetLen) + targetLen;
-  if (params.reason) {
-    totalLen += 1 + varintByteLengthNumber(reasonLen) + reasonLen;
+  totalLen += 1 + varintByteLengthNumber(targetBytes.length) + targetBytes.length;
+  if (reasonBytes) {
+    totalLen += 1 + varintByteLengthNumber(reasonBytes.length) + reasonBytes.length;
   }
 
   const out = Buffer.allocUnsafe(totalLen);
-  let off = writeStringField(out, 0, 1, params.roomId, roomLen);
-  if (params.initiator) {
-    off = writeStringField(out, off, 2, params.initiator, initLen);
+  let off = writeCachedBytesField(out, 0, 1, roomBytes);
+  if (initBytes) {
+    off = writeCachedBytesField(out, off, 2, initBytes);
   }
-  off = writeStringField(out, off, 3, params.target, targetLen);
-  if (params.reason) {
-    writeStringField(out, off, 4, params.reason, reasonLen);
+  off = writeCachedBytesField(out, off, 3, targetBytes);
+  if (reasonBytes) {
+    writeCachedBytesField(out, off, 4, reasonBytes);
   }
   return out;
 }

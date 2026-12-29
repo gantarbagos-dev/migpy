@@ -66,11 +66,13 @@ interface SavedDuelPreset {
 type NumericFieldKey =
   | 'timerKickAllMs'
   | 'delaySocketMs'
+  | 'delayMs'
   | 'loopCount';
 
 const NUMERIC_MIN: Record<NumericFieldKey, number> = {
   timerKickAllMs: 0,
   delaySocketMs: 0,
+  delayMs: 0,
   loopCount: 1,
 };
 
@@ -92,6 +94,7 @@ function roundDelayMs(val: number): number {
 const NUMERIC_MAX: Record<NumericFieldKey, number> = {
   timerKickAllMs: 5000,
   delaySocketMs: 10_000,
+  delayMs: 10_000,
   loopCount: 5000,
 };
 
@@ -121,6 +124,7 @@ function isDefaultServerDuelConfig(cfg: VoteKickConfig): boolean {
     cfg.whitelist.length === 0 &&
     cfg.timerKickAllMs === 2000 &&
     (cfg.delaySocketMs ?? 0) === 1 &&
+    (cfg.delayMs ?? 100) === 100 &&
     cfg.loopCount === 120 &&
     cfg.targetOrder === 'ascending' &&
     cfg.kickMethod === 'burst' &&
@@ -155,6 +159,7 @@ function saveActiveDuelConfig(cfg: VoteKickConfig): void {
       kickLimitPerSec: cfg.kickLimitPerSec,
       delaySocketMs: cfg.delaySocketMs ?? 0,
       delayTargetMs: 0,
+      delayMs: cfg.delayMs ?? 100,
       loopCount: cfg.loopCount,
       targetOrder: cfg.targetOrder,
       kickMethod: 'burst',
@@ -180,6 +185,7 @@ function normalizeDuelConfigPatch(raw: Record<string, unknown>): Partial<VoteKic
     'kickLimitPerSec',
     'delaySocketMs',
     'delayTargetMs',
+    'delayMs',
     'loopCount',
   ] as const;
   const numMaxMap: Record<(typeof numFields)[number], number> = {
@@ -187,6 +193,7 @@ function normalizeDuelConfigPatch(raw: Record<string, unknown>): Partial<VoteKic
     kickLimitPerSec: 500,
     delaySocketMs: 10_000,
     delayTargetMs: 10_000,
+    delayMs: 10_000,
     loopCount: 5000,
   };
   for (const key of numFields) {
@@ -529,6 +536,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
   const [numDrafts, setNumDrafts] = useState<Record<NumericFieldKey, string>>({
     timerKickAllMs: String(initialMergedCfg.timerKickAllMs),
     delaySocketMs: String(initialMergedCfg.delaySocketMs ?? 0),
+    delayMs: String(initialMergedCfg.delayMs ?? 100),
     loopCount: String(initialMergedCfg.loopCount),
   });
   const [quickMsg, setQuickMsg] = useState<string>('');
@@ -544,6 +552,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
   const latestDraftsRef = useRef<Record<NumericFieldKey, string>>({
     timerKickAllMs: String(initialMergedCfg.timerKickAllMs),
     delaySocketMs: String(initialMergedCfg.delaySocketMs ?? 0),
+    delayMs: String(initialMergedCfg.delayMs ?? 100),
     loopCount: String(initialMergedCfg.loopCount),
   });
   const pendingConfigEpochRef = useRef<Partial<Record<keyof VoteKickConfig, number>>>({});
@@ -626,6 +635,12 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
             ? prev.delaySocketMs
             : (voteKickConfig.delaySocketMs ?? 0),
         delayTargetMs: 0,
+        delayMs:
+          pending.delayMs ||
+          dirtyFieldsRef.current.has('delayMs') ||
+          focusedFieldRef.current === 'delayMs'
+            ? prev.delayMs
+            : (voteKickConfig.delayMs ?? 100),
         loopCount:
           pending.loopCount ||
           dirtyFieldsRef.current.has('loopCount') ||
@@ -638,6 +653,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         prev.timerKickAllMs === next.timerKickAllMs &&
         (prev.delaySocketMs ?? 0) === (next.delaySocketMs ?? 0) &&
         prev.delayTargetMs === next.delayTargetMs &&
+        (prev.delayMs ?? 100) === (next.delayMs ?? 100) &&
         prev.loopCount === next.loopCount &&
         prev.targetOrder === next.targetOrder &&
         prev.kickMethod === next.kickMethod &&
@@ -847,6 +863,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         const revertedDrafts: Record<NumericFieldKey, string> = {
           timerKickAllMs: String(latestServerCfgRef.current.timerKickAllMs),
           delaySocketMs: String(latestServerCfgRef.current.delaySocketMs ?? 0),
+          delayMs: String(latestServerCfgRef.current.delayMs ?? 100),
           loopCount: String(latestServerCfgRef.current.loopCount),
         };
         latestDraftsRef.current = revertedDrafts;
@@ -877,6 +894,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       timerKickAllMs: clampNumericField('timerKickAllMs', drafts.timerKickAllMs, localCfg.timerKickAllMs),
       delaySocketMs: clampNumericField('delaySocketMs', drafts.delaySocketMs, localCfg.delaySocketMs ?? 0),
       delayTargetMs: 0,
+      delayMs: clampNumericField('delayMs', drafts.delayMs, localCfg.delayMs ?? 100),
       loopCount: clampNumericField('loopCount', drafts.loopCount, localCfg.loopCount),
     };
     const dirtyPatch: Partial<VoteKickConfig> = {};
@@ -1005,6 +1023,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       kickLimitPerSec: latestCfg.kickLimitPerSec,
       delaySocketMs: latestCfg.delaySocketMs ?? 0,
       delayTargetMs: 0,
+      delayMs: latestCfg.delayMs ?? 100,
       loopCount: latestCfg.loopCount,
       targetOrder: latestCfg.targetOrder,
       kickMethod: latestCfg.kickMethod,
@@ -1041,6 +1060,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     const syncedDrafts: Record<NumericFieldKey, string> = {
       timerKickAllMs: String(latestCfg.timerKickAllMs),
       delaySocketMs: String(latestCfg.delaySocketMs ?? 0),
+      delayMs: String(latestCfg.delayMs ?? 100),
       loopCount: String(latestCfg.loopCount),
     };
     latestDraftsRef.current = syncedDrafts;
@@ -1061,6 +1081,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         const appliedDrafts: Record<NumericFieldKey, string> = {
           timerKickAllMs: String(applied.timerKickAllMs),
           delaySocketMs: String(applied.delaySocketMs ?? 0),
+          delayMs: String(applied.delayMs ?? 100),
           loopCount: String(applied.loopCount),
         };
         latestDraftsRef.current = appliedDrafts;
@@ -1183,6 +1204,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         kickLimitPerSec: latestCfg.kickLimitPerSec,
         delaySocketMs: latestCfg.delaySocketMs ?? 0,
         delayTargetMs: 0,
+        delayMs: latestCfg.delayMs ?? 100,
         loopCount: latestCfg.loopCount,
         targetOrder: latestCfg.targetOrder,
         kickMethod: latestCfg.kickMethod,
@@ -1206,6 +1228,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
         voteKickConfig.timerKickAllMs !== fullPatch.timerKickAllMs ||
         (voteKickConfig.delaySocketMs ?? 0) !== (fullPatch.delaySocketMs ?? 0) ||
         voteKickConfig.delayTargetMs !== fullPatch.delayTargetMs ||
+        (voteKickConfig.delayMs ?? 100) !== (fullPatch.delayMs ?? 100) ||
         voteKickConfig.loopCount !== fullPatch.loopCount ||
         voteKickConfig.targetOrder !== fullPatch.targetOrder ||
         voteKickConfig.kickMethod !== fullPatch.kickMethod ||
@@ -1290,6 +1313,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
     const clampedDrafts: Record<NumericFieldKey, string> = {
       timerKickAllMs: String(latestCfg.timerKickAllMs),
       delaySocketMs: String(latestCfg.delaySocketMs ?? 0),
+      delayMs: String(latestCfg.delayMs ?? 100),
       loopCount: String(latestCfg.loopCount),
     };
     const submittedDirtyKeys = Array.from(dirtyFieldsRef.current);
@@ -1867,6 +1891,25 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
               </button>
             </div>
           </div>
+
+          {/* Row 4: JEDA ANTAR PUTARAN (MS) */}
+          <label className="block space-y-1">
+            <span className={`block text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+              JEDA PUTARAN (MS)
+            </span>
+            <input
+              type="text"
+              inputMode="numeric"
+              placeholder="100"
+              value={numDrafts.delayMs}
+              onFocus={() => {
+                focusedFieldRef.current = 'delayMs';
+              }}
+              onBlur={() => handleNumericBlur('delayMs')}
+              onChange={(e) => handleNumericDraftChange('delayMs', e.target.value)}
+              className={`h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+            />
+          </label>
 
           {/* TARGET ORDER */}
           <div className="space-y-1">

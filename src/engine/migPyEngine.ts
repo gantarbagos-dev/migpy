@@ -466,7 +466,7 @@ export class MigPyEngine {
     kickLimitPerSec: 50,
     delaySocketMs: 1,
     delayTargetMs: 0,
-    delayMs: 0,
+    delayMs: 100,
     loopCount: 120,
     targetOrder: 'ascending',
     kickMethod: 'burst',
@@ -4089,20 +4089,6 @@ export class MigPyEngine {
     };
   }
 
-  private computeLoopCycleWaitMs(
-    sync: KickSyncMetrics,
-    adaptivePenaltyMs = 0
-  ): { targetCycleMs: number; rttMs: number; jitterMs: number } {
-    const rttMs = Math.max(0, Math.round(sync.rttMs ?? sync.minRttMs ?? 0));
-    const jitterMs = Math.max(0, Math.round(sync.jitterMs ?? 0));
-    // Target 1 full RTT + 1.5x jitter (bounded 30..450ms, fallback 60ms if RTT unknown)
-    // so each loop lets the server process ACK/ERROR/KICK before the next round starts.
-    const baseCycleMs = rttMs > 0 ? Math.round(rttMs + jitterMs * 1.5) : 60;
-    const clampedBaseMs = Math.min(450, Math.max(30, baseCycleMs));
-    const targetCycleMs = Math.min(600, clampedBaseMs + Math.max(0, Math.round(adaptivePenaltyMs)));
-    return { targetCycleMs, rttMs, jitterMs };
-  }
-
   private applyLiveClockSkewToVoteTimer(): void {
     if (
       this.destroyed ||
@@ -7093,7 +7079,9 @@ export class MigPyEngine {
     if (typeof patch.delayTargetMs === 'number' && Number.isFinite(patch.delayTargetMs)) {
       this.voteKickConfig.delayTargetMs = Math.max(0, Math.min(10_000, Math.round(patch.delayTargetMs * 10_000) / 10_000));
     }
-    this.voteKickConfig.delayMs = 0;
+    if (typeof patch.delayMs === 'number' && Number.isFinite(patch.delayMs)) {
+      this.voteKickConfig.delayMs = Math.max(0, Math.min(10_000, Math.floor(patch.delayMs)));
+    }
     if (typeof patch.loopCount === 'number' && Number.isFinite(patch.loopCount)) {
       this.voteKickConfig.loopCount = Math.max(1, Math.min(5000, Math.floor(patch.loopCount)));
     }
@@ -9142,6 +9130,7 @@ export class MigPyEngine {
 
     const loops = Math.max(1, this.voteKickConfig.loopCount);
     const delaySocketMs = Math.max(0, this.voteKickConfig.delaySocketMs ?? 0);
+    const delayLoopMs = Math.max(0, Math.min(10_000, Math.floor(this.voteKickConfig.delayMs ?? 0)));
     const isAutoLoop = () => Boolean(this.voteKickConfig.autoKickLoop);
     const isAutoDelay = () => Boolean(this.voteKickConfig.autoDelay);
     const startDelayMs = options?.skipStartDelay ? 0 : Math.max(0, this.voteKickConfig.timerKickAllMs);
@@ -9304,15 +9293,6 @@ export class MigPyEngine {
         }
         this.voteKickRun.currentLoop = loop;
         this.voteKickRun.totalLoops = isAutoLoop() ? 0 : loops;
-        const startLoopSync = this.getKickSyncMetrics(roomId);
-        const startLoopCycle = this.computeLoopCycleWaitMs(
-          startLoopSync,
-          this.adaptiveWavePenaltyMs
-        );
-        const liveSyncCycleTag =
-          startLoopCycle.rttMs > 0
-            ? ` · RTT ${startLoopCycle.rttMs}${startLoopCycle.jitterMs > 0 ? `±${startLoopCycle.jitterMs}` : ''}ms · Siklus ${startLoopCycle.targetCycleMs}ms`
-            : ` · Siklus ${startLoopCycle.targetCycleMs}ms`;
         const liveAutoTag = isAutoDelay()
           ? (() => {
               const cooling = countCoolingSockets(waveNowMs);
@@ -9322,9 +9302,10 @@ export class MigPyEngine {
               return ` · ${parts.join(' · ')}`;
             })()
           : '';
+        const liveLoopDelayTag = delayLoopMs > 0 ? ` · Jeda ${delayLoopMs}ms` : '';
         this.voteKickRun.lastResult = isAutoLoop()
-          ? `Auto Loop #${loop}${liveSyncCycleTag}${liveAutoTag}...`
-          : `Putaran ${loop}/${loops}${liveSyncCycleTag}${liveAutoTag}...`;
+          ? `Auto Loop #${loop}${liveLoopDelayTag}${liveAutoTag}...`
+          : `Putaran ${loop}/${loops}${liveLoopDelayTag}${liveAutoTag}...`;
         if (loopStartPerfMs - lastBurstEmitPerfMs >= 180) {
           lastBurstEmitPerfMs = loopStartPerfMs;
           this.scheduleFastEmit(40);
@@ -9767,8 +9748,7 @@ export class MigPyEngine {
             },
           });
         }
-        // Pace the inter-loop cycle using live RTT + 1.5x jitter so each round waits
-        // for server feedback (ACK/ERROR/KICK) before the next wave fires.
+        // Yield once per loop so incoming UDP packets/stop requests stay responsive
         if (
           (isAutoLoop() || loop < loops) &&
           !isDuelCancelled() &&
@@ -9782,16 +9762,9 @@ export class MigPyEngine {
             allCompletedByKick = true;
             break;
           }
-          const endLoopSync = this.getKickSyncMetrics(roomId);
-          const loopCycle = this.computeLoopCycleWaitMs(
-            endLoopSync,
-            this.adaptiveWavePenaltyMs
-          );
-          const roundElapsedMs = Math.max(0, getPerfNow() - loopStartPerfMs);
-          const remainingCycleMs = loopCycle.targetCycleMs - roundElapsedMs;
-          if (remainingCycleMs >= 1) {
+          if (delayLoopMs > 0) {
             await waitPreciseMs(
-              remainingCycleMs,
+              delayLoopMs,
               () => isDuelCancelled() || isLoopDoneByKick(activeTargetsSource, totalInRoom)
             );
           } else {

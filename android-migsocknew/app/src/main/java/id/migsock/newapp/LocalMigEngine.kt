@@ -176,7 +176,7 @@ class LocalMigEngine {
     @Volatile private var vkKickLimitPerSec: Int = 50
     @Volatile private var vkDelaySocketMs: Double = 1.0
     @Volatile private var vkDelayTargetMs: Double = 5.0
-    @Volatile private var vkDelayMs: Long = 0L
+    @Volatile private var vkDelayMs: Long = 100L
     @Volatile private var vkLoopCount: Int = 120
     @Volatile private var vkTargetOrder: String = "ascending"
     @Volatile private var vkKickMethod: String = "rotary"
@@ -3497,20 +3497,6 @@ class LocalMigEngine {
                     return sentAny
                 }
 
-                val loopStartNs = System.nanoTime()
-                val loopPool = if (loopInRoom.isNotEmpty()) loopInRoom else loopFallback
-                val rttValues = loopPool.mapNotNull { it.rttAvgMs ?: it.latencyMs }.filter { it > 0 }
-                val jitterValues = loopPool.mapNotNull { it.jitterMs }.filter { it >= 0 }
-                val avgRttMs = if (rttValues.isNotEmpty()) rttValues.average().toInt() else 0
-                val avgJitterMs = if (jitterValues.isNotEmpty()) jitterValues.average().toInt() else 0
-                val baseCycleMs = if (avgRttMs > 0) kotlin.math.round(avgRttMs + avgJitterMs * 1.5).toInt() else 60
-                val targetCycleMs = (baseCycleMs.coerceIn(30, 450) + adaptiveWavePenaltyMs.coerceAtLeast(0)).coerceAtMost(600)
-                val liveCycleTag = if (avgRttMs > 0) {
-                    " · RTT $avgRttMs${if (avgJitterMs > 0) "±$avgJitterMs" else ""}ms · Siklus ${targetCycleMs}ms"
-                } else {
-                    " · Siklus ${targetCycleMs}ms"
-                }
-
                 vkCurrentLoop = loop
                 vkTotalLoops = if (isAuto) 0 else maxLoops
                 val methodLabel = if (method == "wingchun") "Wingchun" else "Rotary"
@@ -3522,10 +3508,11 @@ class LocalMigEngine {
                     " · ${parts.joinToString(" · ")}"
                 } else ""
                 val liveAdaptiveTag = if (!autoDelayActive && adaptiveWavePenaltyMs > 0) " · Adaptive +${adaptiveWavePenaltyMs}ms" else ""
+                val liveLoopDelayTag = if (vkDelayMs > 0L) " · Jeda ${vkDelayMs}ms" else ""
                 vkLastResult = if (isAuto) {
-                    "Auto Loop #$loop ($methodLabel$liveCycleTag$liveAutoDelayTag$liveAdaptiveTag)..."
+                    "Auto Loop #$loop ($methodLabel$liveLoopDelayTag$liveAutoDelayTag$liveAdaptiveTag)..."
                 } else {
-                    "Putaran $loop/$maxLoops ($methodLabel$liveCycleTag$liveAutoDelayTag$liveAdaptiveTag)..."
+                    "Putaran $loop/$maxLoops ($methodLabel$liveLoopDelayTag$liveAutoDelayTag$liveAdaptiveTag)..."
                 }
                 scheduleEmit(if (loop == 1) 25L else 80L)
 
@@ -3702,28 +3689,16 @@ class LocalMigEngine {
                         }
 
                 if (allCompletedByKick || abortedNoSockets) break
-                if (!isCancelled()) {
+                if (!isCancelled() && (isAuto || loop < maxLoops)) {
                     if (vkDelayMs > 0L) {
-                        sleepQuiet(vkDelayMs)
-                    } else if (isAuto || loop < maxLoops) {
-                        val endPool = if (loopInRoom.isNotEmpty()) loopInRoom else loopFallback
-                        val endRtts = endPool.mapNotNull { it.rttAvgMs ?: it.latencyMs }.filter { it > 0 }
-                        val endJitters = endPool.mapNotNull { it.jitterMs }.filter { it >= 0 }
-                        val endRtt = if (endRtts.isNotEmpty()) endRtts.average().toInt() else 0
-                        val endJitter = if (endJitters.isNotEmpty()) endJitters.average().toInt() else 0
-                        val endBaseCycle = if (endRtt > 0) kotlin.math.round(endRtt + endJitter * 1.5).toInt() else 60
-                        val endTargetCycleMs = (endBaseCycle.coerceIn(30, 450) + adaptiveWavePenaltyMs.coerceAtLeast(0)).coerceAtMost(600)
-                        val elapsedMs = ((System.nanoTime() - loopStartNs) / 1_000_000.0).coerceAtLeast(0.0)
-                        var remainingMs = endTargetCycleMs - elapsedMs
-                        if (remainingMs >= 1.0) {
-                            while (remainingMs > 0.0 && !isCancelled() && !areAllTargetsDone()) {
-                                val slice = remainingMs.coerceAtMost(25.0)
-                                sleepPreciseMs(slice)
-                                remainingMs -= slice
-                            }
-                        } else {
-                            Thread.yield()
+                        var remain = vkDelayMs.toDouble()
+                        while (remain > 0.0 && !isCancelled() && !areAllTargetsDone()) {
+                            val slice = remain.coerceAtMost(25.0)
+                            sleepPreciseMs(slice)
+                            remain -= slice
                         }
+                    } else {
+                        Thread.yield()
                     }
                 }
                 loop++

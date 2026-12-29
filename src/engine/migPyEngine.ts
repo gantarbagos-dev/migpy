@@ -4089,6 +4089,20 @@ export class MigPyEngine {
     };
   }
 
+  private computeLoopCycleWaitMs(
+    sync: KickSyncMetrics,
+    adaptivePenaltyMs = 0
+  ): { targetCycleMs: number; rttMs: number; jitterMs: number } {
+    const rttMs = Math.max(0, Math.round(sync.rttMs ?? sync.minRttMs ?? 0));
+    const jitterMs = Math.max(0, Math.round(sync.jitterMs ?? 0));
+    // Target 1 full RTT + 1.5x jitter (bounded 30..450ms, fallback 60ms if RTT unknown)
+    // so each loop lets the server process ACK/ERROR/KICK before the next round starts.
+    const baseCycleMs = rttMs > 0 ? Math.round(rttMs + jitterMs * 1.5) : 60;
+    const clampedBaseMs = Math.min(450, Math.max(30, baseCycleMs));
+    const targetCycleMs = Math.min(600, clampedBaseMs + Math.max(0, Math.round(adaptivePenaltyMs)));
+    return { targetCycleMs, rttMs, jitterMs };
+  }
+
   private applyLiveClockSkewToVoteTimer(): void {
     if (
       this.destroyed ||
@@ -9290,6 +9304,15 @@ export class MigPyEngine {
         }
         this.voteKickRun.currentLoop = loop;
         this.voteKickRun.totalLoops = isAutoLoop() ? 0 : loops;
+        const startLoopSync = this.getKickSyncMetrics(roomId);
+        const startLoopCycle = this.computeLoopCycleWaitMs(
+          startLoopSync,
+          this.adaptiveWavePenaltyMs
+        );
+        const liveSyncCycleTag =
+          startLoopCycle.rttMs > 0
+            ? ` · RTT ${startLoopCycle.rttMs}${startLoopCycle.jitterMs > 0 ? `±${startLoopCycle.jitterMs}` : ''}ms · Siklus ${startLoopCycle.targetCycleMs}ms`
+            : ` · Siklus ${startLoopCycle.targetCycleMs}ms`;
         const liveAutoTag = isAutoDelay()
           ? (() => {
               const cooling = countCoolingSockets(waveNowMs);
@@ -9300,8 +9323,8 @@ export class MigPyEngine {
             })()
           : '';
         this.voteKickRun.lastResult = isAutoLoop()
-          ? `Auto Loop #${loop}${liveAutoTag}...`
-          : `Putaran ${loop}/${loops}${liveAutoTag}...`;
+          ? `Auto Loop #${loop}${liveSyncCycleTag}${liveAutoTag}...`
+          : `Putaran ${loop}/${loops}${liveSyncCycleTag}${liveAutoTag}...`;
         if (loopStartPerfMs - lastBurstEmitPerfMs >= 180) {
           lastBurstEmitPerfMs = loopStartPerfMs;
           this.scheduleFastEmit(40);
@@ -9744,7 +9767,8 @@ export class MigPyEngine {
             },
           });
         }
-        // Yield 1ms once per loop so incoming UDP packets/stop requests stay responsive
+        // Pace the inter-loop cycle using live RTT + 1.5x jitter so each round waits
+        // for server feedback (ACK/ERROR/KICK) before the next wave fires.
         if (
           (isAutoLoop() || loop < loops) &&
           !isDuelCancelled() &&
@@ -9758,7 +9782,21 @@ export class MigPyEngine {
             allCompletedByKick = true;
             break;
           }
-          await new Promise<void>((resolve) => setImmediate(resolve));
+          const endLoopSync = this.getKickSyncMetrics(roomId);
+          const loopCycle = this.computeLoopCycleWaitMs(
+            endLoopSync,
+            this.adaptiveWavePenaltyMs
+          );
+          const roundElapsedMs = Math.max(0, getPerfNow() - loopStartPerfMs);
+          const remainingCycleMs = loopCycle.targetCycleMs - roundElapsedMs;
+          if (remainingCycleMs >= 1) {
+            await waitPreciseMs(
+              remainingCycleMs,
+              () => isDuelCancelled() || isLoopDoneByKick(activeTargetsSource, totalInRoom)
+            );
+          } else {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+          }
         }
       }
 

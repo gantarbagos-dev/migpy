@@ -286,6 +286,17 @@ export default function App() {
   const theme = UI_THEMES[themeId];
 
   useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme.isDark);
+    document.documentElement.style.colorScheme = theme.isDark ? 'dark' : 'light';
+    document.body.style.backgroundColor = theme.bodyBgHex;
+    document.body.style.color = theme.bodyTextHex;
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme.bodyBgHex);
+    }
+  }, [theme]);
+
+  useEffect(() => {
     if (!showModeModal) return;
     let alive = true;
     setLocalBackendReady(null);

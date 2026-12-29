@@ -1,5 +1,6 @@
 import React, { memo, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
   Flame,
   FolderUp,
   KeyRound,
@@ -16,9 +17,10 @@ import type {
   MigPyAccountState,
   UiThemeId,
 } from '../types';
-import { UI_THEMES, type UiThemeTokens } from '../lib/themes';
+import type { UiThemeTokens } from '../lib/themes';
 import { apiRequest, type ConnectionMode } from '../lib/api';
 import { exportPresetFile } from '../lib/presetFiles';
+import { ThemePickerModal } from './ThemePickerModal';
 
 export interface AccountSlotDraft {
   slotIndex: number;
@@ -182,6 +184,7 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
   const [presetFormat, setPresetFormat] = useState<'JSON' | 'TXT'>('JSON');
   const [savedPresets, setSavedPresets] = useState<SavedPresetEntry[]>(readSavedPresets);
   const [showLoadDrawer, setShowLoadDrawer] = useState(false);
+  const [showThemePicker, setShowThemePicker] = useState(false);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -486,19 +489,41 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
                 className="h-9 w-9 rounded-lg border border-sky-500/30 bg-[#010A1B] object-cover"
               />
             </button>
-            <Palette className="h-4 w-4 shrink-0 text-rose-400" />
-            <select
-              aria-label="Pilih tema UI"
-              value={themeId}
-              onChange={(e) => onChangeTheme(e.target.value as UiThemeId)}
-              className={`h-9 min-w-0 flex-1 rounded-lg border px-2.5 text-xs sm:text-sm font-medium outline-none focus:border-[#D6F943] ${theme.inputBg} ${theme.inputBorder}`}
+            <button
+              type="button"
+              onClick={() => setShowThemePicker(true)}
+              aria-label={`Pilih tema UI (aktif: ${theme.shortName})`}
+              aria-haspopup="dialog"
+              aria-expanded={showThemePicker}
+              className={`flex h-10 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current ${theme.inputBg} ${theme.inputBorder} hover:opacity-95`}
             >
-              {Object.values(UI_THEMES).map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
+              <span className="flex min-w-0 items-center gap-2">
+                <Palette className={`h-4 w-4 shrink-0 ${theme.textMuted}`} />
+                <span className={`truncate text-xs sm:text-sm font-semibold ${theme.textPrimary}`}>
+                  {theme.shortName}
+                </span>
+                <span className={`hidden sm:inline truncate text-xs ${theme.textMuted}`}>
+                  · {theme.subtitle}
+                </span>
+              </span>
+              <span className="flex shrink-0 items-center gap-1.5">
+                <span className="flex -space-x-1" aria-hidden="true">
+                  <span
+                    style={{ backgroundColor: theme.preview.bg, borderColor: theme.preview.border }}
+                    className="h-3.5 w-3.5 rounded-full border"
+                  />
+                  <span
+                    style={{ backgroundColor: theme.preview.card, borderColor: theme.preview.border }}
+                    className="h-3.5 w-3.5 rounded-full border"
+                  />
+                  <span
+                    style={{ backgroundColor: theme.preview.accent, borderColor: theme.preview.card }}
+                    className="h-3.5 w-3.5 rounded-full border"
+                  />
+                </span>
+                <ChevronDown className={`h-3.5 w-3.5 shrink-0 ${theme.textMuted}`} />
+              </span>
+            </button>
             <button
               type="button"
               onClick={onOpenModePicker}
@@ -946,6 +971,13 @@ export const SettingView: React.FC<SettingViewProps> = memo(({
           </div>
         </section>
       </div>
+      <ThemePickerModal
+        open={showThemePicker}
+        theme={theme}
+        themeId={themeId}
+        onSelectTheme={onChangeTheme}
+        onClose={() => setShowThemePicker(false)}
+      />
     </div>
   );
 });

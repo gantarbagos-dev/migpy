@@ -1,4 +1,14 @@
-export type UiThemeId = 'midnight' | 'obsidian' | 'slate' | 'daylight';
+export type UiThemeId =
+  | 'midnight'
+  | 'obsidian'
+  | 'slate'
+  | 'emerald'
+  | 'crimson'
+  | 'ocean'
+  | 'amethyst'
+  | 'daylight'
+  | 'nordic'
+  | 'sand';
 
 export type MigPySessionPhase =
   | 'disconnected'

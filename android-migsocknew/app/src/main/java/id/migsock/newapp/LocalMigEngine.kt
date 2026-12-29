@@ -176,7 +176,7 @@ class LocalMigEngine {
     @Volatile private var vkKickLimitPerSec: Int = 50
     @Volatile private var vkDelaySocketMs: Double = 1.0
     @Volatile private var vkDelayTargetMs: Double = 5.0
-    @Volatile private var vkDelayMs: Long = 100L
+    @Volatile private var vkDelayMs: Long = 50L
     @Volatile private var vkLoopCount: Int = 120
     @Volatile private var vkTargetOrder: String = "ascending"
     @Volatile private var vkKickMethod: String = "rotary"

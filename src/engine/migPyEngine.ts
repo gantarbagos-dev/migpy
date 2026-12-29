@@ -466,7 +466,7 @@ export class MigPyEngine {
     kickLimitPerSec: 50,
     delaySocketMs: 1,
     delayTargetMs: 0,
-    delayMs: 100,
+    delayMs: 50,
     loopCount: 120,
     targetOrder: 'ascending',
     kickMethod: 'burst',

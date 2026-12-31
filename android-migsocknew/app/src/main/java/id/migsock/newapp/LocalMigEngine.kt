@@ -129,6 +129,10 @@ class LocalMigEngine {
         @Volatile var rttAvgMs: Int? = null
         @Volatile var jitterMs: Int? = null
         @Volatile var clockSkewMs: Int? = null
+        @Volatile var lastPingSentWallMs: Long = 0L
+        @Volatile var packetLossPct: Int? = null
+        val pingWindow = ArrayList<Boolean>()
+        val udpSendErrors = AtomicInteger(0)
         val rttSamples = ArrayList<Int>()
         @Volatile var reconnectAttempt: Int = 0
         @Volatile var authRetryCount: Int = 0
@@ -150,6 +154,7 @@ class LocalMigEngine {
         @Volatile var lastProofEnv: ByteArray? = null
         @Volatile var reconnectTimer: ScheduledFuture<*>? = null
         @Volatile var heartbeatTimer: ScheduledFuture<*>? = null
+        @Volatile var pingTimeoutTimer: ScheduledFuture<*>? = null
         @Volatile var watchdogTimer: ScheduledFuture<*>? = null
         @Volatile var refreshTimer: ScheduledFuture<*>? = null
         @Volatile var pendingJoinRoom: String? = null
@@ -912,6 +917,9 @@ class LocalMigEngine {
         acc.clockSkewMs = null
         acc.lastPingSentAt = null
         acc.lastPingSentNano = null
+        acc.lastPingSentWallMs = 0L
+        acc.packetLossPct = null
+        acc.udpSendErrors.set(0)
         acc.lastPongAt = null
         acc.lastIncomingAtMs = null
         acc.lastError = null
@@ -919,6 +927,7 @@ class LocalMigEngine {
         acc.connectedAt = null
         acc.profile = null
         synchronized(acc.rttSamples) { acc.rttSamples.clear() }
+        synchronized(acc.pingWindow) { acc.pingWindow.clear() }
         acc.joinedRooms.clear()
         acc.desiredRooms.clear()
         acc.activeRoom = null
@@ -1063,6 +1072,7 @@ class LocalMigEngine {
         acc.lastProofEnv = null
         acc.reconnectTimer?.cancel(false); acc.reconnectTimer = null
         acc.heartbeatTimer?.cancel(false); acc.heartbeatTimer = null
+        acc.pingTimeoutTimer?.cancel(false); acc.pingTimeoutTimer = null
         acc.watchdogTimer?.cancel(false); acc.watchdogTimer = null
         acc.leaveDelayTimer?.cancel(false); acc.leaveDelayTimer = null
         cancelAccountPendingJoin(acc, false)
@@ -1080,6 +1090,9 @@ class LocalMigEngine {
         acc.authRetryCount = retryAttempt
         acc.phase = "udp_hello"
         acc.clientNonce = MigPyProtocol.randomBytes(16)
+        acc.packetLossPct = null
+        acc.udpSendErrors.set(0)
+        synchronized(acc.pingWindow) { acc.pingWindow.clear() }
         if (suppressEmit) scheduleEmit(25L) else emitNow()
 
         val sock = try {
@@ -1194,7 +1207,9 @@ class LocalMigEngine {
             }
             true
         } catch (err: Throwable) {
+            acc.udpSendErrors.incrementAndGet()
             if (!skipLog) addLog("system", acc.id, acc.username, "UDP", "send.error", opcode, JSONObject().put("error", err.message ?: "send fail"))
+            scheduleEmit(100)
             false
         }
     }
@@ -1317,11 +1332,20 @@ class LocalMigEngine {
 
             MigPyProtocol.OP_PONG -> {
                 acc.lastPongAt = nowIso()
+                acc.pingTimeoutTimer?.cancel(false)
+                acc.pingTimeoutTimer = null
                 val sentNano = acc.lastPingSentNano
                 if (sentNano != null) {
                     val rttMs = max(1, ((System.nanoTime() - sentNano) / 1_000_000L).toInt())
                     acc.lastPingSentNano = null
+                    acc.lastPingSentWallMs = 0L
                     acc.latencyMs = rttMs
+                    synchronized(acc.pingWindow) {
+                        acc.pingWindow.add(true)
+                        if (acc.pingWindow.size > 20) acc.pingWindow.removeAt(0)
+                        val lost = acc.pingWindow.count { !it }
+                        acc.packetLossPct = kotlin.math.round((lost * 100.0) / acc.pingWindow.size).toInt()
+                    }
                     synchronized(acc.rttSamples) {
                         acc.rttSamples.add(rttMs)
                         if (acc.rttSamples.size > 16) acc.rttSamples.removeAt(0)
@@ -2068,8 +2092,36 @@ class LocalMigEngine {
 
     private fun sendPingForAccount(acc: InternalAccount): Boolean {
         if (acc.phase != "ready" || acc.udpSocket == null || acc.sessionKey == null) return false
+        acc.pingTimeoutTimer?.cancel(false)
+        acc.pingTimeoutTimer = null
+        val wallNow = System.currentTimeMillis()
+        if (acc.lastPingSentNano != null && acc.lastPingSentWallMs > 0L && wallNow - acc.lastPingSentWallMs >= 1_500L) {
+            synchronized(acc.pingWindow) {
+                acc.pingWindow.add(false)
+                if (acc.pingWindow.size > 20) acc.pingWindow.removeAt(0)
+                val lost = acc.pingWindow.count { !it }
+                acc.packetLossPct = kotlin.math.round((lost * 100.0) / acc.pingWindow.size).toInt()
+            }
+            scheduleEmit(100)
+        }
         acc.lastPingSentAt = nowIso()
         acc.lastPingSentNano = System.nanoTime()
+        acc.lastPingSentWallMs = wallNow
+        val sentSock = acc.udpSocket
+        acc.pingTimeoutTimer = scheduler.schedule({
+            if (destroyed.get() || accounts[acc.id] !== acc || acc.udpSocket !== sentSock || acc.lastPingSentWallMs != wallNow || acc.lastPingSentNano == null) {
+                return@schedule
+            }
+            synchronized(acc.pingWindow) {
+                acc.pingWindow.add(false)
+                if (acc.pingWindow.size > 20) acc.pingWindow.removeAt(0)
+                val lost = acc.pingWindow.count { !it }
+                acc.packetLossPct = kotlin.math.round((lost * 100.0) / acc.pingWindow.size).toInt()
+            }
+            acc.lastPingSentNano = null
+            acc.lastPingSentWallMs = 0L
+            scheduleEmit(100)
+        }, 1_500L, TimeUnit.MILLISECONDS)
         val body = MigPyProtocol.encodePingBody(MigPyProtocol.randomBytes(8))
         return sendAuthenticatedFrame(acc, MigPyProtocol.OP_PING, 14, body, false, acc.activeRoom ?: "", "OP_PING", true)
     }
@@ -4764,6 +4816,7 @@ class LocalMigEngine {
         put("rttAvgMs", acc.rttAvgMs ?: JSONObject.NULL)
         put("jitterMs", acc.jitterMs ?: JSONObject.NULL)
         put("clockSkewMs", acc.clockSkewMs ?: JSONObject.NULL)
+        put("packetLossPct", acc.packetLossPct ?: JSONObject.NULL)
         put("reconnectAttempt", acc.reconnectAttempt)
         put("authRetryCount", acc.authRetryCount)
         put("autoReconnect", acc.autoReconnect)
@@ -4923,6 +4976,7 @@ class LocalMigEngine {
                     put("lastResult", vkLastResult ?: JSONObject.NULL)
                 })
                 put("voteTimer", buildVoteTimerJson())
+                put("kickSync", buildKickSyncJson(vkRoomId))
                 put("kickedTargets", buildKickedTargetsArray())
                 put("bank", buildBankJson())
                 put("flatRun", buildFlatRunJson())
@@ -4930,6 +4984,39 @@ class LocalMigEngine {
                 put("guard", buildGuardJson())
                 put("logs", logsArr)
             }
+        }
+    }
+
+    private fun buildKickSyncJson(roomId: String): JSONObject {
+        val cleanRoom = roomId.trim()
+        val ready = accounts.values.filter { it.phase == "ready" }
+        val inRoom = if (cleanRoom.isNotEmpty()) ready.filter { findMatchingJoinedRoom(it, cleanRoom) != null } else ready
+        val pool = if (inRoom.isNotEmpty()) inRoom else ready
+        val rttList = pool.mapNotNull { it.rttAvgMs ?: it.latencyMs }.filter { it > 0 }
+        val minList = pool.mapNotNull { it.rttMinMs ?: it.latencyMs }.filter { it > 0 }
+        val jitterList = pool.mapNotNull { it.jitterMs }.filter { it >= 0 }
+        val lossList = pool.mapNotNull { it.packetLossPct }
+        val totalSendErrors = pool.sumOf { it.udpSendErrors.get() }
+        val rttMs = if (rttList.isNotEmpty()) kotlin.math.round(rttList.average()).toInt() else null
+        val minRttMs = minList.minOrNull()
+        val jitterMs = if (jitterList.isNotEmpty()) kotlin.math.round(jitterList.average()).toInt() else null
+        val oneWayMs = if (rttMs != null) (rttMs / 2).coerceIn(0, 140) else 0
+        val jitterLeadMs = if (jitterMs != null && jitterMs > 0) (jitterMs / 2).coerceIn(0, 40) else 0
+        val leadMs = (oneWayMs + jitterLeadMs).coerceAtMost(180)
+        val lossPct = if (lossList.isNotEmpty()) kotlin.math.round(lossList.average()).toInt() else null
+        return JSONObject().apply {
+            put("rttMs", rttMs ?: JSONObject.NULL)
+            put("minRttMs", minRttMs ?: JSONObject.NULL)
+            put("jitterMs", jitterMs ?: JSONObject.NULL)
+            put("oneWayMs", oneWayMs)
+            put("jitterLeadMs", jitterLeadMs)
+            put("leadMs", leadMs)
+            put("skewMs", 0)
+            put("skewSamples", 0)
+            put("source", "none")
+            put("updatedAtMs", JSONObject.NULL)
+            put("lossPct", lossPct ?: JSONObject.NULL)
+            put("udpSendErrors", totalSendErrors)
         }
     }
 

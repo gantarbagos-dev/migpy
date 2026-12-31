@@ -106,6 +106,7 @@ interface InternalAccount {
   pingWindow?: boolean[];
   packetLossPct?: number | null;
   udpSendErrors?: number;
+  pingTimeoutTimer?: ReturnType<typeof setTimeout> | null;
   lastAutoPingAtMs?: number | null;
   joinedRooms: Set<string>;
   desiredRooms: Set<string>;
@@ -1300,6 +1301,10 @@ export class MigPyEngine {
       clearInterval(acc.heartbeatTimer);
       acc.heartbeatTimer = null;
     }
+    if (acc.pingTimeoutTimer) {
+      clearTimeout(acc.pingTimeoutTimer);
+      acc.pingTimeoutTimer = null;
+    }
     if (acc.watchdogTimer) {
       clearInterval(acc.watchdogTimer);
       acc.watchdogTimer = null;
@@ -1625,6 +1630,7 @@ export class MigPyEngine {
       sock.send(packet, this.config.udpPort, targetHost, (err) => {
         if (err) {
           acc.udpSendErrors = (acc.udpSendErrors ?? 0) + 1;
+          this.scheduleEmit();
         }
       });
     } else {
@@ -2113,6 +2119,10 @@ export class MigPyEngine {
       acc.lastPongAt = nowIso();
       let measuredRttMs: number | null = null;
       const sentWallMs = acc.lastPingSentWallMs ?? null;
+      if (acc.pingTimeoutTimer) {
+        clearTimeout(acc.pingTimeoutTimer);
+        acc.pingTimeoutTimer = null;
+      }
       if (acc.lastPingSentPerfMs !== null) {
         measuredRttMs = Math.max(1, Math.round(recvPerfMs - acc.lastPingSentPerfMs));
         this.recordRttSample(acc, measuredRttMs);
@@ -4024,7 +4034,8 @@ export class MigPyEngine {
 
     const lossList: number[] = [];
     let totalSendErrors = 0;
-    for (const acc of metricPool) {
+    // Aggregate loss/errors across the full active pool so sockets whose pings timed out are never hidden by freshPool
+    for (const acc of pool) {
       if (typeof acc.packetLossPct === 'number' && Number.isFinite(acc.packetLossPct)) {
         lossList.push(acc.packetLossPct);
       }
@@ -4169,6 +4180,10 @@ export class MigPyEngine {
 
   private sendPingForAccount(acc: InternalAccount): void {
     if (acc.phase !== 'ready' || !acc.udpSocket || !acc.udpSessionId || !acc.sessionKey) return;
+    if (acc.pingTimeoutTimer) {
+      clearTimeout(acc.pingTimeoutTimer);
+      acc.pingTimeoutTimer = null;
+    }
     const pingBody = encodePingBody(acc.clientNonce);
     const wallNow = Date.now();
     if (
@@ -4182,11 +4197,34 @@ export class MigPyEngine {
       if (win.length > 20) win.shift();
       const lost = win.reduce((n, ok) => n + (ok ? 0 : 1), 0);
       acc.packetLossPct = Math.round((lost / win.length) * 100);
+      this.scheduleEmit();
     }
     acc.lastPingSentPerfMs = getPerfNow();
     acc.lastPingSentWallMs = wallNow;
     acc.lastAutoPingAtMs = wallNow;
     acc.lastPingSentAt = nowIso();
+    const sentSocket = acc.udpSocket;
+    acc.pingTimeoutTimer = setTimeout(() => {
+      acc.pingTimeoutTimer = null;
+      if (
+        this.destroyed ||
+        this.accounts.get(acc.id) !== acc ||
+        acc.udpSocket !== sentSocket ||
+        acc.lastPingSentWallMs !== wallNow ||
+        acc.lastPingSentPerfMs === null
+      ) {
+        return;
+      }
+      const win = acc.pingWindow ?? (acc.pingWindow = []);
+      win.push(false);
+      if (win.length > 20) win.shift();
+      const lost = win.reduce((n, ok) => n + (ok ? 0 : 1), 0);
+      acc.packetLossPct = Math.round((lost / win.length) * 100);
+      acc.lastPingSentPerfMs = null;
+      acc.lastPingSentWallMs = null;
+      this.scheduleEmit();
+    }, 1_500);
+    if (typeof acc.pingTimeoutTimer.unref === 'function') acc.pingTimeoutTimer.unref();
     this.sendAuthenticatedFrame({
       acc,
       opcode: MIGPY_OPCODES.OP_PING,
@@ -7358,16 +7396,21 @@ export class MigPyEngine {
           const diffMs = rem - cur.effective;
           if (diffMs <= 0) {
             this.triggerAutoKickAllFromVoteTimer(Math.round(rem), cur.baseThreshold);
+          } else if (diffMs <= 0.8) {
+            // Single-shot sub-millisecond alignment only (strictly capped <= 0.8ms) so opening shot lands on time
+            const targetPerf = deadlinePerfMs - cur.effective;
+            const guardEnd = getPerfNow() + Math.min(0.8, diffMs);
+            while (getPerfNow() < targetPerf && getPerfNow() < guardEnd) {
+              // intentional sub-ms single-shot alignment
+            }
+            if (this.destroyed || this.voteTimerEpoch !== myEpoch || !this.voteTimer.running) return;
+            const finalRem = Math.max(0, deadlinePerfMs - getPerfNow());
+            this.triggerAutoKickAllFromVoteTimer(Math.round(finalRem), cur.baseThreshold);
           } else if (diffMs <= 2.5) {
-            this.voteTimerTriggerTimer = setTimeout(
-              () => {
-                this.voteTimerTriggerTimer = null;
-                if (this.destroyed || this.voteTimerEpoch !== myEpoch || !this.voteTimer.running) return;
-                const finalRem = Math.max(0, deadlinePerfMs - getPerfNow());
-                this.triggerAutoKickAllFromVoteTimer(Math.round(finalRem), cur.baseThreshold);
-              },
-              Math.max(1, Math.ceil(diffMs))
-            );
+            setImmediate(() => {
+              if (this.destroyed || this.voteTimerEpoch !== myEpoch || !this.voteTimer.running) return;
+              finishCheck();
+            });
           } else {
             this.voteTimerTriggerTimer = setTimeout(
               finishCheck,
@@ -7530,6 +7573,17 @@ export class MigPyEngine {
       this.voteTimer.running && this.voteTimerDeadlinePerfMs !== null
         ? Math.max(0, Math.round(this.voteTimerDeadlinePerfMs - getPerfNow()))
         : this.voteTimer.remainingMs;
+    if (endedTargetLower) {
+      const suffix = `|${endedTargetLower}`;
+      for (const key of Array.from(this.kickSkipTargetUntilByAcc.keys())) {
+        if (key.endsWith(suffix)) this.kickSkipTargetUntilByAcc.delete(key);
+      }
+    } else if (activeTargetLower) {
+      const suffix = `|${activeTargetLower}`;
+      for (const key of Array.from(this.kickSkipTargetUntilByAcc.keys())) {
+        if (key.endsWith(suffix)) this.kickSkipTargetUntilByAcc.delete(key);
+      }
+    }
     this.clearVoteTimerHandles();
     this.lastDetectedVoteKey = '';
     this.lastDetectedVoteAtMs = 0;
@@ -8028,6 +8082,12 @@ export class MigPyEngine {
     this.lastVoteRoomTargetKey = roomTargetKey;
     this.lastVoteStartedAtMs = nowMs;
     this.lastVoteInitialMs = params.baseDurationMs;
+    if (isFreshVoteRound && targetLower) {
+      const suffix = `|${targetLower}`;
+      for (const key of Array.from(this.kickSkipTargetUntilByAcc.keys())) {
+        if (key.endsWith(suffix)) this.kickSkipTargetUntilByAcc.delete(key);
+      }
+    }
 
     const sync = this.getKickSyncMetrics(params.roomId);
     const pingLagMs = params.acc.rttMinMs ?? params.acc.latencyMs ?? sync.minRttMs ?? sync.rttMs;
@@ -9640,16 +9700,6 @@ export class MigPyEngine {
                   } catch {
                     this.voteKickRun.failed += 1;
                     sendFailuresInTarget += 1;
-                  }
-                  if (
-                    !autoDelayActive &&
-                    delaySocketMs <= 0 &&
-                    burstSockets.length >= 6 &&
-                    (sIdx + 1) % 4 === 0 &&
-                    sIdx < burstSockets.length - 1 &&
-                    !isDuelCancelled()
-                  ) {
-                    await new Promise<void>((resolve) => setImmediate(resolve));
                   }
                 }
                 // Fallback: never leave the entire target silent if every socket is cooling down

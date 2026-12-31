@@ -448,6 +448,8 @@ const ServerCountdownRow: React.FC<ServerCountdownRowProps> = memo(
             type="button"
             aria-label="Reset timer ke 60000"
             onClick={() => {
+              // Stop local countdown immediately so the 50ms interval never snaps back to the old value while waiting for server
+              deadlinePerfRef.current = null;
               if (inputRef.current) {
                 inputRef.current.value = '60000';
               }
@@ -561,6 +563,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
   latestServerCfgRef.current = voteKickConfig;
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const timerResetHandlerRef = useRef<() => void>(() => {});
+  const timerResetInFlightRef = useRef<boolean>(false);
   const stableResetTimer = useCallback(() => {
     timerResetHandlerRef.current();
   }, []);
@@ -1645,9 +1648,15 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
           {/* Server Timer Row */}
           {(() => {
             timerResetHandlerRef.current = () => {
-              void apiRequest('/api/votekick/timer/reset', 'POST', {}).catch((err: Error) =>
-                onNotify('error', err.message)
-              );
+              if (timerResetInFlightRef.current) return;
+              timerResetInFlightRef.current = true;
+              void apiRequest('/api/votekick/timer/reset', 'POST', {}, true, {
+                timeoutMs: 5_000,
+              })
+                .catch((err: Error) => onNotify('error', err.message))
+                .finally(() => {
+                  timerResetInFlightRef.current = false;
+                });
             };
             return null;
           })()}

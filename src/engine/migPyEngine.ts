@@ -107,6 +107,9 @@ interface InternalAccount {
   packetLossPct?: number | null;
   udpSendErrors?: number;
   pingTimeoutTimer?: ReturnType<typeof setTimeout> | null;
+  udpConnected?: boolean;
+  udpConnectedTarget?: string | null;
+  udpConnecting?: boolean;
   lastAutoPingAtMs?: number | null;
   joinedRooms: Set<string>;
   desiredRooms: Set<string>;
@@ -1368,6 +1371,9 @@ export class MigPyEngine {
       }
       acc.udpSocket = null;
     }
+    acc.udpConnected = false;
+    acc.udpConnectedTarget = null;
+    acc.udpConnecting = false;
     acc.udpSessionId = null;
     acc.sessionKey = null;
     acc.joinedRooms.clear();
@@ -1617,30 +1623,45 @@ export class MigPyEngine {
     const sock = acc.udpSocket;
     if (!sock) throw new Error('Socket UDP belum aktif.');
     const targetHost = this.getFastUdpHost();
-    if (opts?.onSendError) {
-      sock.send(packet, this.config.udpPort, targetHost, (err) => {
-        if (err) {
-          acc.udpSendErrors = (acc.udpSendErrors ?? 0) + 1;
-          acc.lastError = `Gagal kirim datagram ${frameType}: ${err.message}`;
-          opts.onSendError?.(err);
-          this.scheduleEmit();
-        }
-      });
-    } else if (opts?.skipLog) {
-      sock.send(packet, this.config.udpPort, targetHost, (err) => {
-        if (err) {
-          acc.udpSendErrors = (acc.udpSendErrors ?? 0) + 1;
-          this.scheduleEmit();
-        }
-      });
+    const targetPort = this.config.udpPort;
+    const targetKey = `${targetHost}:${targetPort}`;
+    const handleSendErr = (err?: Error | null) => {
+      if (!err) return;
+      acc.udpSendErrors = (acc.udpSendErrors ?? 0) + 1;
+      if (opts?.onSendError) {
+        acc.lastError = `Gagal kirim datagram ${frameType}: ${err.message}`;
+        opts.onSendError(err);
+      } else if (!opts?.skipLog) {
+        acc.lastError = `Gagal kirim datagram ${frameType}: ${err.message}`;
+      }
+      this.scheduleEmit();
+    };
+    if (acc.udpConnected && acc.udpConnectedTarget === targetKey) {
+      sock.send(packet, handleSendErr);
     } else {
-      sock.send(packet, this.config.udpPort, targetHost, (err) => {
-        if (err) {
-          acc.udpSendErrors = (acc.udpSendErrors ?? 0) + 1;
-          acc.lastError = `Gagal kirim datagram ${frameType}: ${err.message}`;
-          this.scheduleEmit();
+      if (acc.udpConnected && acc.udpConnectedTarget !== targetKey) {
+        try {
+          sock.disconnect();
+        } catch {
+          // ignore disconnect mismatch
         }
-      });
+        acc.udpConnected = false;
+        acc.udpConnectedTarget = null;
+      }
+      sock.send(packet, targetPort, targetHost, handleSendErr);
+      if (!acc.udpConnecting && !acc.udpConnected && net.isIP(targetHost) === 4) {
+        acc.udpConnecting = true;
+        try {
+          sock.connect(targetPort, targetHost, () => {
+            if (acc.udpSocket !== sock) return;
+            acc.udpConnecting = false;
+            acc.udpConnected = true;
+            acc.udpConnectedTarget = targetKey;
+          });
+        } catch {
+          acc.udpConnecting = false;
+        }
+      }
     }
     if (!opts?.skipLog && opcode !== MIGPY_OPCODES.OP_HEARTBEAT) {
       this.addLog({
@@ -7505,7 +7526,17 @@ export class MigPyEngine {
   }
 
   private resetVoteTimerState(emit: boolean): VoteTimerState {
+    const alreadyReset =
+      !this.voteTimer.running &&
+      !this.voteTimer.awaitingReset &&
+      !this.voteTimer.triggeredKickAll &&
+      this.voteTimer.remainingMs === 60000 &&
+      this.voteTimer.source === 'reset';
     this.clearVoteTimerHandles();
+    this.kickSkipTargetUntilByAcc.clear();
+    if (alreadyReset) {
+      return this.getVoteTimerSnapshot();
+    }
     this.lastDetectedVoteKey = '';
     this.lastDetectedVoteAtMs = 0;
     this.lastVoteRoomTargetKey = '';
@@ -7532,7 +7563,7 @@ export class MigPyEngine {
     this.voteTimerDetectedWallMs = null;
     this.voteTimerPacketTsMs = null;
     if (emit) {
-      this.emitNow();
+      this.scheduleFastEmit(0);
     }
     return this.getVoteTimerSnapshot();
   }
@@ -9390,9 +9421,9 @@ export class MigPyEngine {
           lastRejoinCheckPerfMs = loopStartPerfMs;
           this.triggerRejoinForMissingDesiredSockets(roomId);
         }
-        if (loopStartPerfMs - lastPingProbePerfMs >= 3_000) {
+        if (loopStartPerfMs - lastPingProbePerfMs >= 1_500) {
           lastPingProbePerfMs = loopStartPerfMs;
-          this.maybeAutoPingRoom(roomId, 3_000);
+          this.maybeAutoPingRoom(roomId, 1_500);
         }
         const { inRoom: loopInRoom, fallback: loopFallback } = this.splitKickAccountsForRoom(roomId);
         const totalInRoom = loopInRoom.length;
@@ -9471,7 +9502,7 @@ export class MigPyEngine {
             suicideVotedSet = this.getOrCreateSuicideVotedSet(`${kickRoomKey}|${lowerTarget}`);
             // Never cast a duplicate vote from the same socket in the same enemy vote round
             if (suicideVotedSet.has(acc.id)) return false;
-          } else if (isAutoDelay()) {
+          } else {
             const pairSkipUntil = this.kickSkipTargetUntilByAcc.get(`${acc.id}|${lowerTarget}`) ?? 0;
             if (pairSkipUntil > waveNowMs) return false;
           }

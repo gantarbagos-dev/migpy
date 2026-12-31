@@ -1926,6 +1926,13 @@ class LocalMigEngine {
         vtDetectedRoomId = roomId
         vtDetectedTarget = target
         vtLastEventText = text
+        if (!target.isNullOrBlank()) {
+            val suffix = "|${target.trim().lowercase(Locale.US)}"
+            val it = kickSkipTargetUntilByAcc.keys.iterator()
+            while (it.hasNext()) {
+                if (it.next().endsWith(suffix)) it.remove()
+            }
+        }
         recordCounterVoteThreatFromText(text, 2)
         if (!target.isNullOrBlank()) {
             tryScheduleWingchunCounterKick(roomId, target)
@@ -2065,11 +2072,24 @@ class LocalMigEngine {
         vtDetectedRoomId = null
         vtDetectedTarget = null
         vtLastEventText = null
+        kickSkipTargetUntilByAcc.clear()
     }
 
     fun resetServerVoteTimer(): JSONObject {
+        val alreadyReset =
+            !vtRunning &&
+                !vtAwaitingReset &&
+                !vtTriggeredKickAll &&
+                vtRemainingMs == 60_000L &&
+                vtSource == "reset"
+        if (alreadyReset) {
+            vtKickAllTimer?.cancel(false)
+            vtKickAllTimer = null
+            kickSkipTargetUntilByAcc.clear()
+            return buildVoteTimerJson()
+        }
         resetVoteTimerInternal()
-        emitNow()
+        scheduleEmit(16L)
         return buildVoteTimerJson()
     }
 
@@ -3497,7 +3517,7 @@ class LocalMigEngine {
                         if (findMatchingJoinedRoom(acc, roomId) == null) return false
                         votedSet = suicideVotedByKey.getOrPut("$roomKey|$lowerTarget") { ConcurrentHashMap.newKeySet() }
                         if (acc.id in votedSet) return false
-                    } else if (autoDelayActive) {
+                    } else {
                         val skipUntil = kickSkipTargetUntilByAcc["${acc.id}|$lowerTarget"] ?: 0L
                         if (skipUntil > nowDispatch) return false
                     }
@@ -3653,7 +3673,7 @@ class LocalMigEngine {
                             val enemyCount = pendingEnemyTargets.size
                             for (roundIdx in 0 until enemyCount) {
                                 if (isCancelled() || allCompletedByKick) break
-                                val target = pendingEnemyTargets[(loop - 1 + roundIdx) % enemyCount]
+                                val target = pendingEnemyTargets[roundIdx]
                                 if (isTargetKicked(target)) continue
 
                                 val orderedSocks = rotatedSockets(loop + roundIdx - 1)

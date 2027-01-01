@@ -2045,14 +2045,23 @@ class LocalMigEngine {
 
     private fun scheduleKickAllOnVoteTimer(roomId: String, durationMs: Long) {
         vtKickAllTimer?.cancel(false)
-        val triggerInMs = max(50L, durationMs - vkTimerKickAllMs.coerceAtLeast(0L))
+        val cleanRoom = roomId.trim()
+        val ready = accounts.values.filter { it.phase == "ready" }
+        val inRoom = if (cleanRoom.isNotEmpty()) ready.filter { findMatchingJoinedRoom(it, cleanRoom) != null } else ready
+        val pool = if (inRoom.isNotEmpty()) inRoom else ready
+        val rttList = pool.mapNotNull { it.rttAvgMs ?: it.latencyMs }.filter { it > 0 }
+        val jitterList = pool.mapNotNull { it.jitterMs }.filter { it >= 0 }
+        val oneWayMs = if (rttList.isNotEmpty()) (kotlin.math.round(rttList.average()).toLong() / 2L).coerceIn(0L, 140L) else 0L
+        val jitterLeadMs = if (jitterList.isNotEmpty()) (kotlin.math.round(jitterList.average()).toLong() / 2L).coerceIn(0L, 40L) else 0L
+        val leadMs = (oneWayMs + jitterLeadMs).coerceAtMost(180L)
+        val triggerInMs = max(0L, durationMs - vkTimerKickAllMs.coerceAtLeast(0L) - leadMs)
         vtKickAllTimer = scheduler.schedule(Runnable {
             if (!destroyed.get() && vtRunning && !vtTriggeredKickAll && vkTargets.isNotEmpty()) {
                 vtTriggeredKickAll = true
-                emitNow()
                 workerExecutor.execute {
                     try { runVoteKick(JSONObject().put("roomId", roomId), skipStartDelay = true) } catch (_: Throwable) {}
                 }
+                scheduleEmit(25L)
             }
         }, triggerInMs, TimeUnit.MILLISECONDS)
     }

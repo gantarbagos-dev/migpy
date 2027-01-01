@@ -183,7 +183,7 @@ async function waitPreciseMs(
       // Always yield to libuv poll phase (HTTP/WS/UDP) — never block the event loop with a CPU spin
       shortYields += 1;
       if (shortYields >= 2) {
-        await sleep(1);
+        if (remainingMs > 0.5) await sleep(1);
         break;
       }
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -9211,14 +9211,19 @@ export class MigPyEngine {
     if (initialAccounts.length === 0) {
       throw new Error('Socket Ready: 0. Login dan pastikan koneksi UDP berhasil.');
     }
+    const skipPreShotOverhead = Boolean(options?.skipStartDelay);
     for (const acc of initialAccounts) {
       if (acc.cachedRoutingToken && !this.roomsLooselyMatch(acc.cachedRoutingToken.roomId, roomId)) {
         this.invalidateRoutingToken(acc);
       }
-      void this.ensureAccountSessionFresh(acc);
+      if (!skipPreShotOverhead) {
+        void this.ensureAccountSessionFresh(acc);
+      }
     }
-    // Non-blocking ping refresh so live RTT/latency/jitter participate from the start of Kick All
-    this.maybeAutoPingRoom(roomId, 3_000);
+    if (!skipPreShotOverhead) {
+      // Non-blocking ping refresh only when not firing an immediate zero-delay opening wave
+      this.maybeAutoPingRoom(roomId, 3_000);
+    }
 
     const collectEligibleTargets = (selfSet: Set<string>): string[] => {
       const whitelistSet = new Set(this.voteKickConfig.whitelist.map((w) => w.toLowerCase()));
@@ -9321,7 +9326,12 @@ export class MigPyEngine {
             : `Menunggu timer ${effectiveStartDelayMs}ms sebelum KICK ALL (${isAutoLoop() ? 'AUTO' : `${loops} loop`})...`
           : `Menjalankan OP_KICK (${isAutoLoop() ? 'AUTO sampai target habis' : `${loops} loop`})...`,
     };
-    this.emitNow();
+    if (effectiveStartDelayMs > 0) {
+      this.emitNow();
+    } else {
+      // Never block the opening OP_KICK wave with synchronous full-snapshot JSON serialization
+      this.scheduleFastEmit(25);
+    }
 
     try {
       // TIMER KICKALL (MS): compensated by active one-way RTT + jitter lead so burst lands on time
@@ -9339,6 +9349,8 @@ export class MigPyEngine {
       const resolvedRoomByAcc = new Map<string, string>();
       const kickRoomKey = this.getSuicideRoomKey(roomId);
       let lastBurstEmitPerfMs = getPerfNow();
+      let lastBurstLogPerfMs = 0;
+      let deferredFreshSessionDone = !skipPreShotOverhead;
       let lastRejoinCheckPerfMs = 0;
       let lastPingProbePerfMs = getPerfNow();
       let prevBurstLeadMs: number = kickSyncAtStart.leadMs ?? kickSyncAtStart.oneWayMs;
@@ -9417,11 +9429,17 @@ export class MigPyEngine {
           allCompletedByKick = true;
           break;
         }
-        if (loop === 1 || loopStartPerfMs - lastRejoinCheckPerfMs >= 500) {
+        if (!deferredFreshSessionDone && loop >= 2) {
+          deferredFreshSessionDone = true;
+          for (const acc of initialAccounts) {
+            void this.ensureAccountSessionFresh(acc);
+          }
+        }
+        if (loop >= 2 && loopStartPerfMs - lastRejoinCheckPerfMs >= 500) {
           lastRejoinCheckPerfMs = loopStartPerfMs;
           this.triggerRejoinForMissingDesiredSockets(roomId);
         }
-        if (loopStartPerfMs - lastPingProbePerfMs >= 1_500) {
+        if (loop >= 2 && loopStartPerfMs - lastPingProbePerfMs >= 1_500) {
           lastPingProbePerfMs = loopStartPerfMs;
           this.maybeAutoPingRoom(roomId, 1_500);
         }
@@ -9823,11 +9841,10 @@ export class MigPyEngine {
                 const hasNextTargetOrLoop = tIdx < enemyCount - 1 || isAutoLoop() || loop < loops;
                 const targetGapMs = autoDelayActive ? lastAutoDelayMs : delaySocketMs;
                 if (sentAnyInTarget && hasNextTargetOrLoop && targetGapMs > 0 && !isDuelCancelled()) {
-                  const liveGapSync = this.getKickSyncMetrics(roomId);
                   const kickGap = this.computeLatencyAlignedWaitMs(targetGapMs, roomId, {
                     mode: 'gap',
                     prevLeadMs: prevBurstLeadMs,
-                    sync: liveGapSync,
+                    sync: loopSync,
                   });
                   prevBurstLeadMs = kickGap.leadMs;
                   lastGapAdjustMs = kickGap.adjustmentMs;
@@ -9868,7 +9885,15 @@ export class MigPyEngine {
         }
         const finalLoopSentCount = this.voteKickRun.sent - loopSentStart;
         const finalLoopFailedCount = this.voteKickRun.failed - loopFailedStart;
-        if (finalLoopSentCount > 0 || finalLoopFailedCount > 0) {
+        const shouldLogBurst =
+          loop === 1 ||
+          allCompletedByKick ||
+          abortedNoSockets ||
+          isDuelCancelled() ||
+          (!isAutoLoop() && loop >= loops) ||
+          loopStartPerfMs - lastBurstLogPerfMs >= 250;
+        if ((finalLoopSentCount > 0 || finalLoopFailedCount > 0) && shouldLogBurst) {
+          lastBurstLogPerfMs = loopStartPerfMs;
           const missingUsernames: string[] = [];
           for (let i = 0; i < totalInRoom; i++) {
             if (!loopSentAccIds.has(loopInRoom[i].id)) missingUsernames.push(loopInRoom[i].username);

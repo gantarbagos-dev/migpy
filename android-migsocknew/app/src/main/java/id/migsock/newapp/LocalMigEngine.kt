@@ -181,7 +181,7 @@ class LocalMigEngine {
     @Volatile private var vkKickLimitPerSec: Int = 50
     @Volatile private var vkDelaySocketMs: Double = 1.0
     @Volatile private var vkDelayTargetMs: Double = 5.0
-    @Volatile private var vkDelayMs: Double = 5.0
+    @Volatile private var vkDelayMs: Double = 0.0
     @Volatile private var vkLoopCount: Int = 120
     @Volatile private var vkTargetOrder: String = "ascending"
     @Volatile private var vkKickMethod: String = "rotary"
@@ -1392,7 +1392,7 @@ class LocalMigEngine {
                             }
                             if (!unambiguousTarget.isNullOrEmpty()) {
                                 val pairKey = "${acc.id}|$unambiguousTarget"
-                                val until = nowErr + if (isAlreadyVoted) 1500L else 600L
+                                val until = nowErr + if (isAlreadyVoted) 450L else 120L
                                 val prevUntil = kickSkipTargetUntilByAcc[pairKey] ?: 0L
                                 if (until > prevUntil) kickSkipTargetUntilByAcc[pairKey] = until
                             }
@@ -3080,8 +3080,7 @@ class LocalMigEngine {
                 if (raw.isFinite()) vkDelayTargetMs = (kotlin.math.round(raw.coerceIn(0.0, 10_000.0) * 10_000.0) / 10_000.0)
             }
             if (patch.has("delayMs")) {
-                val raw = patch.optDouble("delayMs", vkDelayMs)
-                if (raw.isFinite()) vkDelayMs = (kotlin.math.round(raw.coerceIn(0.0, 10_000.0) * 10_000.0) / 10_000.0)
+                vkDelayMs = 0.0
             }
             if (patch.has("loopCount")) vkLoopCount = patch.optInt("loopCount", vkLoopCount).coerceIn(1, 5000)
             if (patch.has("targetOrder")) {
@@ -3526,7 +3525,7 @@ class LocalMigEngine {
                         if (findMatchingJoinedRoom(acc, roomId) == null) return false
                         votedSet = suicideVotedByKey.getOrPut("$roomKey|$lowerTarget") { ConcurrentHashMap.newKeySet() }
                         if (acc.id in votedSet) return false
-                    } else {
+                    } else if (autoDelayActive) {
                         val skipUntil = kickSkipTargetUntilByAcc["${acc.id}|$lowerTarget"] ?: 0L
                         if (skipUntil > nowDispatch) return false
                     }
@@ -3594,11 +3593,10 @@ class LocalMigEngine {
                     " · ${parts.joinToString(" · ")}"
                 } else ""
                 val liveAdaptiveTag = if (!autoDelayActive && adaptiveWavePenaltyMs > 0) " · Adaptive +${adaptiveWavePenaltyMs}ms" else ""
-                val liveLoopDelayTag = if (vkDelayMs > 0.0) " · Jeda ${if (vkDelayMs % 1.0 == 0.0) vkDelayMs.toLong().toString() else vkDelayMs.toString()}ms" else ""
                 vkLastResult = if (isAuto) {
-                    "Auto Loop #$loop ($methodLabel$liveLoopDelayTag$liveAutoDelayTag$liveAdaptiveTag)..."
+                    "Auto Loop #$loop ($methodLabel$liveAutoDelayTag$liveAdaptiveTag)..."
                 } else {
-                    "Putaran $loop/$maxLoops ($methodLabel$liveLoopDelayTag$liveAutoDelayTag$liveAdaptiveTag)..."
+                    "Putaran $loop/$maxLoops ($methodLabel$liveAutoDelayTag$liveAdaptiveTag)..."
                 }
                 scheduleEmit(if (loop == 1) 25L else 80L)
 
@@ -3779,16 +3777,7 @@ class LocalMigEngine {
 
                 if (allCompletedByKick || abortedNoSockets) break
                 if (!isCancelled() && (isAuto || loop < maxLoops)) {
-                    if (vkDelayMs > 0.0) {
-                        var remain = vkDelayMs
-                        while (remain > 0.0 && !isCancelled() && !areAllTargetsDone()) {
-                            val slice = remain.coerceAtMost(25.0)
-                            sleepPreciseMs(slice)
-                            remain -= slice
-                        }
-                    } else {
-                        Thread.yield()
-                    }
+                    Thread.yield()
                 }
                 loop++
             }

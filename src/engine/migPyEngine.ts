@@ -477,7 +477,7 @@ export class MigPyEngine {
     kickLimitPerSec: 50,
     delaySocketMs: 1,
     delayTargetMs: 0,
-    delayMs: 5,
+    delayMs: 0,
     loopCount: 120,
     targetOrder: 'ascending',
     kickMethod: 'burst',
@@ -7189,7 +7189,7 @@ export class MigPyEngine {
       this.voteKickConfig.delayTargetMs = Math.max(0, Math.min(10_000, Math.round(patch.delayTargetMs * 10_000) / 10_000));
     }
     if (typeof patch.delayMs === 'number' && Number.isFinite(patch.delayMs)) {
-      this.voteKickConfig.delayMs = Math.max(0, Math.min(10_000, Math.round(patch.delayMs * 10_000) / 10_000));
+      this.voteKickConfig.delayMs = 0;
     }
     if (typeof patch.loopCount === 'number' && Number.isFinite(patch.loopCount)) {
       this.voteKickConfig.loopCount = Math.max(1, Math.min(5000, Math.floor(patch.loopCount)));
@@ -7655,7 +7655,7 @@ export class MigPyEngine {
         const unambiguousTarget = this.getUnambiguousLastKickTarget(acc);
         if (unambiguousTarget) {
           const pairKey = `${acc.id}|${unambiguousTarget.trim().toLowerCase()}`;
-          const skipMs = isAlreadyVoted ? 1500 : 600;
+          const skipMs = isAlreadyVoted ? 450 : 120;
           const until = nowErr + skipMs;
           if (until > (this.kickSkipTargetUntilByAcc.get(pairKey) ?? 0)) {
             this.kickSkipTargetUntilByAcc.set(pairKey, until);
@@ -8137,7 +8137,7 @@ export class MigPyEngine {
     let networkLagMs = oneWayPingMs;
     if (params.packetTsMs !== null) {
       const correctedAgeMs = nowMs + updatedSync.skewMs - params.packetTsMs;
-      const maxPlausibleTransitMs = Math.max(1500, (pingLagMs ?? 200) * 3);
+      const maxPlausibleTransitMs = Math.max(150, Math.round((pingLagMs ?? 200) * 1.5));
       if (correctedAgeMs >= 0 && correctedAgeMs <= maxPlausibleTransitMs) {
         networkLagMs = correctedAgeMs;
       }
@@ -9278,10 +9278,6 @@ export class MigPyEngine {
 
     const loops = Math.max(1, this.voteKickConfig.loopCount);
     const delaySocketMs = Math.max(0, this.voteKickConfig.delaySocketMs ?? 0);
-    const delayLoopMs = Math.max(
-      0,
-      Math.min(10_000, Math.round((this.voteKickConfig.delayMs ?? 0) * 10_000) / 10_000)
-    );
     const isAutoLoop = () => Boolean(this.voteKickConfig.autoKickLoop);
     const isAutoDelay = () => Boolean(this.voteKickConfig.autoDelay);
     const startDelayMs = options?.skipStartDelay ? 0 : Math.max(0, this.voteKickConfig.timerKickAllMs);
@@ -9466,10 +9462,9 @@ export class MigPyEngine {
               return ` · ${parts.join(' · ')}`;
             })()
           : '';
-        const liveLoopDelayTag = delayLoopMs > 0 ? ` · Jeda ${delayLoopMs}ms` : '';
         this.voteKickRun.lastResult = isAutoLoop()
-          ? `Auto Loop #${loop}${liveLoopDelayTag}${liveAutoTag}...`
-          : `Putaran ${loop}/${loops}${liveLoopDelayTag}${liveAutoTag}...`;
+          ? `Auto Loop #${loop}${liveAutoTag}...`
+          : `Putaran ${loop}/${loops}${liveAutoTag}...`;
         if (loopStartPerfMs - lastBurstEmitPerfMs >= 180) {
           lastBurstEmitPerfMs = loopStartPerfMs;
           this.scheduleFastEmit(40);
@@ -9520,7 +9515,7 @@ export class MigPyEngine {
             suicideVotedSet = this.getOrCreateSuicideVotedSet(`${kickRoomKey}|${lowerTarget}`);
             // Never cast a duplicate vote from the same socket in the same enemy vote round
             if (suicideVotedSet.has(acc.id)) return false;
-          } else {
+          } else if (isAutoDelay()) {
             const pairSkipUntil = this.kickSkipTargetUntilByAcc.get(`${acc.id}|${lowerTarget}`) ?? 0;
             if (pairSkipUntil > waveNowMs) return false;
           }
@@ -9954,14 +9949,7 @@ export class MigPyEngine {
             allCompletedByKick = true;
             break;
           }
-          if (delayLoopMs > 0) {
-            await waitPreciseMs(
-              delayLoopMs,
-              () => isDuelCancelled() || isLoopDoneByKick(activeTargetsSource, totalInRoom)
-            );
-          } else {
-            await new Promise<void>((resolve) => setImmediate(resolve));
-          }
+          await new Promise<void>((resolve) => setImmediate(resolve));
         }
       }
 

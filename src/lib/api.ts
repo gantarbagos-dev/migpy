@@ -650,7 +650,7 @@ const EMPTY_SNAPSHOT: MigPyEngineSnapshot = {
     kickLimitPerSec: 50,
     delaySocketMs: 1,
     delayTargetMs: 0,
-    delayMs: 5,
+    delayMs: 0,
     loopCount: 120,
     targetOrder: 'ascending',
     kickMethod: 'burst',

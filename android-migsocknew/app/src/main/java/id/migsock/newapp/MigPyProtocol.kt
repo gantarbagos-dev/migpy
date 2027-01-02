@@ -182,14 +182,62 @@ object MigPyProtocol {
         override fun initialValue(): Mac = Mac.getInstance("HmacSHA256")
     }
 
+    private val hmacScratchThreadLocal = object : ThreadLocal<ByteArray>() {
+        override fun initialValue(): ByteArray = ByteArray(512)
+    }
+
+    private fun varintByteLength(value: Long): Int {
+        var v = value
+        var len = 1
+        while ((v and 0x7FL.inv()) != 0L) {
+            len++
+            v = v ushr 7
+        }
+        return len
+    }
+
+    private fun writeVarintToArray(buf: ByteArray, start: Int, value: Long): Int {
+        var off = start
+        var v = value
+        while (true) {
+            if ((v and 0x7FL.inv()) == 0L) {
+                buf[off++] = v.toByte()
+                return off
+            }
+            buf[off++] = ((v and 0x7FL) or 0x80L).toByte()
+            v = v ushr 7
+        }
+    }
+
+    private fun writeVarintFieldToArray(buf: ByteArray, start: Int, fieldNumber: Int, value: Long): Int {
+        val off = writeVarintToArray(buf, start, ((fieldNumber shl 3) or 0).toLong() and 0xFFFFFFFFL)
+        return writeVarintToArray(buf, off, value)
+    }
+
+    private fun writeBytesFieldHeaderToArray(buf: ByteArray, start: Int, fieldNumber: Int, byteLen: Int): Int {
+        val off = writeVarintToArray(buf, start, ((fieldNumber shl 3) or 2).toLong() and 0xFFFFFFFFL)
+        return writeVarintToArray(buf, off, byteLen.toLong())
+    }
+
     fun hmacSha256(key: ByteArray, vararg chunks: ByteArray): ByteArray {
+        return hmacSha256(SecretKeySpec(key, "HmacSHA256"), *chunks)
+    }
+
+    fun hmacSha256(keySpec: SecretKeySpec, vararg chunks: ByteArray): ByteArray {
         val mac = hmacThreadLocal.get() ?: Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(key, "HmacSHA256"))
+        mac.init(keySpec)
         for (chunk in chunks) {
             if (chunk.isNotEmpty()) {
                 mac.update(chunk)
             }
         }
+        return mac.doFinal()
+    }
+
+    private fun hmacSha256Range(keySpec: SecretKeySpec, buf: ByteArray, offset: Int, length: Int): ByteArray {
+        val mac = hmacThreadLocal.get() ?: Mac.getInstance("HmacSHA256")
+        mac.init(keySpec)
+        mac.update(buf, offset, length)
         return mac.doFinal()
     }
 
@@ -244,7 +292,8 @@ object MigPyProtocol {
         sessionId: Long,
         userId: String,
         roomId: String,
-        sessionKey: ByteArray?
+        sessionKey: ByteArray?,
+        sessionKeySpec: SecretKeySpec? = null
     ): ByteArray {
         if (sessionId == 0L || userId.isEmpty() || sessionKey == null || sessionKey.isEmpty()) {
             return ByteArray(0)
@@ -263,7 +312,8 @@ object MigPyProtocol {
         encodeVarintField(bodyOut, 6, expiresMs)
         val body = bodyOut.toByteArray()
 
-        val sigFull = hmacSha256(sessionKey, body)
+        val keySpec = sessionKeySpec ?: SecretKeySpec(sessionKey, "HmacSHA256")
+        val sigFull = hmacSha256(keySpec, body)
         val sig = sigFull.copyOfRange(0, 16)
 
         val finalOut = ByteArrayOutputStream(body.size + 20)
@@ -283,41 +333,74 @@ object MigPyProtocol {
         roomId: String,
         bodyFieldNumber: Int,
         bodyBytes: ByteArray,
-        routingToken: ByteArray? = null
+        routingToken: ByteArray? = null,
+        sessionKeySpec: SecretKeySpec? = null
     ): ByteArray {
         val flags = if (reliable) 1L else 0L
         val timestamp = System.currentTimeMillis() / 1000L
+        val keySpec = sessionKeySpec ?: SecretKeySpec(sessionKey, "HmacSHA256")
         val rt = if (routingToken != null && routingToken.isNotEmpty()) {
             routingToken
         } else {
-            encodeRoutingToken(sessionId, userId, roomId, sessionKey)
+            encodeRoutingToken(sessionId, userId, roomId, sessionKey, keySpec)
         }
 
-        val prefixOut = ByteArrayOutputStream(48)
-        encodeVarintField(prefixOut, 1, 4L)
-        encodeVarintField(prefixOut, 2, opcode.toLong())
-        encodeVarintField(prefixOut, 3, flags)
-        encodeVarintField(prefixOut, 4, sessionId)
-        encodeVarintField(prefixOut, 5, sequence)
-        encodeVarintField(prefixOut, 6, ack)
-        encodeVarintField(prefixOut, 7, timestamp)
-        val prefix = prefixOut.toByteArray()
+        val prefixLen =
+            1 + varintByteLength(4L) +
+            1 + varintByteLength(opcode.toLong()) +
+            1 + varintByteLength(flags) +
+            1 + varintByteLength(sessionId) +
+            1 + varintByteLength(sequence) +
+            1 + varintByteLength(ack) +
+            1 + varintByteLength(timestamp)
+        val hasRt = rt.isNotEmpty()
+        val rtFieldLen = if (hasRt) 1 + varintByteLength(rt.size.toLong()) + rt.size else 0
+        val bodyTagVal = ((bodyFieldNumber shl 3) or 2).toLong() and 0xFFFFFFFFL
+        val bodyFieldLen = varintByteLength(bodyTagVal) + varintByteLength(bodyBytes.size.toLong()) + bodyBytes.size
+        val totalLen = prefixLen + 18 + rtFieldLen + bodyFieldLen
 
-        val suffixOut = ByteArrayOutputStream(rt.size + bodyBytes.size + 16)
-        if (rt.isNotEmpty()) {
-            encodeBytesField(suffixOut, 9, rt)
+        val out = ByteArray(totalLen)
+        var off = 0
+        off = writeVarintFieldToArray(out, off, 1, 4L)
+        off = writeVarintFieldToArray(out, off, 2, opcode.toLong())
+        off = writeVarintFieldToArray(out, off, 3, flags)
+        off = writeVarintFieldToArray(out, off, 4, sessionId)
+        off = writeVarintFieldToArray(out, off, 5, sequence)
+        off = writeVarintFieldToArray(out, off, 6, ack)
+        off = writeVarintFieldToArray(out, off, 7, timestamp)
+        val prefixEnd = off
+
+        out[off++] = AUTH_TAG_FIELD_HEADER[0]
+        out[off++] = AUTH_TAG_FIELD_HEADER[1]
+        val tagOffset = off
+        off += 16
+        val suffixStart = off
+
+        if (hasRt) {
+            off = writeBytesFieldHeaderToArray(out, off, 9, rt.size)
+            System.arraycopy(rt, 0, out, off, rt.size)
+            off += rt.size
         }
-        encodeBytesField(suffixOut, bodyFieldNumber, bodyBytes)
-        val suffix = suffixOut.toByteArray()
+        off = writeBytesFieldHeaderToArray(out, off, bodyFieldNumber, bodyBytes.size)
+        if (bodyBytes.isNotEmpty()) {
+            System.arraycopy(bodyBytes, 0, out, off, bodyBytes.size)
+        }
 
-        val digest = hmacSha256(sessionKey, prefix, EMPTY_AUTH_TAG_FIELD, suffix)
+        val suffixLen = totalLen - suffixStart
+        val hmacInputLen = prefixEnd + 2 + suffixLen
+        var scratch = hmacScratchThreadLocal.get()
+        if (scratch == null || scratch.size < hmacInputLen) {
+            scratch = ByteArray(maxOf(hmacInputLen, 512))
+            hmacScratchThreadLocal.set(scratch)
+        }
+        System.arraycopy(out, 0, scratch, 0, prefixEnd)
+        scratch[prefixEnd] = EMPTY_AUTH_TAG_FIELD[0]
+        scratch[prefixEnd + 1] = EMPTY_AUTH_TAG_FIELD[1]
+        System.arraycopy(out, suffixStart, scratch, prefixEnd + 2, suffixLen)
 
-        val out = ByteArrayOutputStream(prefix.size + 18 + suffix.size)
-        out.write(prefix)
-        out.write(AUTH_TAG_FIELD_HEADER)
-        out.write(digest, 0, 16)
-        out.write(suffix)
-        return out.toByteArray()
+        val digest = hmacSha256Range(keySpec, scratch, 0, hmacInputLen)
+        System.arraycopy(digest, 0, out, tagOffset, 16)
+        return out
     }
 
     fun encodeHelloBody(token: String, nonce: ByteArray, capabilities: Int = UDP_CAPABILITIES): ByteArray {

@@ -556,6 +556,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const timerResetHandlerRef = useRef<() => void>(() => {});
   const timerResetInFlightRef = useRef<boolean>(false);
+  const leaveInFlightRef = useRef<boolean>(false);
   const stableResetTimer = useCallback(() => {
     timerResetHandlerRef.current();
   }, []);
@@ -1099,6 +1100,8 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
   };
 
   const handleLeaveAll = async () => {
+    if (leaveInFlightRef.current) return;
+    leaveInFlightRef.current = true;
     const roomId = roomInput.trim() || localCfg.roomId.trim();
     setBusy('leave');
     const seq = ++configMutationSeqRef.current;
@@ -1113,7 +1116,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
           accountId: 'ALL',
         },
         true,
-        { timeoutMs: 10_000 }
+        { timeoutMs: 5_000 }
       );
       if (pendingConfigEpochRef.current.targets === seq) {
         delete pendingConfigEpochRef.current.targets;
@@ -1138,6 +1141,7 @@ export const DuelView: React.FC<DuelViewProps> = memo(({
       }
       onNotify('error', (err as Error).message);
     } finally {
+      leaveInFlightRef.current = false;
       setBusy(null);
     }
   };

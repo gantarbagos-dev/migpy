@@ -76,6 +76,7 @@ interface InternalAccount {
   udpSessionId: bigint | null;
   userId: string;
   sessionKey: Buffer | null;
+  sessionKeyObject?: crypto.KeyObject | null;
   clientNonce: Buffer;
   sequence: number;
   authRetryCount: number;
@@ -109,7 +110,10 @@ interface InternalAccount {
   pingTimeoutTimer?: ReturnType<typeof setTimeout> | null;
   udpConnected?: boolean;
   udpConnectedTarget?: string | null;
+  udpConnectedHost?: string | null;
+  udpConnectedPort?: number | null;
   udpConnecting?: boolean;
+  defaultSendErrHandler?: ((err?: Error | null) => void) | null;
   lastAutoPingAtMs?: number | null;
   joinedRooms: Set<string>;
   desiredRooms: Set<string>;
@@ -919,6 +923,7 @@ export class MigPyEngine {
       udpSessionId: null,
       userId: cleanUser,
       sessionKey: null,
+      sessionKeyObject: null,
       clientNonce: crypto.randomBytes(16),
       sequence: 1,
       authRetryCount: 0,
@@ -1373,9 +1378,12 @@ export class MigPyEngine {
     }
     acc.udpConnected = false;
     acc.udpConnectedTarget = null;
+    acc.udpConnectedHost = null;
+    acc.udpConnectedPort = null;
     acc.udpConnecting = false;
     acc.udpSessionId = null;
     acc.sessionKey = null;
+    acc.sessionKeyObject = null;
     acc.joinedRooms.clear();
     acc.activeRoom = null;
   }
@@ -1624,22 +1632,41 @@ export class MigPyEngine {
     if (!sock) throw new Error('Socket UDP belum aktif.');
     const targetHost = this.getFastUdpHost();
     const targetPort = this.config.udpPort;
-    const targetKey = `${targetHost}:${targetPort}`;
-    const handleSendErr = (err?: Error | null) => {
-      if (!err) return;
-      acc.udpSendErrors = (acc.udpSendErrors ?? 0) + 1;
-      if (opts?.onSendError) {
-        acc.lastError = `Gagal kirim datagram ${frameType}: ${err.message}`;
-        opts.onSendError(err);
-      } else if (!opts?.skipLog) {
-        acc.lastError = `Gagal kirim datagram ${frameType}: ${err.message}`;
+    const isHotSilent = Boolean(opts?.skipLog && !opts?.onSendError);
+    let handleSendErr: (err?: Error | null) => void;
+    if (isHotSilent) {
+      if (!acc.defaultSendErrHandler) {
+        acc.defaultSendErrHandler = (err?: Error | null) => {
+          if (!err) return;
+          acc.udpSendErrors = (acc.udpSendErrors ?? 0) + 1;
+          this.scheduleEmit();
+        };
       }
-      this.scheduleEmit();
-    };
-    if (acc.udpConnected && acc.udpConnectedTarget === targetKey) {
+      handleSendErr = acc.defaultSendErrHandler;
+    } else {
+      handleSendErr = (err?: Error | null) => {
+        if (!err) return;
+        acc.udpSendErrors = (acc.udpSendErrors ?? 0) + 1;
+        if (opts?.onSendError) {
+          acc.lastError = `Gagal kirim datagram ${frameType}: ${err.message}`;
+          opts.onSendError(err);
+        } else if (!opts?.skipLog) {
+          acc.lastError = `Gagal kirim datagram ${frameType}: ${err.message}`;
+        }
+        this.scheduleEmit();
+      };
+    }
+    if (
+      acc.udpConnected &&
+      acc.udpConnectedHost === targetHost &&
+      acc.udpConnectedPort === targetPort
+    ) {
       sock.send(packet, handleSendErr);
     } else {
-      if (acc.udpConnected && acc.udpConnectedTarget !== targetKey) {
+      if (
+        acc.udpConnected &&
+        (acc.udpConnectedHost !== targetHost || acc.udpConnectedPort !== targetPort)
+      ) {
         try {
           sock.disconnect();
         } catch {
@@ -1647,16 +1674,21 @@ export class MigPyEngine {
         }
         acc.udpConnected = false;
         acc.udpConnectedTarget = null;
+        acc.udpConnectedHost = null;
+        acc.udpConnectedPort = null;
       }
       sock.send(packet, targetPort, targetHost, handleSendErr);
       if (!acc.udpConnecting && !acc.udpConnected && net.isIP(targetHost) === 4) {
         acc.udpConnecting = true;
+        const targetKey = `${targetHost}:${targetPort}`;
         try {
           sock.connect(targetPort, targetHost, () => {
             if (acc.udpSocket !== sock) return;
             acc.udpConnecting = false;
             acc.udpConnected = true;
             acc.udpConnectedTarget = targetKey;
+            acc.udpConnectedHost = targetHost;
+            acc.udpConnectedPort = targetPort;
           });
         } catch {
           acc.udpConnecting = false;
@@ -1912,6 +1944,7 @@ export class MigPyEngine {
       userId,
       roomId,
       sessionKey: acc.sessionKey,
+      sessionKeyObject: acc.sessionKeyObject,
     });
     if (token.length > 0) {
       acc.cachedRoutingToken = {
@@ -1956,6 +1989,7 @@ export class MigPyEngine {
     );
     const packet = buildAuthenticatedEnvelopeV4({
       sessionKey: acc.sessionKey,
+      sessionKeyObject: acc.sessionKeyObject,
       opcode: params.opcode,
       reliable: params.reliable,
       sessionId: acc.udpSessionId,
@@ -2061,6 +2095,7 @@ export class MigPyEngine {
 
       acc.udpSessionId = sessionIdVal;
       acc.sessionKey = sessionKey;
+      acc.sessionKeyObject = crypto.createSecretKey(sessionKey);
       acc.userId = userId || acc.username;
       acc.cachedRoutingToken = null;
       acc.phase = 'ready';
@@ -5694,7 +5729,7 @@ export class MigPyEngine {
         this.voteKickRun.sent > 0;
       if (hadDuelState) {
         this.resetDuelState({ clearAllRooms: true, roomIdLower: roomLower });
-        this.emitNow();
+        this.scheduleFastEmit(0);
         return { remaining: 0, totalReady: 0 };
       }
       throw new Error('Belum ada akun yang terdaftar atau aktif.');
@@ -5758,7 +5793,6 @@ export class MigPyEngine {
       text: `LEAVE ALL: ${sortedTargets.length} socket keluar dari room ${summaryRoom}.`,
       receivedBy: 'system',
     });
-    this.emitNow();
 
     const sendSingleLeave = (acc: InternalAccount, targetRoom: string): boolean => {
       const expectedGen = expectedGenByAcc.get(acc.id);
@@ -5826,10 +5860,10 @@ export class MigPyEngine {
     });
 
     // Wave 2: Non-blocking background straggler check so LEAVE ALL returns immediately
-    const verifyRooms = roomId ? [verifyRoomsMap.get(roomLower) || roomId] : Array.from(verifyRoomsMap.values());
+    const verifyRooms = (roomId ? [verifyRoomsMap.get(roomLower) || roomId] : Array.from(verifyRoomsMap.values())).slice(0, 2);
     if (verifyRooms.length > 0 && initialReadyTargets.length > 0 && !anyCancelled()) {
       void (async () => {
-        await waitPreciseMs(400, anyCancelled);
+        await sleep(400);
         for (let pass = 0; pass < 2; pass++) {
           if (anyCancelled()) break;
           let retriedAny = false;
@@ -5853,7 +5887,7 @@ export class MigPyEngine {
           }
           if (!retriedAny) break;
           if (pass < 1 && !anyCancelled()) {
-            await waitPreciseMs(450, anyCancelled);
+            await sleep(450);
           }
         }
       })().catch(() => {
@@ -5862,7 +5896,7 @@ export class MigPyEngine {
     }
 
     if (!this.destroyed) {
-      this.scheduleFastEmit(25);
+      this.scheduleFastEmit(0);
     }
     return { remaining: 0, totalReady: this.getSortedReadyAccountsForFlood().length };
   }
@@ -5893,7 +5927,7 @@ export class MigPyEngine {
           this.voteKickRun.sent > 0;
         if (hadDuelState) {
           this.resetDuelState({ clearAllRooms: true, roomIdLower: roomLower });
-          if (!suppressEmit) this.emitNow();
+          if (!suppressEmit) this.scheduleFastEmit(0);
           return;
         }
       }
@@ -5905,7 +5939,7 @@ export class MigPyEngine {
           (a, b) => (a.slotIndex ?? 999) - (b.slotIndex ?? 999) || a.username.localeCompare(b.username)
         )
       : targets;
-    const leaveStaggerMs = isLeaveAll && sortedTargets.length > 1 ? 25 : 0;
+    const leaveStaggerMs = 0;
     let readyLeaveIdx = 0;
 
     if (isLeaveAll) {
@@ -5984,15 +6018,6 @@ export class MigPyEngine {
         acc.joinQueue = [];
         acc.activeRoom = null;
         this.invalidateRoutingToken(acc);
-
-        const eventRoom = roomId || roomList[0] || 'room';
-        this.addRoomEvent({
-          roomId: eventRoom,
-          action: 'left',
-          username: acc.username,
-          text: `${acc.username} keluar dari room ${eventRoom}.`,
-          receivedBy: acc.username,
-        });
       } else {
         acc.leftCooldownUntilByRoom.set(roomLower, Date.now() + 3000);
         if (acc.phase === 'ready' && acc.udpSocket && acc.udpSessionId && acc.sessionKey) {
@@ -6041,10 +6066,20 @@ export class MigPyEngine {
           ? `Semua socket leave ${roomId} (${this.floodRun.sentCount} terkirim).`
           : `Semua socket leave room (${this.floodRun.sentCount} terkirim).`;
       }
+      if (!suppressEmit) {
+        const eventRoom = roomId || 'room';
+        this.addRoomEvent({
+          roomId: eventRoom,
+          action: 'left',
+          username: `${sortedTargets.length} socket`,
+          text: `LEAVE ALL: ${sortedTargets.length} socket keluar dari room ${eventRoom}.`,
+          receivedBy: 'system',
+        });
+      }
       this.resetDuelState({ clearAllRooms: !suppressEmit, roomIdLower: roomLower });
     }
     if (!suppressEmit) {
-      this.emitNow();
+      this.scheduleFastEmit(0);
     }
   }
 
@@ -10577,6 +10612,7 @@ export class MigPyEngine {
       udpSessionId: null,
       userId: username,
       sessionKey: null,
+      sessionKeyObject: null,
       clientNonce: crypto.randomBytes(16),
       sequence: 1,
       authRetryCount: 0,

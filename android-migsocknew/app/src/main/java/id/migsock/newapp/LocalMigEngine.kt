@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.spec.SecretKeySpec
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
@@ -107,6 +108,7 @@ class LocalMigEngine {
         @Volatile var udpThread: Thread? = null
         @Volatile var udpSessionId: Long = 0L
         @Volatile var sessionKey: ByteArray? = null
+        @Volatile var sessionKeySpec: SecretKeySpec? = null
         @Volatile var clientNonce: ByteArray = MigPyProtocol.randomBytes(16)
         val seq = AtomicLong(1L)
         @Volatile var cachedRoutingToken: ByteArray? = null
@@ -165,6 +167,7 @@ class LocalMigEngine {
         val loginGeneration = AtomicLong(0L)
         val joinLock = Any()
         val sendLock = Any()
+        var cachedSendPacket: DatagramPacket? = null
     }
 
     private val accounts = ConcurrentHashMap<String, InternalAccount>()
@@ -1080,7 +1083,11 @@ class LocalMigEngine {
         acc.udpSocket = null
         acc.udpSessionId = 0L
         acc.sessionKey = null
+        acc.sessionKeySpec = null
         acc.cachedRoutingToken = null
+        synchronized(acc.sendLock) {
+            acc.cachedSendPacket = null
+        }
         try { sock?.close() } catch (_: Throwable) {}
     }
 
@@ -1198,8 +1205,16 @@ class LocalMigEngine {
         val sock = acc.udpSocket ?: return false
         return try {
             val addr = resolveUdpAddress()
-            val dp = DatagramPacket(packet, packet.size, addr, udpPort)
             synchronized(acc.sendLock) {
+                var dp = acc.cachedSendPacket
+                if (dp == null) {
+                    dp = DatagramPacket(packet, packet.size, addr, udpPort)
+                    acc.cachedSendPacket = dp
+                } else {
+                    dp.setData(packet, 0, packet.size)
+                    dp.address = addr
+                    dp.port = udpPort
+                }
                 sock.send(dp)
             }
             if (!skipLog && opcode != MigPyProtocol.OP_HEARTBEAT) {
@@ -1221,7 +1236,7 @@ class LocalMigEngine {
         if (!forceRefresh && cached != null && cached.isNotEmpty() && acc.cachedRoutingRoomId == roomId && now - acc.cachedRoutingIssuedMs < 240_000L) {
             return cached
         }
-        val rt = MigPyProtocol.encodeRoutingToken(acc.udpSessionId, acc.userId, roomId, sk)
+        val rt = MigPyProtocol.encodeRoutingToken(acc.udpSessionId, acc.userId, roomId, sk, acc.sessionKeySpec)
         acc.cachedRoutingToken = rt
         acc.cachedRoutingRoomId = roomId
         acc.cachedRoutingIssuedMs = now
@@ -1254,7 +1269,8 @@ class LocalMigEngine {
             roomId = roomId,
             bodyFieldNumber = bodyFieldNumber,
             bodyBytes = bodyBytes,
-            routingToken = rt
+            routingToken = rt,
+            sessionKeySpec = acc.sessionKeySpec
         )
         return sendDatagram(acc, packet, opcode, frameType, skipLog)
     }
@@ -1311,6 +1327,7 @@ class LocalMigEngine {
                 }
                 acc.udpSessionId = sid
                 acc.sessionKey = sk
+                acc.sessionKeySpec = SecretKeySpec(sk, "HmacSHA256")
                 acc.userId = uid
                 acc.cachedRoutingToken = null
                 acc.phase = "ready"
@@ -2746,7 +2763,7 @@ class LocalMigEngine {
             acc.leftCooldownUntilByRoom[rawTrim.lowercase(Locale.US)] = cooldownUntil
         }
         sendAuthenticatedFrame(acc, MigPyProtocol.OP_LEAVE, 21, MigPyProtocol.encodeRoomRefBody(clean), true, clean, "OP_LEAVE", skipEmit)
-        if (!skipEmit) emitNow()
+        if (!skipEmit) scheduleEmit(16L)
     }
 
     fun leaveRoomAll(roomId: String): JSONObject {
@@ -2763,7 +2780,7 @@ class LocalMigEngine {
             val hadDuelState = rooms.isNotEmpty() || vkTargets.isNotEmpty() || kickedTargets.isNotEmpty() || vkRunning || vkSent > 0
             if (hadDuelState) {
                 resetDuelState(clearAllRooms = true, roomIdLower = roomLower)
-                emitNow()
+                scheduleEmit(16L)
                 return JSONObject().put("remaining", 0).put("totalReady", 0).put("leftCount", 0).put("total", 0)
             }
             throw IllegalStateException("Belum ada akun yang terdaftar atau aktif.")
@@ -2785,34 +2802,43 @@ class LocalMigEngine {
             acc.desiredRooms.forEach { if (it.isNotBlank()) roomsToLeave.add(it) }
             acc.activeRoom?.let { if (it.isNotBlank()) roomsToLeave.add(it) }
             acc.pendingJoinRoom?.let { if (it.isNotBlank()) roomsToLeave.add(it) }
-            rooms.keys.forEach { if (it.isNotBlank()) roomsToLeave.add(it) }
+            rooms.keys.forEach {
+                if (it.isNotBlank() && (clean.isEmpty() || roomsLooselyMatch(it, clean))) {
+                    roomsToLeave.add(it)
+                }
+            }
 
             cancelAccountPendingJoin(acc, false)
             acc.joinedRooms.clear()
             acc.desiredRooms.clear()
             acc.activeRoom = null
             acc.cachedRoutingToken = null
+            val canonicalRooms = LinkedHashMap<String, String>()
             for (r in roomsToLeave) {
                 acc.leftCooldownUntilByRoom[r.lowercase(Locale.US)] = cooldownUntil
                 allRoomNames.add(r)
+                val resolved = resolveCanonicalRoom(r)
+                if (resolved.isNotEmpty()) {
+                    val key = resolved.lowercase(Locale.US)
+                    if (!canonicalRooms.containsKey(key)) {
+                        canonicalRooms[key] = resolved
+                    }
+                }
             }
             if (acc.phase == "ready" && acc.udpSocket != null && acc.udpSessionId != 0L && acc.sessionKey != null) {
-                for (r in roomsToLeave) {
-                    val resolved = resolveCanonicalRoom(r)
-                    if (resolved.isNotEmpty()) {
-                        try {
-                            sendAuthenticatedFrame(
-                                acc,
-                                MigPyProtocol.OP_LEAVE,
-                                21,
-                                MigPyProtocol.encodeRoomRefBody(resolved),
-                                true,
-                                resolved,
-                                "OP_LEAVE",
-                                true
-                            )
-                        } catch (_: Throwable) {}
-                    }
+                for (resolved in canonicalRooms.values) {
+                    try {
+                        sendAuthenticatedFrame(
+                            acc,
+                            MigPyProtocol.OP_LEAVE,
+                            21,
+                            MigPyProtocol.encodeRoomRefBody(resolved),
+                            true,
+                            resolved,
+                            "OP_LEAVE",
+                            true
+                        )
+                    } catch (_: Throwable) {}
                 }
                 sent++
             }
@@ -2837,7 +2863,7 @@ class LocalMigEngine {
             "LEAVE ALL: ${targets.size} socket keluar dari room $summaryRoom.",
             "system"
         )
-        emitNow()
+        scheduleEmit(16L)
         return JSONObject()
             .put("remaining", 0)
             .put("totalReady", readyCount)
@@ -3042,13 +3068,21 @@ class LocalMigEngine {
         return sendAuthenticatedFrame(acc, MigPyProtocol.OP_SLASH_COMMAND, 20, body, true, roomId, "OP_SLASH_COMMAND")
     }
 
+    private val kickBodyCache = ConcurrentHashMap<String, ByteArray>()
+
     private fun sendKickCommand(acc: InternalAccount, roomId: String, target: String, reason: String?, skipLog: Boolean = false): Boolean {
         val cleanTarget = target.trim()
         if (cleanTarget.isEmpty() || isTargetKicked(cleanTarget)) {
             return false
         }
         val resolvedRoom = findMatchingJoinedRoom(acc, roomId) ?: resolveCanonicalRoom(roomId)
-        val body = MigPyProtocol.encodeKickCommandBody(resolvedRoom, cleanTarget, acc.username, reason)
+        val cacheKey = "$resolvedRoom\u0000${acc.username}\u0000$cleanTarget\u0000${reason ?: ""}"
+        var body = kickBodyCache[cacheKey]
+        if (body == null) {
+            body = MigPyProtocol.encodeKickCommandBody(resolvedRoom, cleanTarget, acc.username, reason)
+            if (kickBodyCache.size > 128) kickBodyCache.clear()
+            kickBodyCache[cacheKey] = body
+        }
         val ok = sendAuthenticatedFrame(acc, MigPyProtocol.OP_KICK, 20, body, true, resolvedRoom, "OP_KICK", skipLog)
         if (ok) acc.kicksSent.incrementAndGet()
         return ok

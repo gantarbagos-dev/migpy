@@ -294,6 +294,7 @@ export function encodeRoutingToken(params: {
   userId: string;
   roomId: string;
   sessionKey: Buffer | null;
+  sessionKeyObject?: crypto.KeyObject | null;
 }): Buffer {
   if (!params.sessionId || !params.userId || !params.sessionKey || params.sessionKey.length === 0) {
     return Buffer.alloc(0);
@@ -313,7 +314,11 @@ export function encodeRoutingToken(params: {
   parts.push(encodeVarintField(6, expiresMs));
 
   const body = Buffer.concat(parts);
-  const sig = crypto.createHmac('sha256', params.sessionKey).update(body).digest().subarray(0, 16);
+  const sig = crypto
+    .createHmac('sha256', params.sessionKeyObject ?? params.sessionKey)
+    .update(body)
+    .digest()
+    .subarray(0, 16);
   return Buffer.concat([body, encodeBytesField(7, sig)]);
 }
 
@@ -323,6 +328,7 @@ let hmacInputScratch = Buffer.allocUnsafe(512);
 
 export function buildAuthenticatedEnvelopeV4(params: {
   sessionKey: Buffer;
+  sessionKeyObject?: crypto.KeyObject | null;
   opcode: number;
   reliable: boolean;
   sessionId: bigint;
@@ -346,6 +352,7 @@ export function buildAuthenticatedEnvelopeV4(params: {
           userId: params.userId,
           roomId: params.roomId,
           sessionKey: params.sessionKey,
+          sessionKeyObject: params.sessionKeyObject,
         });
   const hasRouting = routingToken.length > 0;
   const routingTagLen = 1; // field 9, wire type 2 = 0x4A (1 byte)
@@ -402,7 +409,7 @@ export function buildAuthenticatedEnvelopeV4(params: {
   out.copy(hmacInputScratch, prefixEnd + 2, suffixStart, totalLen);
 
   const digest = crypto
-    .createHmac('sha256', params.sessionKey)
+    .createHmac('sha256', params.sessionKeyObject ?? params.sessionKey)
     .update(hmacInputScratch.subarray(0, hmacInputLen))
     .digest();
   digest.copy(out, tagOffset, 0, 16);
